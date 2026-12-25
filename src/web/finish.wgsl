@@ -4,6 +4,10 @@ struct Finish {
     exposure: f32,
     tone_mapping: u32,
     bloom: f32,
+    saturation: f32,
+    tint: vec3f,
+    contrast: f32,
+    vignette: f32,
 }
 
 @group(0) @binding(0) var<uniform> settings: Finish;
@@ -64,9 +68,17 @@ fn grow(@builtin(position) position: vec4f) -> @location(0) vec4f {
 
 @fragment
 fn finish(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let uv = position.xy / vec2f(textureDimensions(image));
     var light = textureLoad(image, vec2u(position.xy), 0).rgb;
     if (settings.bloom > 0.0) {
-        light = mix(light, around(smaller, position.xy / vec2f(textureDimensions(image)), 0.5), settings.bloom);
+        light = mix(light, around(smaller, uv, 0.5), settings.bloom);
     }
-    return vec4f(tone_map(light * settings.exposure), 1.0);
+    let outwards = 2.0 * dot(uv - 0.5, uv - 0.5);
+    let shown = tone_map(light * settings.tint * (settings.exposure * (1.0 - settings.vignette * outwards)));
+    let grey = dot(shown, vec3f(0.2126, 0.7152, 0.0722));
+    let graded = max(mix(vec3f(grey), shown, settings.saturation), vec3f(0.0));
+    if (settings.contrast == 1.0) {
+        return vec4f(graded, 1.0);
+    }
+    return vec4f(0.18 * pow(graded / 0.18, vec3f(settings.contrast)), 1.0);
 }

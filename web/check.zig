@@ -274,6 +274,14 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .finish = .{ .bloom = 0.2 },
         .instances = &physical_spheres,
     } },
+    .{ .name = "graded", .scene = .{
+        .camera = camera,
+        .light = light,
+        .ambient = ambient,
+        .background = .init(0.3, 0.5, 0.9),
+        .finish = .{ .tone_mapping = .neutral, .tint = .init(1.1, 1, 0.8), .saturation = 1.4, .contrast = 1.2, .vignette = 0.6 },
+        .instances = &room,
+    } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,

@@ -12,6 +12,14 @@ pub const Finish = struct {
     /// The share of light, from 0 to 1, that spreads into a wide glow around where it comes from.
     /// Shows best around things much brighter than white.
     bloom: f32 = 0,
+    /// Multiplied with all light.
+    tint: Vec3 = .one,
+    /// 0 for greys only, 1 for no change.
+    saturation: f32 = 1,
+    /// Above 1, what is brighter than middle grey gets brighter, and the rest darker.
+    contrast: f32 = 1,
+    /// How much darker the corners are, from 0 to 1.
+    vignette: f32 = 0,
 
     pub const ToneMapping = enum(u32) {
         /// Cuts off what is brighter than white.
@@ -24,7 +32,10 @@ pub const Finish = struct {
 
     pub fn validate(f: Finish) error{InvalidFinish}!void {
         if (!(f.exposure >= 0 and std.math.isFinite(f.exposure))) return error.InvalidFinish;
-        if (!(f.bloom >= 0 and f.bloom <= 1)) return error.InvalidFinish;
+        for ([_]f32{ f.bloom, f.vignette }) |v| if (!(v >= 0 and v <= 1)) return error.InvalidFinish;
+        for ([_]f32{ f.saturation, f.contrast, f.tint.x, f.tint.y, f.tint.z }) |v| {
+            if (!(v >= 0 and v <= 100)) return error.InvalidFinish;
+        }
     }
 };
 
@@ -34,14 +45,14 @@ pub const max_light = 65000;
 /// Turns linear light into the pixels to show.
 pub fn apply(gpa: Allocator, f: Finish, width: u32, height: u32, colors: []const Vec3, out: []Framebuffer.Pixel) Allocator.Error!void {
     if (f.bloom == 0) {
-        for (colors, out) |c, *p| p.* = Framebuffer.encode(finish(f, c));
+        for (colors, out, 0..) |c, *p, i| p.* = Framebuffer.encode(finish(f, c, center(i % width, width), center(i / width, height)));
         return;
     }
     const glow = try spread(gpa, .{ .width = width, .height = height, .colors = colors });
     defer gpa.free(glow.colors);
     for (colors, out, 0..) |c, *p, i| {
-        const wide = glow.grown(center(i % width, width), center(i / width, height));
-        p.* = Framebuffer.encode(finish(f, c.lerp(wide, f.bloom)));
+        const u, const v = .{ center(i % width, width), center(i / width, height) };
+        p.* = Framebuffer.encode(finish(f, c.lerp(glow.grown(u, v), f.bloom), u, v));
     }
 }
 
@@ -126,8 +137,18 @@ fn spread(gpa: Allocator, light: Image) Allocator.Error!Image {
     return from;
 }
 
-fn finish(f: Finish, light: Vec3) Vec3 {
-    return toneMap(f.tone_mapping, light.scale(f.exposure));
+const middle_grey = 0.18;
+
+fn finish(f: Finish, light: Vec3, u: f32, v: f32) Vec3 {
+    // The squared distance from the middle, scaled to 1 in the corners.
+    const outwards = 2 * ((u - 0.5) * (u - 0.5) + (v - 0.5) * (v - 0.5));
+    const shown = toneMap(f.tone_mapping, light.mul(f.tint).scale(f.exposure * (1 - f.vignette * outwards)));
+    const grey = shown.dot(.init(0.2126, 0.7152, 0.0722));
+    const graded = Vec3.splat(grey).lerp(shown, f.saturation).max(.zero);
+    if (f.contrast == 1) return graded;
+    var out = graded.toArray();
+    for (&out) |*c| c.* = middle_grey * std.math.pow(f32, c.* / middle_grey, f.contrast);
+    return .fromArray(out);
 }
 
 pub fn toneMap(curve: Finish.ToneMapping, c: Vec3) Vec3 {
@@ -214,4 +235,25 @@ fn bloomOnce(gpa: Allocator) !void {
 
 test "bloom handles odd sizes and frees everything when allocation fails" {
     try testing.checkAllAllocationFailures(testing.allocator, bloomOnce, .{});
+}
+
+test "grading" {
+    const c: Vec3 = .init(0.5, 0.2, 0.1);
+    const plain: Finish = .{ .tone_mapping = .none };
+    try testing.expect(finish(plain, c, 0, 0).distance(c) < 1e-6);
+    var f = plain;
+    f.saturation = 0;
+    const grey = finish(f, c, 0.5, 0.5);
+    try testing.expectApproxEqAbs(grey.x, grey.z, 1e-6);
+    f = plain;
+    f.contrast = 2;
+    try testing.expectApproxEqAbs(middle_grey, finish(f, .splat(middle_grey), 0.5, 0.5).x, 1e-6);
+    try testing.expect(finish(f, c, 0.5, 0.5).x > 0.5 and finish(f, c, 0.5, 0.5).z < 0.1);
+    f = plain;
+    f.vignette = 0.5;
+    f.tint = .init(1, 0, 1);
+    try testing.expect(finish(f, c, 0.5, 0.5).distance(.init(0.5, 0, 0.1)) < 1e-6);
+    try testing.expectApproxEqAbs(0.25, finish(f, c, 1, 0).x, 1e-6);
+    f.vignette = 1.5;
+    try testing.expectError(error.InvalidFinish, f.validate());
 }
