@@ -4,6 +4,8 @@ const std = @import("std");
 const math = @import("math.zig");
 const Vec3 = math.Vec3;
 const Quat = math.Quat;
+const Transform = @import("scene.zig").Transform;
+const Graph = @import("Graph.zig");
 
 pub const Interpolation = enum {
     /// Keeps each value until the next time.
@@ -82,6 +84,79 @@ pub fn Track(comptime T: type) type {
     };
 }
 
+/// Tracks that belong together, such as those of a walk. Borrows its channels.
+pub const Clip = struct {
+    name: []const u8 = "",
+    channels: []const Channel,
+
+    pub const Channel = struct {
+        /// Index of the transform that it changes.
+        target: u32,
+        track: union(enum) {
+            translation: Track(Vec3),
+            rotation: Track(Quat),
+            scale: Track(Vec3),
+        },
+    };
+
+    /// Checks everything that `sample` relies on. `targets` is the length of the poses.
+    pub fn validate(c: Clip, targets: usize) error{InvalidAnimation}!void {
+        for (c.channels) |channel| {
+            if (channel.target >= targets) return error.InvalidAnimation;
+            switch (channel.track) {
+                inline else => |t| try t.validate(),
+            }
+        }
+    }
+
+    /// The time of the last value.
+    pub fn duration(c: Clip) f32 {
+        var out: f32 = 0;
+        for (c.channels) |channel| switch (channel.track) {
+            inline else => |t| out = @max(out, t.end()),
+        };
+        return out;
+    }
+
+    /// Sets the parts of `pose` that the clip has tracks for. Start from the transforms at rest.
+    pub fn sample(c: Clip, time: f32, pose: []Transform) void {
+        for (c.channels) |channel| {
+            const t = &pose[channel.target];
+            switch (channel.track) {
+                .translation => |track| t.translation = track.sample(time),
+                .rotation => |track| t.rotation = track.sample(time),
+                .scale => |track| t.scale = track.sample(time),
+            }
+        }
+    }
+};
+
+/// Moves the nodes of a graph into a pose. Nodes that were removed are skipped.
+pub fn applyPose(graph: *Graph, ids: []const Graph.Id, pose: []const Transform) void {
+    for (ids, pose) |id, t| if (graph.get(id)) |node| {
+        node.transform = t;
+    };
+}
+
+/// Keeps track of where in a clip we are.
+pub const Player = struct {
+    duration: f32,
+    time: f32 = 0,
+    /// Negative to play backwards, and 0 to pause.
+    speed: f32 = 1,
+    loop: bool = true,
+
+    pub fn advance(p: *Player, seconds: f32) void {
+        const time = p.time + seconds * p.speed;
+        p.time = if (p.loop and p.duration > 0) @mod(time, p.duration) else std.math.clamp(time, 0, @max(0, p.duration));
+    }
+
+    /// Always false when looping.
+    pub fn finished(p: Player) bool {
+        return !p.loop and if (p.speed < 0) p.time <= 0 else p.time >= p.duration;
+    }
+};
+
 const testing = std.testing;
 
 test "steps, lines and curves pass through their values" {
@@ -119,4 +194,50 @@ test "unusable tracks are refused" {
         .{ .times = &.{0}, .values = &.{0}, .interpolation = .cubic },
     };
     for (bad) |t| try testing.expectError(error.InvalidAnimation, t.validate());
+}
+
+test "a clip moves the nodes of a graph" {
+    const gpa = testing.allocator;
+    var graph: Graph = .init(gpa);
+    defer graph.deinit();
+    const rest = [_]Transform{ .{ .translation = .init(1, 0, 0) }, .{ .scale = .splat(2) } };
+    var ids: [2]Graph.Id = undefined;
+    ids[0] = try graph.add(null, .{ .transform = rest[0] });
+    ids[1] = try graph.add(ids[0], .{ .transform = rest[1] });
+
+    const clip: Clip = .{ .channels = &.{
+        .{ .target = 0, .track = .{ .rotation = .{ .times = &.{ 0, 1 }, .values = &.{ .identity, .fromAxisAngle(.init(0, 0, 1), std.math.pi / 2.0) } } } },
+        .{ .target = 1, .track = .{ .translation = .{ .times = &.{ 0, 2 }, .values = &.{ .zero, .init(4, 0, 0) } } } },
+    } };
+    try clip.validate(2);
+    try testing.expectError(error.InvalidAnimation, clip.validate(1));
+    try testing.expectEqual(2, clip.duration());
+
+    var pose = rest;
+    clip.sample(1, &pose);
+    applyPose(&graph, &ids, &pose);
+    graph.update();
+    // One to the right, and two up after a quarter turn.
+    const world = graph.worldMatrix(ids[1]);
+    try testing.expect(world.cols[3].xyz().distance(.init(1, 2, 0)) < 1e-6);
+    try testing.expectEqual(2, pose[1].scale.x);
+}
+
+test "players loop, stop and run backwards" {
+    var p: Player = .{ .duration = 2 };
+    p.advance(5);
+    try testing.expectEqual(1, p.time);
+    p.speed = -1;
+    p.advance(1.5);
+    try testing.expectEqual(1.5, p.time);
+    p.loop = false;
+    try testing.expect(!p.finished());
+    p.advance(9);
+    try testing.expect(p.finished() and p.time == 0);
+    p.speed = 1;
+    p.advance(9);
+    try testing.expect(p.finished() and p.time == 2);
+    p = .{ .duration = 0 };
+    p.advance(1);
+    try testing.expectEqual(0, p.time);
 }
