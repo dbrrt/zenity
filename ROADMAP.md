@@ -1,0 +1,122 @@
+# Roadmap
+
+Work is split into waves. Each wave ships one outcome with automated checks, and is committed only
+when `zig build test` passes. Waves that change what the browser draws must also pass
+`zig build web-check`, which compares it with the CPU renderer.
+
+A wave may change the API of an earlier one until version 1.0.
+
+| Wave | Outcome | Done |
+|---|---|---|
+| 001 | Render a lit scene to an image on the CPU | yes |
+| 002 | Draw the same scene in a browser with WebGPU, benchmarked against three.js | yes |
+| 003 | Roadmap and continuous integration | yes |
+| **Geometry** | | |
+| 004 | Matrix inverses and decomposition, quaternion interpolation, Euler angles | |
+| 005 | Boxes, spheres, planes, rays and frustums, with intersection tests | |
+| 006 | Objects outside the view are skipped | |
+| 007 | A general WebGPU bridge, so that new GPU features need no new JavaScript | |
+| 008 | Sphere, cylinder, cone, torus and capsule meshes | |
+| 009 | Mesh tools: compute normals, merge, transform, weld | |
+| 010 | Orthographic camera | |
+| 011 | Scene graph with parent and child transforms | |
+| **Materials and lights** | | |
+| 012 | Textures on the CPU: coordinates, filtering, wrapping | |
+| 013 | Textures in the browser | |
+| 014 | Mipmaps | |
+| 015 | PNG decoding | |
+| 016 | Vertex colours | |
+| 017 | Unlit and emissive materials | |
+| 018 | Double-sided and cutout materials | |
+| 019 | Transparency | |
+| 020 | Physically based metallic-roughness shading | |
+| 021 | Normal maps | |
+| 022 | Point lights | |
+| 023 | Spot lights | |
+| 024 | Sky and ground ambient light | |
+| 025 | Fog | |
+| 026 | Shadows from directional lights | |
+| 027 | Soft shadow edges | |
+| 028 | Shadows from spot lights | |
+| 029 | Sky backgrounds from panoramic images | |
+| 030 | Ambient light from panoramic images | |
+| 031 | Reflections of panoramic images | |
+| **Image quality and drawing aids** | | |
+| 032 | Antialiasing | |
+| 033 | High dynamic range, exposure and tone mapping | |
+| 034 | Bloom | |
+| 035 | Colour grading and vignette | |
+| 036 | Toon shading | |
+| 037 | Lines with a width in pixels | |
+| 038 | Billboards | |
+| 039 | Debug drawing: boxes, axes, grids, spheres | |
+| 040 | Wireframes | |
+| **Assets** | | |
+| 041 | OBJ models | |
+| 042 | OBJ materials | |
+| 043 | glTF and GLB geometry | |
+| 044 | glTF materials and textures | |
+| 045 | JPEG decoding | |
+| 046 | glTF scenes, cameras and lights | |
+| 047 | STL models | |
+| 048 | PLY models | |
+| 049 | GLB export | |
+| 050 | Radiance HDR images | |
+| **Animation** | | |
+| 051 | Keyframe tracks | |
+| 052 | Clips that animate a scene graph | |
+| 053 | Skinned meshes | |
+| 054 | glTF animations and skins | |
+| 055 | Morph targets | |
+| 056 | Blending between clips | |
+| 057 | Easing and tweens | |
+| 058 | Inverse kinematics | |
+| **Interaction** | | |
+| 059 | Keyboard and mouse in the browser | |
+| 060 | Touch and gamepads | |
+| 061 | Orbit camera | |
+| 062 | Fly camera | |
+| 063 | Picking objects under the pointer | |
+| 064 | Fast ray casts against large meshes | |
+| 065 | Fast ray casts and queries over many objects | |
+| 066 | Text in a built-in font | |
+| 067 | TrueType font reading | |
+| 068 | TrueType text | |
+| 069 | Buttons, sliders and labels over the scene | |
+| **Physics** | | |
+| 070 | Rigid body motion | |
+| 071 | Broad phase: find pairs that may touch | |
+| 072 | Contacts between spheres, boxes and capsules | |
+| 073 | Contact response with friction and bounce | |
+| 074 | Stable stacks and sleeping bodies | |
+| 075 | Convex hull shapes | |
+| 076 | Joints | |
+| 077 | Ray casts and overlap queries | |
+| 078 | Triggers, layers and contact events | |
+| 079 | Character controller | |
+| **Generated content** | | |
+| 080 | Noise | |
+| 081 | Terrain from heights | |
+| 082 | Particles | |
+| 083 | Curves | |
+| 084 | Tubes, extrusions and lathes | |
+| 085 | Polygon triangulation | |
+| 086 | Surfaces from distance fields | |
+| 087 | Path finding | |
+| **Performance** | | |
+| 088 | Level of detail | |
+| 089 | Mesh simplification | |
+| 090 | Vertex cache optimisation | |
+| 091 | CPU rendering on several threads | |
+| **Audio** | | |
+| 092 | WAV files and a mixer | |
+| 093 | Positional audio | |
+| 094 | Audio in the browser | |
+| **Desktop** | | |
+| 095 | X11 windows showing the CPU renderer | |
+| 096 | X11 keyboard and mouse | |
+| **Release** | | |
+| 097 | Command to inspect, convert and render models | |
+| 098 | Scene files | |
+| 099 | Fuzzing of every decoder | |
+| 100 | New benchmark run, documentation, version 0.1.0 | |
