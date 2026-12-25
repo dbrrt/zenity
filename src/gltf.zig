@@ -9,6 +9,7 @@ const Vertex = scene_mod.Vertex;
 const Mesh = scene_mod.Mesh;
 const Transform = scene_mod.Transform;
 const mesh_tools = @import("mesh_tools.zig");
+const Texture = @import("Texture.zig");
 const Model = @import("Model.zig");
 const Files = @import("Files.zig");
 const TextureCache = @import("TextureCache.zig");
@@ -51,7 +52,12 @@ pub fn read(gpa: Allocator, bytes: []const u8, options: Options) Error!Model {
     return model;
 }
 
-const supported_extensions = [_][]const u8{"KHR_mesh_quantization"};
+const supported_extensions = [_][]const u8{
+    "KHR_materials_emissive_strength",
+    "KHR_materials_unlit",
+    "KHR_mesh_quantization",
+    "KHR_texture_transform",
+};
 
 /// The JSON text and the binary part, if any.
 fn splitGlb(bytes: []const u8) Error!struct { []const u8, ?[]const u8 } {
@@ -86,6 +92,50 @@ const Document = struct {
     nodes: []const Node = &.{},
     scenes: []const struct { nodes: []const u32 = &.{} } = &.{},
     scene: ?u32 = null,
+    materials: []const Material = &.{},
+    textures: []const struct { sampler: ?u32 = null, source: ?u32 = null } = &.{},
+    images: []const struct { uri: ?[]const u8 = null, bufferView: ?u32 = null } = &.{},
+    samplers: []const Sampler = &.{},
+
+    const Material = struct {
+        pbrMetallicRoughness: struct {
+            baseColorFactor: [4]f32 = .{ 1, 1, 1, 1 },
+            baseColorTexture: ?TextureInfo = null,
+            metallicFactor: f32 = 1,
+            roughnessFactor: f32 = 1,
+            metallicRoughnessTexture: ?TextureInfo = null,
+        } = .{},
+        normalTexture: ?TextureInfo = null,
+        emissiveFactor: [3]f32 = .{ 0, 0, 0 },
+        emissiveTexture: ?TextureInfo = null,
+        alphaMode: enum { OPAQUE, MASK, BLEND } = .OPAQUE,
+        alphaCutoff: f32 = 0.5,
+        doubleSided: bool = false,
+        extensions: struct {
+            KHR_materials_unlit: ?struct {} = null,
+            KHR_materials_emissive_strength: struct { emissiveStrength: f32 = 1 } = .{},
+        } = .{},
+    };
+    const TextureInfo = struct {
+        index: u32,
+        texCoord: u32 = 0,
+        /// Only for normal textures.
+        scale: f32 = 1,
+        extensions: struct { KHR_texture_transform: UvTransform = .{} } = .{},
+    };
+    const UvTransform = struct {
+        offset: [2]f32 = .{ 0, 0 },
+        rotation: f32 = 0,
+        scale: [2]f32 = .{ 1, 1 },
+        texCoord: ?u32 = null,
+
+        fn apply(t: UvTransform, uv: [2]f32) [2]f32 {
+            const x, const y = .{ uv[0] * t.scale[0], uv[1] * t.scale[1] };
+            const sin, const cos = .{ @sin(t.rotation), @cos(t.rotation) };
+            return .{ cos * x + sin * y + t.offset[0], cos * y - sin * x + t.offset[1] };
+        }
+    };
+    const Sampler = struct { magFilter: u32 = 9729, wrapS: u32 = 10497, wrapT: u32 = 10497 };
 
     const Buffer = struct { byteLength: u64, uri: ?[]const u8 = null };
     const BufferView = struct { buffer: u32, byteOffset: u64 = 0, byteLength: u64, byteStride: ?u32 = null };
@@ -190,6 +240,80 @@ const Reader = struct {
     doc: Document,
     options: Options,
     buffers: []const []const u8 = &.{},
+    materials: []const LoadedMaterial = &.{},
+
+    const LoadedMaterial = struct {
+        material: scene_mod.Material,
+        color: Vec3 = .one,
+        /// How the first texture is placed. The others are expected to be placed the same way.
+        uv_transform: Document.UvTransform = .{},
+        uv_set: u32 = 0,
+    };
+
+    /// What a primitive without a material looks like.
+    const default_material: scene_mod.Material = .{ .shading = .physical, .metallic = 1, .roughness = 1 };
+
+    fn readMaterial(r: *Reader, textures: *TextureCache, m: Document.Material) Error!LoadedMaterial {
+        const pbr = m.pbrMetallicRoughness;
+        var out: LoadedMaterial = .{ .material = .{
+            .shading = if (m.extensions.KHR_materials_unlit != null) .unlit else .physical,
+            .metallic = pbr.metallicFactor,
+            .roughness = pbr.roughnessFactor,
+            .emissive = Vec3.fromArray(m.emissiveFactor).scale(m.extensions.KHR_materials_emissive_strength.emissiveStrength),
+            .double_sided = m.doubleSided,
+            .opacity = pbr.baseColorFactor[3],
+            .alpha = switch (m.alphaMode) {
+                .OPAQUE => .solid,
+                .MASK => .{ .cutout = m.alphaCutoff },
+                .BLEND => .blend,
+            },
+        }, .color = .fromArray(pbr.baseColorFactor[0..3].*) };
+        if (!out.color.isFinite() or @min(out.color.x, out.color.y, out.color.z) < 0) return error.InvalidModel;
+        const infos = [_]?Document.TextureInfo{ pbr.baseColorTexture, m.emissiveTexture, pbr.metallicRoughnessTexture, m.normalTexture };
+        const encodings = [_]Texture.Encoding{ .srgb, .srgb, .linear, .linear };
+        var first = true;
+        inline for (scene_mod.Material.texture_fields, infos, encodings) |field, maybe_info, encoding| if (maybe_info) |info| {
+            @field(out.material, field) = try r.readTexture(textures, info.index, encoding);
+            if (first) {
+                out.uv_transform = info.extensions.KHR_texture_transform;
+                out.uv_set = out.uv_transform.texCoord orelse info.texCoord;
+                first = false;
+            }
+        };
+        if (m.normalTexture) |info| out.material.normal_scale = info.scale;
+        out.material.validate() catch return error.InvalidModel;
+        return out;
+    }
+
+    fn readTexture(r: *Reader, textures: *TextureCache, index: u32, encoding: Texture.Encoding) Error!?*const Texture {
+        const t = try get(r.doc.textures, index);
+        // Only extensions allow this to be missing.
+        const source = t.source orelse return if (r.options.missing == .fail) error.UnsupportedModel else null;
+        const image = try get(r.doc.images, source);
+        const sampler = if (t.sampler) |s| try get(r.doc.samplers, s) else Document.Sampler{};
+        const options: TextureCache.Options = .{
+            .encoding = encoding,
+            .filter = if (sampler.magFilter == 9728) .nearest else .linear,
+            .wrap_u = try wrap(sampler.wrapS),
+            .wrap_v = try wrap(sampler.wrapT),
+        };
+        if (image.uri) |uri| if (!std.mem.startsWith(u8, uri, "data:")) return textures.file(try r.fileName(uri), options);
+        const bytes = if (image.uri) |uri|
+            (try r.readUri(uri, .fail)).?
+        else
+            (try r.view(image.bufferView orelse return error.InvalidModel))[0];
+        // Not a possible file name.
+        return try textures.embedded(try std.fmt.allocPrint(r.temp, "/{d}", .{source}), bytes, options);
+    }
+
+    fn wrap(code: u32) Error!Texture.Wrap {
+        return switch (code) {
+            10497 => .repeat,
+            33071 => .clamp,
+            33648 => .mirror,
+            else => error.InvalidModel,
+        };
+    }
 
     fn readBuffers(r: *Reader, binary: ?[]const u8) Error!void {
         const out = try r.temp.alloc([]const u8, r.doc.buffers.len);
@@ -302,10 +426,19 @@ const Reader = struct {
             if (normals.len != vertices.len) return error.InvalidModel;
             for (vertices, normals) |*v, n| v.normal = Vec3.fromArray(n).normalize();
         }
-        if (p.attributes.TEXCOORD_0) |a| {
+        const material: LoadedMaterial = if (p.material) |m| try get(r.materials, m) else .{ .material = default_material };
+        const uv_accessor = switch (material.uv_set) {
+            0 => p.attributes.TEXCOORD_0,
+            1 => p.attributes.TEXCOORD_1,
+            else => return error.UnsupportedModel,
+        };
+        if (uv_accessor) |a| {
             const uvs = try r.readFloats(2, a, @splat(0));
             if (uvs.len != vertices.len) return error.InvalidModel;
-            for (vertices, uvs) |*v, uv| v.uv = uv;
+            for (vertices, uvs) |*v, uv| {
+                v.uv = material.uv_transform.apply(uv);
+                for (v.uv) |c| if (!std.math.isFinite(c)) return error.InvalidModel;
+            }
         }
         if (p.attributes.COLOR_0) |a| {
             const colors = try r.readFloats(4, a, @splat(1));
@@ -332,16 +465,27 @@ const Reader = struct {
         return if (p.attributes.NORMAL == null) try mesh_tools.flatNormals(r.gpa, mesh) else mesh;
     }
 
-    const Primitive = struct { mesh: *const Mesh };
-
     fn readModel(r: *Reader) Error!Model {
+        var textures: TextureCache = .{ .gpa = r.gpa, .temp = r.temp, .files = r.options.files, .missing = r.options.missing };
+        const loaded = try r.temp.alloc(LoadedMaterial, r.doc.materials.len);
+        // The last one is for primitives without a material.
+        const materials = try r.gpa.alloc(scene_mod.Material, loaded.len + 1);
+        for (loaded, r.doc.materials, materials[0..loaded.len]) |*l, m, *out| {
+            l.* = try r.readMaterial(&textures, m);
+            out.* = l.material;
+        }
+        materials[loaded.len] = default_material;
+        r.materials = loaded;
+
         var meshes: std.ArrayList(Mesh) = .empty;
+        var mesh_materials: std.ArrayList(?u32) = .empty;
         // The primitives of glTF mesh i are those from `starts[i]` to `starts[i + 1]`.
         const starts = try r.temp.alloc(usize, r.doc.meshes.len + 1);
         starts[0] = 0;
         for (r.doc.meshes, 1..) |group, i| {
             for (group.primitives) |p| {
-                if (try r.readPrimitive(p)) |mesh| try meshes.append(r.gpa, mesh);
+                try meshes.append(r.gpa, try r.readPrimitive(p) orelse continue);
+                try mesh_materials.append(r.temp, p.material);
             }
             starts[i] = meshes.items.len;
         }
@@ -354,9 +498,14 @@ const Reader = struct {
             to.* = .{ .name = try r.gpa.dupe(u8, node.name), .parent = item.parent, .transform = try nodeTransform(node) };
             const m = node.mesh orelse continue;
             if (m >= r.doc.meshes.len) return error.InvalidModel;
-            for (meshes.items[starts[m]..starts[m + 1]]) |*mesh| try parts.append(r.gpa, .{ .node = @intCast(i), .mesh = mesh });
+            for (meshes.items[starts[m]..starts[m + 1]], mesh_materials.items[starts[m]..starts[m + 1]]) |*mesh, material| try parts.append(r.gpa, .{
+                .node = @intCast(i),
+                .mesh = mesh,
+                .material = &materials[material orelse loaded.len],
+                .color = if (material) |index| loaded[index].color else .one,
+            });
         }
-        return .{ .arena = undefined, .meshes = meshes.items, .nodes = nodes, .parts = parts.items };
+        return .{ .arena = undefined, .meshes = meshes.items, .nodes = nodes, .parts = parts.items, .materials = materials, .textures = try textures.textures() };
     }
 
     const Ordered = struct { node: u32, parent: ?u32 };
@@ -530,4 +679,67 @@ test "files that contradict themselves are refused" {
         defer gpa.free(json);
         try testing.expectError(change[2], read(gpa, json, .{ .files = test_files.files() }));
     }
+}
+
+const material_json =
+    \\{ "asset": {"version": "2.0"}, "extensionsRequired": ["KHR_texture_transform"],
+    \\  "nodes": [{"mesh": 0}],
+    \\  "meshes": [{"primitives": [
+    \\    {"attributes": {"POSITION": 0, "TEXCOORD_1": 1}, "material": 0},
+    \\    {"attributes": {"POSITION": 0}, "material": 1},
+    \\    {"attributes": {"POSITION": 0}}]}],
+    \\  "materials": [
+    \\    {"pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.25, 1, 0.75], "metallicFactor": 0, "roughnessFactor": 0.5,
+    \\        "baseColorTexture": {"index": 0, "texCoord": 1, "extensions": {"KHR_texture_transform": {"offset": [0.5, 0], "scale": [2, 2]}}}},
+    \\      "normalTexture": {"index": 0, "texCoord": 1, "scale": 0.5}, "alphaMode": "BLEND", "doubleSided": true},
+    \\    {"emissiveFactor": [1, 0.5, 0], "alphaMode": "MASK", "alphaCutoff": 0.25, "emissiveTexture": {"index": 1},
+    \\      "extensions": {"KHR_materials_unlit": {}, "KHR_materials_emissive_strength": {"emissiveStrength": 4}}}],
+    \\  "textures": [{"source": 0, "sampler": 0}, {"source": 1}],
+    \\  "samplers": [{"magFilter": 9728, "wrapS": 33071, "wrapT": 33648}],
+    \\  "images": [{"uri": "a.png"}, {"bufferView": 1, "mimeType": "image/png"}],
+    \\  "accessors": [
+    \\    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+    \\    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC2", "byteOffset": 8}],
+    \\  "bufferViews": [{"buffer": 0, "byteLength": 48}, {"buffer": 0, "byteOffset": 48, "byteLength": PNG_SIZE}],
+    \\  "buffers": [{"byteLength": BUFFER_SIZE, "uri": "b.bin"}] }
+;
+
+fn readMaterials(gpa: Allocator) !void {
+    const image = @embedFile("testdata/png/rgb8.png");
+    const buffer = test_buffer[0..48] ++ image;
+    const json = comptime replaceSizes(image.len, buffer.len);
+    const files: Files.Memory = .{ .entries = &.{ .{ .name = "a.png", .bytes = image }, .{ .name = "b.bin", .bytes = buffer } } };
+    const m = try read(gpa, json, .{ .files = files.files(), .missing = .fail });
+    defer m.deinit(gpa);
+    try testing.expectEqual(3, m.parts.len);
+
+    const first = m.parts[0].material.?;
+    try testing.expectEqual(Vec3.init(0.5, 0.25, 1), m.parts[0].color);
+    try testing.expect(first.alpha == .blend and first.opacity == 0.75 and first.double_sided);
+    try testing.expect(first.shading == .physical and first.metallic == 0 and first.roughness == 0.5 and first.normal_scale == 0.5);
+    const t = first.color_texture.?;
+    try testing.expect(t.filter == .nearest and t.wrap_u == .clamp and t.wrap_v == .mirror and t.encoding == .srgb);
+    try testing.expectEqual(.linear, first.normal_texture.?.encoding);
+    // The second set starts at the third number of the buffer: (0, 1), (0, 0), (0, 1).
+    try testing.expectEqual([2]f32{ 0.5, 2 }, m.parts[0].mesh.vertices[0].uv);
+
+    const second = m.parts[1].material.?;
+    try testing.expect(second.shading == .unlit and second.alpha.cutout == 0.25);
+    try testing.expectEqual(Vec3.init(4, 2, 0), second.emissive);
+    try testing.expectEqual(t.width, second.emissive_texture.?.width);
+
+    try testing.expectEqual(1, m.parts[2].material.?.metallic);
+    try testing.expectEqual(3, m.textures.len);
+}
+
+fn replaceSizes(comptime image: usize, comptime buffer: usize) []const u8 {
+    @setEvalBranchQuota(100_000);
+    const a = std.mem.indexOf(u8, material_json, "PNG_SIZE").?;
+    const b = std.mem.indexOf(u8, material_json, "BUFFER_SIZE").?;
+    return material_json[0..a] ++ std.fmt.comptimePrint("{d}", .{image}) ++ material_json[a + 8 .. b] ++
+        std.fmt.comptimePrint("{d}", .{buffer}) ++ material_json[b + 11 ..];
+}
+
+test "materials and textures" {
+    try testing.checkAllAllocationFailures(testing.allocator, readMaterials, .{});
 }
