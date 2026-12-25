@@ -81,7 +81,49 @@ export async function load(canvas, wasmUrl, { powerPreference = "high-performanc
   };
   wasm.zenity_init();
   if (app.error) throw app.error;
+  listen(canvas, wasm);
   return app;
+}
+
+/** Passes keyboard and mouse events on the canvas to WebAssembly. */
+function listen(canvas, wasm) {
+  // Only elements with a tabindex get key events.
+  if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = 0;
+  const key = (e, down) => {
+    const { written } = new TextEncoder().encodeInto(e.code, new Uint8Array(wasm.memory.buffer, wasm.zenity_name_buffer(), 32));
+    wasm.zenity_key(written, down);
+    // Leaves shortcuts to the browser, and Tab so that people can leave the canvas.
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code !== "Tab" && !/^F\d/.test(e.code)) e.preventDefault();
+  };
+  canvas.addEventListener("keydown", (e) => {
+    key(e, true);
+    // Other keys have names, such as "Enter".
+    if (!e.ctrlKey && !e.metaKey && [...e.key].length === 1) wasm.zenity_text(e.key.codePointAt(0));
+  });
+  canvas.addEventListener("keyup", (e) => key(e, false));
+  canvas.addEventListener("blur", () => wasm.zenity_focus_lost());
+
+  const scale = () => [canvas.width / canvas.clientWidth, canvas.height / canvas.clientHeight];
+  const move = (e) => {
+    const [x, y] = scale();
+    wasm.zenity_pointer(e.offsetX * x, e.offsetY * y, e.movementX * x, e.movementY * y);
+  };
+  canvas.addEventListener("pointermove", move);
+  // Pointer events count several buttons as one press, so these are mouse events.
+  canvas.addEventListener("mousedown", (e) => wasm.zenity_button(e.button, true));
+  window.addEventListener("mouseup", (e) => wasm.zenity_button(e.button, false));
+  canvas.addEventListener("pointerdown", (e) => {
+    move(e);
+    // Keeps following a drag that leaves the canvas. Fails for events that a script made.
+    if (e.isTrusted) canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  canvas.addEventListener("wheel", (e) => {
+    // Some browsers count lines or pages instead of pixels.
+    const unit = [1, 16, canvas.clientHeight][e.deltaMode];
+    wasm.zenity_wheel(e.deltaX * unit, e.deltaY * unit);
+    e.preventDefault();
+  }, { passive: false });
 }
 
 /** Draws continuously, keeping the canvas resolution equal to its size on screen. */

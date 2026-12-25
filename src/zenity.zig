@@ -54,6 +54,7 @@ pub const Actor = @import("Actor.zig");
 pub const morphing = @import("morphing.zig");
 pub const easing = @import("easing.zig");
 pub const ik = @import("ik.zig");
+pub const Input = @import("Input.zig");
 pub const hdr = @import("hdr.zig");
 pub const stl = @import("stl.zig");
 pub const ply = @import("ply.zig");
@@ -102,6 +103,7 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = Input;
     _ = ik;
     _ = easing;
     _ = morphing;

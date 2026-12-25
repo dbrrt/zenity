@@ -415,6 +415,7 @@ const App = struct {
     }
 
     pub fn frame(_: *App, renderer: *zenity.web.Renderer, f: zenity.web.Frame) !void {
+        input = f.input.*;
         var scene = scenes[current].scene;
         if (batched) {
             var batch = try renderer.createBatch(scene.instances);
@@ -433,6 +434,32 @@ const App = struct {
         }
     }
 };
+
+/// As of the last frame.
+var input: zenity.Input = .{};
+
+/// Compares the input with what check.html did. Returns the number of the first thing that is wrong,
+/// or 0.
+export fn check_input(step: u32) u32 {
+    const expectations: []const bool = switch (step) {
+        0 => &.{
+            input.keys.contains(.KeyW) and input.keys.count() == 1,
+            input.keys_pressed.contains(.ShiftLeft) and input.keys_released.contains(.ShiftLeft),
+            std.mem.eql(u21, input.text(), &.{ 'w', 'é' }),
+            std.meta.eql(input.pointer, .{ 40, 60 }),
+            std.meta.eql(input.movement, .{ 6, -4 }),
+            input.buttons.contains(.right) and input.buttons.count() == 1,
+            std.meta.eql(input.wheel, .{ 0, 32 }),
+        },
+        else => &.{
+            input.keys.count() == 0 and input.keys_released.contains(.KeyW),
+            input.buttons.count() == 0 and input.buttons_released.contains(.right),
+            input.text().len == 0 and input.wheel[1] == 0,
+        },
+    };
+    for (expectations, 1..) |met, i| if (!met) return @intCast(i);
+    return 0;
+}
 
 export fn check_count() usize {
     return scenes.len;

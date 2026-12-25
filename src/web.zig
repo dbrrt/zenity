@@ -4,6 +4,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const gpu = @import("gpu.zig");
 const js = @import("web/js.zig");
+const Input = @import("Input.zig");
 const Handle = js.Handle;
 const geometry = @import("geometry.zig");
 const Aabb = geometry.Aabb;
@@ -953,6 +954,8 @@ pub const Frame = struct {
     /// Canvas size in pixels.
     width: u32,
     height: u32,
+    /// Positions are in canvas pixels.
+    input: *const Input,
 };
 
 /// Makes `App` the program that zenity.js runs. Call it in a `comptime` block of the root file.
@@ -963,6 +966,9 @@ pub fn exportApp(comptime App: type) void {
     const entry = struct {
         var app: App = undefined;
         var renderer: Renderer = undefined;
+        var input: Input = .{};
+        /// For the names of keys.
+        var name: [32]u8 = undefined;
 
         fn init() callconv(.c) void {
             const gpa = std.heap.wasm_allocator;
@@ -971,7 +977,39 @@ pub fn exportApp(comptime App: type) void {
         }
 
         fn frame(time: f64, width: u32, height: u32) callconv(.c) void {
-            app.frame(&renderer, .{ .time = time, .width = width, .height = height }) catch |err| report(err);
+            app.frame(&renderer, .{ .time = time, .width = width, .height = height, .input = &input }) catch |err| report(err);
+            input.endFrame();
+        }
+
+        fn nameBuffer() callconv(.c) [*]u8 {
+            return &name;
+        }
+
+        /// The page has put the key's name into the buffer.
+        fn key(len: usize, down: bool) callconv(.c) void {
+            const known = std.meta.stringToEnum(Input.Key, name[0..@min(len, name.len)]) orelse return;
+            input.handle(.{ .key = .{ .key = known, .down = down } });
+        }
+
+        fn text(character: u32) callconv(.c) void {
+            input.handle(.{ .text = std.math.cast(u21, character) orelse return });
+        }
+
+        /// Browsers count the buttons in the same order.
+        fn button(index: u32, down: bool) callconv(.c) void {
+            input.handle(.{ .button = .{ .button = std.enums.fromInt(Input.Button, index) orelse return, .down = down } });
+        }
+
+        fn pointer(x: f32, y: f32, dx: f32, dy: f32) callconv(.c) void {
+            input.handle(.{ .pointer = .{ .position = .{ x, y }, .movement = .{ dx, dy } } });
+        }
+
+        fn wheel(dx: f32, dy: f32) callconv(.c) void {
+            input.handle(.{ .wheel = .{ dx, dy } });
+        }
+
+        fn focusLost() callconv(.c) void {
+            input.handle(.focus_lost);
         }
 
         fn report(err: anyerror) void {
@@ -980,4 +1018,11 @@ pub fn exportApp(comptime App: type) void {
     };
     @export(&entry.init, .{ .name = "zenity_init" });
     @export(&entry.frame, .{ .name = "zenity_frame" });
+    @export(&entry.nameBuffer, .{ .name = "zenity_name_buffer" });
+    @export(&entry.key, .{ .name = "zenity_key" });
+    @export(&entry.text, .{ .name = "zenity_text" });
+    @export(&entry.button, .{ .name = "zenity_button" });
+    @export(&entry.pointer, .{ .name = "zenity_pointer" });
+    @export(&entry.wheel, .{ .name = "zenity_wheel" });
+    @export(&entry.focusLost, .{ .name = "zenity_focus_lost" });
 }

@@ -36,6 +36,36 @@
     return ok;
   }
 
+  /** Sends events as a user would cause them, and checks what the program sees. */
+  function checkInput(print, app) {
+    const { canvas, exports: wasm } = app;
+    const send = (Type, type, init) => canvas.dispatchEvent(new Type(type, { bubbles: true, cancelable: true, ...init }));
+    // As if shown at half size, so that positions have to be scaled.
+    Object.assign(canvas.style, { width: "160px", height: "120px" });
+    const { left, top } = canvas.getBoundingClientRect();
+    const at = { clientX: left + 20, clientY: top + 30, movementX: 3, movementY: -2 };
+    const first = [
+      () => send(KeyboardEvent, "keydown", { code: "KeyW", key: "w" }),
+      () => send(KeyboardEvent, "keydown", { code: "ShiftLeft", key: "Shift" }),
+      () => send(KeyboardEvent, "keyup", { code: "ShiftLeft", key: "Shift" }),
+      () => send(KeyboardEvent, "keydown", { code: "Unknown", key: "é" }),
+      () => send(PointerEvent, "pointermove", at),
+      () => send(MouseEvent, "mousedown", { button: 2, ...at }),
+      () => send(WheelEvent, "wheel", { deltaY: 2, deltaMode: 1 }),
+    ];
+    const second = [() => canvas.dispatchEvent(new Event("blur"))];
+    let ok = true;
+    [first, second].forEach((events, step) => {
+      events.forEach((event) => event());
+      app.frame(0);
+      const wrong = wasm.check_input(step);
+      ok &&= wrong === 0;
+      print(`${wrong === 0 ? "ok  " : "FAIL"} input ${step + 1}${wrong ? `: expectation ${wrong} is not met` : ""}`);
+    });
+    canvas.removeAttribute("style");
+    return ok;
+  }
+
   await report(async (print) => {
     const canvas = document.getElementById("canvas");
     const app = await load(canvas, "check.wasm", { powerPreference: "low-power" });
@@ -59,6 +89,7 @@
     }
     await app.device.queue.onSubmittedWorkDone();
     if (app.error) throw app.error;
+    ok = checkInput(print, app) && ok;
     return (await checkResize(print)) && ok;
   });
 </script>

@@ -72,7 +72,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 057 | Easing and tweens | yes |
 | 058 | Inverse kinematics | yes |
 | **Interaction** | | |
-| 059 | Keyboard and mouse in the browser | |
+| 059 | Keyboard and mouse in the browser | yes |
 | 060 | Touch and gamepads | |
 | 061 | Orbit camera | |
 | 062 | Fly camera | |
