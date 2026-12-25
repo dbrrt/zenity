@@ -56,7 +56,7 @@ const App = struct {
 
 Then load it next to [zenity.js](src/web/zenity.js), as [web/index.html](web/index.html) does.
 
-For speed, keep instances that share a mesh next to each other, and put those that never change in a
+Objects outside the view are skipped. For speed, keep instances that share a mesh next to each other, and put those that never change in a
 batch with `createBatch`.
 
 ## Use it on the CPU

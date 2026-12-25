@@ -5,6 +5,7 @@ const math = @import("math.zig");
 const Vec3 = math.Vec3;
 const Mat4 = math.Mat4;
 const Quat = math.Quat;
+const geometry = @import("geometry.zig");
 
 /// Tightly packed so that a vertex slice can be uploaded to a GPU as it is.
 pub const Vertex = extern struct {
@@ -16,6 +17,17 @@ pub const Mesh = struct {
     vertices: []const Vertex,
     /// Vertex indices, counter-clockwise when seen from the front.
     triangles: []const [3]u32,
+
+    /// A sphere that contains every vertex.
+    pub fn bounds(mesh: Mesh) geometry.Sphere {
+        var box: geometry.Aabb = .empty;
+        for (mesh.vertices) |v| box = box.including(v.position);
+        if (box.isEmpty()) return .{ .center = .zero, .radius = 0 };
+        const center = box.center();
+        var radius: f32 = 0;
+        for (mesh.vertices) |v| radius = @max(radius, v.position.distance(center));
+        return .{ .center = center, .radius = radius };
+    }
 
     pub fn validate(mesh: Mesh) error{InvalidMesh}!void {
         for (mesh.triangles) |triangle| {
@@ -44,6 +56,13 @@ pub const Transform = extern struct {
             .init(z.x, z.y, z.z, 0),
             .init(p.x, p.y, p.z, 1),
         } };
+    }
+
+    /// A sphere that contains `s` after the transform.
+    pub fn applySphere(t: Transform, s: geometry.Sphere) geometry.Sphere {
+        // Runs for every instance on every frame, and most meshes are centred.
+        const offset: Vec3 = if (s.center.maxAbs() == 0) .zero else t.rotation.rotate(s.center.mul(t.scale));
+        return .{ .center = t.translation.add(offset), .radius = s.radius * t.scale.maxAbs() };
     }
 
     /// The transform whose matrix is `m`. Mirroring goes into the X scale. Shear, which a
@@ -230,6 +249,21 @@ test "a transform survives conversion to a matrix and back" {
         for (@as([4][4]f32, @bitCast(m)), back) |e, a| for (e, a) |x, y| try std.testing.expectApproxEqAbs(x, y, 1e-5);
     }
     try std.testing.expectEqual(null, Transform.fromMatrix((Transform{ .scale = .init(1, 0, 1) }).matrix()));
+}
+
+test "mesh bounds hold every vertex after a transform" {
+    const t: Transform = .{ .translation = .init(4, 5, 6), .rotation = .fromAxisAngle(.init(1, 2, 3), 1.1), .scale = .init(-1, 3, 0.5) };
+    const off_centre: Mesh = .{ .vertices = &.{
+        .{ .position = .init(3, 0, 0), .normal = .zero },
+        .{ .position = .init(5, 1, 0), .normal = .zero },
+        .{ .position = .init(3, 0, 2), .normal = .zero },
+    }, .triangles = &.{} };
+    for ([_]Mesh{ meshes.cube, off_centre }) |mesh| {
+        const sphere = t.applySphere(mesh.bounds());
+        for (mesh.vertices) |v| {
+            try std.testing.expect(t.matrix().transformPoint(v.position).distance(sphere.center) <= sphere.radius + 1e-4);
+        }
+    }
 }
 
 test "instance validation" {

@@ -23,7 +23,7 @@ const ambient: zenity.Vec3 = .init(0.12, 0.14, 0.18);
 const background: zenity.Vec3 = .init(0.25, 0.42, 0.65);
 const tilt: Quat = .fromAxisAngle(.init(1, 0.5, -1), 0.9);
 
-const scenes = [_]struct { name: []const u8, scene: zenity.Scene }{
+const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize = null }{
     .{ .name = "empty", .scene = .{ .camera = camera, .background = background } },
     .{ .name = "unlit", .scene = .{ .camera = camera, .instances = &.{.{ .mesh = &cube, .color = .init(0.5, 0.2, 0.9) }} } },
     .{ .name = "mixed meshes", .scene = .{
@@ -59,6 +59,12 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene }{
             .{ .mesh = &cube, .transform = .{ .translation = .init(0.4, 0.5, -0.8), .rotation = tilt } },
         },
     } },
+    .{ .name = "partly outside the view", .drawn = 2, .scene = .{ .camera = camera, .light = light, .instances = &.{
+        .{ .mesh = &cube, .color = .init(1, 0, 0), .transform = .{ .translation = .init(0, 0, 20) } },
+        .{ .mesh = &cube, .color = .init(0, 1, 0) },
+        .{ .mesh = &cube, .color = .init(0, 0, 1), .transform = .{ .translation = .init(40, 0, 0) } },
+        .{ .mesh = &cube, .color = .init(1, 1, 0), .transform = .{ .translation = .init(1.5, 0, 0) } },
+    } } },
     .{ .name = "many", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &many } },
 };
 
@@ -120,7 +126,10 @@ const App = struct {
             defer renderer.destroyBatch(&batch);
             scene.instances = &.{};
             try renderer.renderWithBatches(scene, &.{batch}, f);
-        } else try renderer.render(scene, f);
+        } else {
+            try renderer.render(scene, f);
+            if (scenes[current].drawn) |count| if (renderer.stats.instances != count) return error.WrongInstanceCount;
+        }
 
         for (refused) |case| {
             if (renderer.render(case.scene, f)) |_| return error.InvalidSceneAccepted else |err| {

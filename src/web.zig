@@ -3,6 +3,9 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const gpu = @import("gpu.zig");
+const geometry = @import("geometry.zig");
+const Aabb = geometry.Aabb;
+const Frustum = geometry.Frustum;
 const scene_mod = @import("scene.zig");
 const Instance = scene_mod.Instance;
 const Mesh = scene_mod.Mesh;
@@ -39,12 +42,15 @@ pub const RenderError = error{
     InvalidTransform,
     /// An instance uses a mesh that was not passed to `addMesh`.
     UnknownMesh,
+    OutOfMemory,
 };
 
 /// Instances kept on the GPU. Their meshes must stay added while it is drawn.
 pub const Batch = struct {
-    runs: []gpu.Run,
+    runs: []Run,
     instances: u32,
+
+    const Run = struct { run: gpu.Run, bounds: Aabb };
 };
 
 pub const Renderer = struct {
@@ -56,8 +62,22 @@ pub const Renderer = struct {
     bind_group: u32,
     instances: u32 = 0,
     instance_capacity: usize = 0,
+    /// Holds the visible instances when some are not.
+    visible: std.ArrayList(Instance) = .empty,
+    /// What the last frame drew.
+    stats: Stats = .{},
 
-    const GpuMesh = struct { vertices: u32, indices: u32, index_count: u32 };
+    pub const Stats = struct { instances: usize = 0, draw_calls: usize = 0 };
+
+    const GpuMesh = struct { vertices: u32, indices: u32, index_count: u32, bounds: geometry.Sphere };
+
+    const Bounds = struct {
+        meshes: *const std.AutoHashMapUnmanaged(*const Mesh, GpuMesh),
+
+        pub fn get(b: Bounds, mesh: *const Mesh) geometry.Sphere {
+            return b.meshes.getPtr(mesh).?.bounds;
+        }
+    };
 
     /// There is one renderer per page; it lives as long as the page does.
     fn init(gpa: Allocator) Renderer {
@@ -86,6 +106,7 @@ pub const Renderer = struct {
             .vertices = upload(usage.vertex, std.mem.sliceAsBytes(mesh.vertices)),
             .indices = upload(usage.index, std.mem.sliceAsBytes(mesh.triangles)),
             .index_count = @intCast(mesh.triangles.len * 3),
+            .bounds = mesh.bounds(),
         };
     }
 
@@ -98,12 +119,20 @@ pub const Renderer = struct {
 
     /// Copies instances that will not change to the GPU, so that drawing them again costs almost
     /// nothing. The result does not refer to `instances`. Release it with `destroyBatch`.
-    pub fn createBatch(r: *Renderer, instances: []const Instance) (RenderError || Allocator.Error)!Batch {
+    pub fn createBatch(r: *Renderer, instances: []const Instance) RenderError!Batch {
         try r.validateInstances(instances);
-        var runs: std.ArrayList(gpu.Run) = .empty;
+        var runs: std.ArrayList(Batch.Run) = .empty;
         errdefer runs.deinit(r.gpa);
         var it: gpu.RunIterator = .{ .instances = instances };
-        while (it.next()) |run| try runs.append(r.gpa, run);
+        while (it.next()) |run| {
+            const sphere = r.meshes.getPtr(run.mesh).?.bounds;
+            var bounds: Aabb = .empty;
+            for (instances[run.first..][0..run.count]) |instance| {
+                const s = instance.transform.applySphere(sphere);
+                bounds = bounds.merge(.fromCenter(s.center, .init(s.radius, s.radius, s.radius)));
+            }
+            try runs.append(r.gpa, .{ .run = run, .bounds = bounds });
+        }
         return .{
             .runs = try runs.toOwnedSlice(r.gpa),
             .instances = upload(usage.vertex, std.mem.sliceAsBytes(instances)),
@@ -130,19 +159,24 @@ pub const Renderer = struct {
         try scene.validateLighting();
         try r.validateInstances(scene.instances);
         for (batches) |batch| {
-            for (batch.runs) |run| if (!r.meshes.contains(run.mesh)) return error.UnknownMesh;
+            for (batch.runs) |b| if (!r.meshes.contains(b.run.mesh)) return error.UnknownMesh;
         }
 
+        try r.visible.ensureTotalCapacity(r.gpa, scene.instances.len);
+        const frustum: Frustum = .fromViewProjection(uniforms.view_proj);
+        const instances = gpu.cull(frustum, Bounds{ .meshes = &r.meshes }, scene.instances, r.visible.allocatedSlice());
+
+        r.stats = .{};
         js.writeBuffer(r.uniforms, &uniforms, @sizeOf(gpu.Uniforms));
-        r.uploadInstances(std.mem.sliceAsBytes(scene.instances));
+        r.uploadInstances(std.mem.sliceAsBytes(instances));
 
         js.beginPass(r.bind_group, scene.background.x, scene.background.y, scene.background.z);
         for (batches) |batch| {
             js.setVertexBuffer(1, batch.instances);
-            for (batch.runs) |run| r.draw(run);
+            for (batch.runs) |b| if (frustum.overlapsBox(b.bounds)) r.draw(b.run);
         }
-        if (scene.instances.len > 0) js.setVertexBuffer(1, r.instances);
-        var runs: gpu.RunIterator = .{ .instances = scene.instances };
+        if (instances.len > 0) js.setVertexBuffer(1, r.instances);
+        var runs: gpu.RunIterator = .{ .instances = instances };
         while (runs.next()) |run| r.draw(run);
         js.endPass();
     }
@@ -153,6 +187,8 @@ pub const Renderer = struct {
         js.setVertexBuffer(0, mesh.vertices);
         js.setIndexBuffer(mesh.indices);
         js.drawIndexed(mesh.index_count, run.count, run.first);
+        r.stats.instances += run.count;
+        r.stats.draw_calls += 1;
     }
 
     fn validateInstances(r: *Renderer, instances: []const Instance) RenderError!void {

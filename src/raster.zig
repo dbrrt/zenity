@@ -5,6 +5,7 @@ const math = @import("math.zig");
 const Vec3 = math.Vec3;
 const Vec4 = math.Vec4;
 const Mat4 = math.Mat4;
+const Frustum = @import("geometry.zig").Frustum;
 const scene_mod = @import("scene.zig");
 const Scene = scene_mod.Scene;
 const Instance = scene_mod.Instance;
@@ -31,7 +32,11 @@ pub fn render(fb: *Framebuffer, scene: Scene) RenderError!void {
     try validate(scene, view_proj);
 
     fb.clear(scene.background);
-    for (scene.instances) |instance| drawInstance(fb, scene, view_proj, instance);
+    const frustum: Frustum = .fromViewProjection(view_proj);
+    for (scene.instances) |instance| {
+        if (frustum.overlapsSphere(instance.transform.applySphere(instance.mesh.bounds())))
+            drawInstance(fb, scene, view_proj, instance);
+    }
 }
 
 /// Far beyond any useful scene, yet small enough that clipping cannot overflow.
