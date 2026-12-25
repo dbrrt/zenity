@@ -1,4 +1,5 @@
-//! Inverse kinematics: finds how to bend a limb so that its end reaches a point.
+//! Inverse kinematics: finds how to bend a limb so that its end reaches a point. The results are
+//! places. `Quat.between` gives the rotation that turns a bone from its old direction to the new.
 
 const std = @import("std");
 const math = @import("math.zig");
@@ -91,17 +92,6 @@ fn bendIfStraight(joints: []Vec3, goal: Vec3) void {
     }
 }
 
-/// The shortest rotation that turns the direction `from` into `to`. Multiply it with the rotation
-/// of a bone in the world to make the bone point elsewhere.
-pub fn turn(from: Vec3, to: Vec3) Quat {
-    const a = from.normalize();
-    const b = to.normalize();
-    const cosine = a.dot(b);
-    if (cosine < -0.999999) return .fromAxisAngle(anyPerpendicular(a), std.math.pi);
-    const axis = a.cross(b);
-    return (Quat{ .x = axis.x, .y = axis.y, .z = axis.z, .w = 1 + cosine }).normalize();
-}
-
 fn towards(from: Vec3, to: Vec3) ?Vec3 {
     const d = to.sub(from);
     const length = d.length();
@@ -152,12 +142,4 @@ test "chains reach their goal and keep their lengths" {
     var joints = start;
     try testing.expectApproxEqAbs(5.5, chain(&joints, .init(10, 0, 0), .{}), 1e-4);
     try expectNear(.init(3, 0, 0), joints[2]);
-}
-
-test "turns" {
-    for ([_][2]Vec3{
-        .{ .init(1, 0, 0), .init(0, 2, 0) },
-        .{ .init(1, 2, 3), .init(1, 2, 3) },
-        .{ .init(0, 1, 0), .init(0, -1, 0) },
-    }) |c| try expectNear(c[1].normalize(), turn(c[0], c[1]).rotate(c[0].normalize()));
 }

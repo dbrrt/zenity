@@ -55,6 +55,7 @@ pub const morphing = @import("morphing.zig");
 pub const easing = @import("easing.zig");
 pub const ik = @import("ik.zig");
 pub const Input = @import("Input.zig");
+pub const controls = @import("controls.zig");
 pub const hdr = @import("hdr.zig");
 pub const stl = @import("stl.zig");
 pub const ply = @import("ply.zig");
@@ -83,6 +84,7 @@ comptime {
         _ = &web.Renderer.addTexture;
         _ = &web.Renderer.removeTexture;
         _ = &web.Renderer.updateMesh;
+        _ = &web.capturePointer;
         _ = &web.Renderer.addEnvironment;
         _ = &web.Renderer.removeEnvironment;
         _ = &web.Renderer.createBatch;
@@ -103,6 +105,7 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = controls;
     _ = Input;
     _ = ik;
     _ = easing;

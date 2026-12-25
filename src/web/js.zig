@@ -32,6 +32,7 @@ const extern_fns = struct {
     extern "zenity" fn drawIndexed(indices: u32, instances: u32, first_instance: u32) void;
     extern "zenity" fn endPass() void;
     extern "zenity" fn submit() void;
+    extern "zenity" fn capturePointer(wanted: bool) void;
 };
 
 /// Stops the page's frame loop and reports `message`.
@@ -52,6 +53,7 @@ pub const draw = extern_fns.draw;
 pub const drawIndexed = extern_fns.drawIndexed;
 pub const endPass = extern_fns.endPass;
 pub const submit = extern_fns.submit;
+pub const capturePointer = extern_fns.capturePointer;
 
 /// Calls `method` of GPUDevice, such as "createBuffer", with `descriptor` as its argument.
 pub fn create(gpa: Allocator, method: []const u8, descriptor: anytype) Allocator.Error!Handle {

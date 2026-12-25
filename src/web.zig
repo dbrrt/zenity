@@ -958,6 +958,10 @@ pub const Frame = struct {
     input: *const Input,
 };
 
+/// Hides the pointer and lets it move without end from the next click on, until the user presses
+/// Escape. `Input.pointer_captured` tells when it is so.
+pub const capturePointer = js.capturePointer;
+
 /// Makes `App` the program that zenity.js runs. Call it in a `comptime` block of the root file.
 ///
 /// `App` needs `init(app: *App, gpa: Allocator, renderer: *Renderer) !void` and
@@ -1004,6 +1008,10 @@ pub fn exportApp(comptime App: type) void {
             input.handle(.{ .pointer = .{ .position = .{ x, y }, .movement = .{ dx, dy } } });
         }
 
+        fn pointerCaptured(captured: bool) callconv(.c) void {
+            input.handle(.{ .pointer_captured = captured });
+        }
+
         fn wheel(dx: f32, dy: f32) callconv(.c) void {
             input.handle(.{ .wheel = .{ dx, dy } });
         }
@@ -1037,6 +1045,7 @@ pub fn exportApp(comptime App: type) void {
     @export(&entry.text, .{ .name = "zenity_text" });
     @export(&entry.button, .{ .name = "zenity_button" });
     @export(&entry.pointer, .{ .name = "zenity_pointer" });
+    @export(&entry.pointerCaptured, .{ .name = "zenity_pointer_captured" });
     @export(&entry.wheel, .{ .name = "zenity_wheel" });
     @export(&entry.touch, .{ .name = "zenity_touch" });
     @export(&entry.gamepad, .{ .name = "zenity_gamepad" });

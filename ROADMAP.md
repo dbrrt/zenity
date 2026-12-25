@@ -74,7 +74,7 @@ A wave may change the API of an earlier one until version 1.0.
 | **Interaction** | | |
 | 059 | Keyboard and mouse in the browser | yes |
 | 060 | Touch and gamepads | yes |
-| 061 | Orbit camera | |
+| 061 | Orbit camera | yes |
 | 062 | Fly camera | |
 | 063 | Picking objects under the pointer | |
 | 064 | Fast ray casts against large meshes | |

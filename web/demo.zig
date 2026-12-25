@@ -1,4 +1,4 @@
-//! Browser demo: a field of turning cubes.
+//! Browser demo: a field of turning cubes. Drag to look around.
 
 const std = @import("std");
 const zenity = @import("zenity");
@@ -13,8 +13,14 @@ const App = struct {
     cube: zenity.Mesh,
     ground: zenity.Mesh,
     instances: [side * side + 1]zenity.Instance,
+    orbit: zenity.controls.Orbit,
+    touched: bool,
+    last_time: f64,
 
     pub fn init(app: *App, _: std.mem.Allocator, renderer: *zenity.web.Renderer) !void {
+        app.orbit = .{ .goal = .{ .distance = 30, .pitch = 0.5 }, .min_distance = 5, .max_distance = 100 };
+        app.touched = false;
+        app.last_time = 0;
         app.cube = zenity.meshes.cube;
         app.ground = zenity.meshes.plane;
         try renderer.addMesh(&app.cube);
@@ -44,8 +50,14 @@ const App = struct {
             p.y = 1.6 + wave;
             instance.transform.rotation = .fromAxisAngle(.init(1, 2, 0.5), t * 0.5 + wave);
         }
+        const seconds: f32 = @floatCast(@min(0.1, f.time - app.last_time));
+        app.last_time = f.time;
+        app.touched = app.touched or f.input.buttons.count() > 0 or f.input.touches().len > 0;
+        if (!app.touched) app.orbit.goal.yaw += seconds * 0.1;
+        const lens: zenity.Camera = .{ .position = .zero, .fov_y = 0.8, .far = 200 };
+        app.orbit.update(f.input, lens, f.height, seconds);
         try renderer.render(.{
-            .camera = .{ .position = .init(@sin(t * 0.1) * 26, 14, @cos(t * 0.1) * 26), .fov_y = 0.8, .far = 200 },
+            .camera = app.orbit.camera(lens),
             .light = .{ .direction = .init(-0.5, -1, -0.7), .color = .init(0.95, 0.9, 0.8) },
             .ambient = .init(0.12, 0.14, 0.18),
             .background = .init(0.25, 0.42, 0.65),

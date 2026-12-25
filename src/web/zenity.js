@@ -66,6 +66,10 @@ export async function load(canvas, wasmUrl, { powerPreference = "high-performanc
     draw: (vertices, instances, firstInstance) => pass.draw(vertices, instances, 0, firstInstance),
     drawIndexed: (indices, instances, firstInstance) => pass.drawIndexed(indices, instances, 0, 0, firstInstance),
     endPass: () => pass.end(),
+    capturePointer: (wanted) => {
+      app.wantsPointer = Boolean(wanted);
+      if (!wanted && document.pointerLockElement === canvas) document.exitPointerLock();
+    },
     submit: () => {
       device.queue.submit([encoder.finish()]);
       encoder = undefined;
@@ -82,7 +86,7 @@ export async function load(canvas, wasmUrl, { powerPreference = "high-performanc
   };
   wasm.zenity_init();
   if (app.error) throw app.error;
-  listen(canvas, wasm);
+  listen(app);
   return app;
 }
 
@@ -102,7 +106,8 @@ function readGamepads(wasm) {
 }
 
 /** Passes keyboard, mouse and touch events on the canvas to WebAssembly. */
-function listen(canvas, wasm) {
+function listen(app) {
+  const { canvas, exports: wasm } = app;
   // Only elements with a tabindex get key events.
   if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = 0;
   const key = (e, down) => {
@@ -130,6 +135,9 @@ function listen(canvas, wasm) {
   window.addEventListener("mouseup", (e) => wasm.zenity_button(e.button, false));
   canvas.addEventListener("pointerdown", (e) => {
     move(e);
+    if (document.pointerLockElement === canvas) return;
+    // Browsers allow this only while handling a click, and the user can refuse.
+    if (app.wantsPointer) return Promise.resolve(canvas.requestPointerLock()).catch(() => {});
     // Keeps following a drag that leaves the canvas. Fails for events that a script made.
     if (e.isTrusted) canvas.setPointerCapture(e.pointerId);
   });
@@ -139,6 +147,7 @@ function listen(canvas, wasm) {
     const [x, y] = scale();
     if (e.pointerType === "touch") wasm.zenity_touch(e.pointerId, i, e.offsetX * x, e.offsetY * y);
   }));
+  document.addEventListener("pointerlockchange", () => wasm.zenity_pointer_captured(document.pointerLockElement === canvas));
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   canvas.addEventListener("wheel", (e) => {
     // Some browsers count lines or pages instead of pixels.

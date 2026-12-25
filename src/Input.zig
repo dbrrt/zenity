@@ -15,6 +15,8 @@ buttons_pressed: std.EnumSet(Button) = .empty,
 buttons_released: std.EnumSet(Button) = .empty,
 /// Where the pointer is, in pixels from the top left. Null until it is known.
 pointer: ?[2]f32 = null,
+/// Whether the pointer is hidden and can move without end. Only `movement` matters then.
+pointer_captured: bool = false,
 /// How far the pointer moved since the last frame, in pixels.
 movement: [2]f32 = .{ 0, 0 },
 /// How far the wheel turned since the last frame, in pixels to scroll. Down is positive.
@@ -209,6 +211,7 @@ pub const Event = union(enum) {
     touch: struct { id: u32, phase: enum { down, move, up }, position: [2]f32 },
     /// Send this every frame. Null if there is no such gamepad.
     gamepad: struct { index: usize, state: ?PadState },
+    pointer_captured: bool,
     /// The program no longer hears about keys, so none count as held.
     focus_lost,
 };
@@ -221,6 +224,7 @@ pub fn handle(in: *Input, event: Event) void {
             in.pointer = e.position;
             for (&in.movement, e.movement) |*m, d| m.* += d;
         },
+        .pointer_captured => |captured| in.pointer_captured = captured,
         .wheel => |w| for (&in.wheel, w) |*to, d| {
             to.* += d;
         },
