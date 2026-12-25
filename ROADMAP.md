@@ -46,7 +46,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 033 | High dynamic range, exposure and tone mapping | yes |
 | 034 | Bloom | yes |
 | 035 | Colour grading and vignette | yes |
-| 036 | Toon shading | |
+| 036 | Toon shading | yes |
 | 037 | Lines with a width in pixels | |
 | 038 | Billboards | |
 | 039 | Debug drawing: boxes, axes, grids, spheres | |

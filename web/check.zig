@@ -282,6 +282,10 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .finish = .{ .tone_mapping = .neutral, .tint = .init(1.1, 1, 0.8), .saturation = 1.4, .contrast = 1.2, .vignette = 0.6 },
         .instances = &room,
     } },
+    .{ .name = "toon", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &.{
+        .{ .mesh = &sphere, .color = .init(0.9, 0.3, 0.2), .material = &.{ .shading = .toon }, .transform = .{ .translation = .init(-1.2, 0, 0) } },
+        .{ .mesh = &sphere, .color = .init(0.2, 0.4, 0.9), .material = &.{ .shading = .toon, .bands = 1 }, .transform = .{ .translation = .init(1.2, 0, 0) } },
+    }, .point_lights = &.{.{ .position = .init(0, 2, 1), .color = .init(1, 1, 0.5) }} } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,

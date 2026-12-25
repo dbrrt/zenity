@@ -35,6 +35,8 @@ pub const Material = struct {
     metallic: f32 = 0,
     /// From 0 for a mirror to 1 for chalk.
     roughness: f32 = 1,
+    /// How many shades `toon` shading has on the lit side, from 1.
+    bands: u32 = 3,
     /// Multiplies `roughness` by its green and `metallic` by its blue channel. Must be `linear`.
     metallic_roughness_texture: ?*const Texture = null,
     /// Directions in tangent space, as in glTF: red points right in the image, green up and blue
@@ -65,6 +67,8 @@ pub const Material = struct {
         unlit,
         /// Follows real materials, with highlights that depend on `metallic` and `roughness`.
         physical,
+        /// Like `matt`, but in `bands` of even light, like a drawing.
+        toon,
     };
 
     /// The names of the fields that hold textures.
@@ -74,6 +78,7 @@ pub const Material = struct {
         validateColor(m.emissive) catch return error.InvalidMaterial;
         for ([_]f32{ m.opacity, m.metallic, m.roughness }) |v| if (!(v >= 0 and v <= 1)) return error.InvalidMaterial;
         if (!std.math.isFinite(m.normal_scale)) return error.InvalidMaterial;
+        if (m.bands == 0 or m.bands > 1000) return error.InvalidMaterial;
         if (m.alpha == .cutout and !std.math.isFinite(m.alpha.cutout)) return error.InvalidMaterial;
         inline for (texture_fields) |name| if (@field(m, name)) |t| try t.validate();
     }

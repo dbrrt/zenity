@@ -144,7 +144,8 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     }
     const to_eye = lighting.eye.xyz().sub(s.position.scale(lighting.eye.w)).normalize();
     const normal = bendNormal(material, s.normal.normalize(), s, footprint).scale(if (front) 1 else -1);
-    const brdf: Brdf = .init(material.shading, color, metallic, roughness, normal, to_eye);
+    var brdf: Brdf = .init(material.shading, color, metallic, roughness, normal, to_eye);
+    if (material.shading == .toon) brdf.bands = @floatFromInt(material.bands);
 
     var light = brdf.diffuse.mul(ambientLight(lighting, normal));
     if (material.shading == .physical) light = light.add(brdf.ambientSpecular().mul(mirrored(lighting, brdf)));
@@ -180,6 +181,8 @@ pub const Brdf = struct {
     normal: Vec3,
     to_eye: Vec3,
     n_dot_v: f32,
+    /// Zero for smooth light.
+    bands: f32 = 0,
 
     pub fn init(shading: Material.Shading, color: Vec3, metallic: f32, roughness_in: f32, normal: Vec3, to_eye: Vec3) Brdf {
         const physical = shading == .physical;
@@ -202,7 +205,7 @@ pub const Brdf = struct {
     pub fn reflect(b: Brdf, l: Vec3) Vec3 {
         const n_dot_l = b.normal.dot(l);
         if (n_dot_l <= 0) return .zero;
-        if (b.fresnel == 0) return b.diffuse.scale(n_dot_l);
+        if (b.fresnel == 0) return b.diffuse.scale(if (b.bands > 0) banded(n_dot_l, b.bands) else n_dot_l);
         const h = l.add(b.to_eye).normalize();
         const n_dot_h = std.math.clamp(b.normal.dot(h), 0, 1);
         const v_dot_h = std.math.clamp(b.to_eye.dot(h), 0, 1);
@@ -238,6 +241,12 @@ pub const Brdf = struct {
         return b.specular.scale(scale).add(.init(bias, bias, bias));
     }
 };
+
+/// Steps up to the next of `bands` levels, by a short ramp at the start of each.
+fn banded(light: f32, bands: f32) f32 {
+    const x = light * bands;
+    return (@floor(x) + @min(1, (x - @floor(x)) * 20)) / bands;
+}
 
 fn finish(lighting: Lighting, s: Surface, color: Vec3, alpha: f32) math.Vec4 {
     const c = if (lighting.fog) |fog| fog.color.lerp(color, fog.clarity(s.position.distance(lighting.position))) else color;
@@ -296,4 +305,15 @@ test "highlights appear in the mirror direction, tinted by metals only" {
     const back = Brdf.init(.physical, red, 0.5, 0.4, n, other).reflect(eye).scale(1 / n.dot(eye));
     try testing.expectApproxEqRel(forth.x, back.x, 1e-4);
     try testing.expectEqual(Vec3.zero, metal.reflect(.init(0, 0, -1)));
+}
+
+test "toon shading has as many levels as bands" {
+    var levels: [3]usize = @splat(0);
+    for (0..1000) |i| {
+        const level = banded((@as(f32, @floatFromInt(i)) + 0.5) / 1000, 3) * 3;
+        if (@abs(level - @round(level)) < 1e-4 and level > 0.5) levels[@intFromFloat(@round(level) - 1)] += 1;
+    }
+    for (levels) |n| try testing.expect(n > 300);
+    try testing.expectEqual(1, banded(1, 3));
+    try testing.expectEqual(0, banded(0, 3));
 }

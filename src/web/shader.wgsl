@@ -64,6 +64,8 @@ struct Material {
     metallic: f32,
     roughness: f32,
     normal_scale: f32,
+    // Zero for smooth light.
+    bands: f32,
 }
 const COLOR_TEXTURE = 1u;
 const EMISSIVE_TEXTURE = 2u;
@@ -157,6 +159,10 @@ fn reflect_light(b: Brdf, l: vec3f) -> vec3f {
         return vec3f(0.0);
     }
     if (!b.physical) {
+        if (material.bands > 0.0) {
+            let x = n_dot_l * material.bands;
+            return b.diffuse * ((floor(x) + min(1.0, fract(x) * 20.0)) / material.bands);
+        }
         return b.diffuse * n_dot_l;
     }
     let h = normalize(l + b.to_eye);
