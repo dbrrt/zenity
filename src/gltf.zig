@@ -1,0 +1,533 @@
+//! Reads glTF 2.0 files, both the text form (.gltf) and the binary form (.glb).
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const math = @import("math.zig");
+const Vec3 = math.Vec3;
+const scene_mod = @import("scene.zig");
+const Vertex = scene_mod.Vertex;
+const Mesh = scene_mod.Mesh;
+const Transform = scene_mod.Transform;
+const mesh_tools = @import("mesh_tools.zig");
+const Model = @import("Model.zig");
+const Files = @import("Files.zig");
+const TextureCache = @import("TextureCache.zig");
+
+pub const Options = struct {
+    /// Where buffers and textures are that are not inside the file.
+    files: ?Files = null,
+    /// What to do about textures that cannot be found. Missing buffers are always an error.
+    missing: TextureCache.Missing = .ignore,
+};
+
+pub const Error = TextureCache.Error;
+
+/// The caller owns the result. Points and lines are left out.
+pub fn read(gpa: Allocator, bytes: []const u8, options: Options) Error!Model {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    var temp: std.heap.ArenaAllocator = .init(gpa);
+    defer temp.deinit();
+
+    const text, const binary = try splitGlb(bytes);
+    const doc = std.json.parseFromSliceLeaky(Document, temp.allocator(), text, .{ .ignore_unknown_fields = true }) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidModel;
+    if (!std.mem.startsWith(u8, doc.asset.version, "2.")) return error.UnsupportedModel;
+    for (doc.extensionsRequired) |name| {
+        for (supported_extensions) |known| {
+            if (std.mem.eql(u8, name, known)) break;
+        } else return error.UnsupportedModel;
+    }
+
+    var reader: Reader = .{
+        .gpa = arena.allocator(),
+        .temp = temp.allocator(),
+        .doc = doc,
+        .options = options,
+    };
+    try reader.readBuffers(binary);
+    var model = try reader.readModel();
+    model.arena = arena.state;
+    return model;
+}
+
+const supported_extensions = [_][]const u8{"KHR_mesh_quantization"};
+
+/// The JSON text and the binary part, if any.
+fn splitGlb(bytes: []const u8) Error!struct { []const u8, ?[]const u8 } {
+    if (!std.mem.startsWith(u8, bytes, "glTF")) return .{ bytes, null };
+    if (bytes.len < 12) return error.InvalidModel;
+    if (std.mem.readInt(u32, bytes[4..8], .little) != 2) return error.UnsupportedModel;
+    const length = std.mem.readInt(u32, bytes[8..12], .little);
+    if (length > bytes.len) return error.InvalidModel;
+    var text: ?[]const u8 = null;
+    var binary: ?[]const u8 = null;
+    var rest = bytes[12..@max(12, length)];
+    while (rest.len >= 8) {
+        const size = std.mem.readInt(u32, rest[0..4], .little);
+        const kind = rest[4..8];
+        if (size > rest.len - 8) return error.InvalidModel;
+        const chunk = rest[8..][0..size];
+        if (std.mem.eql(u8, kind, "JSON") and text == null) text = chunk;
+        if (std.mem.eql(u8, kind, "BIN\x00") and binary == null) binary = chunk;
+        rest = rest[@min(rest.len, 8 + std.mem.alignForward(usize, size, 4))..];
+    }
+    return .{ text orelse return error.InvalidModel, binary };
+}
+
+/// The parts of the format that are used. Names are those of the specification.
+const Document = struct {
+    asset: struct { version: []const u8 },
+    extensionsRequired: []const []const u8 = &.{},
+    buffers: []const Buffer = &.{},
+    bufferViews: []const BufferView = &.{},
+    accessors: []const Accessor = &.{},
+    meshes: []const MeshGroup = &.{},
+    nodes: []const Node = &.{},
+    scenes: []const struct { nodes: []const u32 = &.{} } = &.{},
+    scene: ?u32 = null,
+
+    const Buffer = struct { byteLength: u64, uri: ?[]const u8 = null };
+    const BufferView = struct { buffer: u32, byteOffset: u64 = 0, byteLength: u64, byteStride: ?u32 = null };
+    const Accessor = struct {
+        bufferView: ?u32 = null,
+        byteOffset: u64 = 0,
+        componentType: u32,
+        normalized: bool = false,
+        count: u32,
+        type: []const u8,
+        sparse: ?Sparse = null,
+    };
+    const Sparse = struct {
+        count: u32,
+        indices: struct { bufferView: u32, byteOffset: u64 = 0, componentType: u32 },
+        values: struct { bufferView: u32, byteOffset: u64 = 0 },
+    };
+    const MeshGroup = struct { primitives: []const Primitive };
+    const Primitive = struct {
+        attributes: Attributes,
+        indices: ?u32 = null,
+        material: ?u32 = null,
+        mode: u32 = 4,
+    };
+    const Attributes = struct {
+        POSITION: ?u32 = null,
+        NORMAL: ?u32 = null,
+        TEXCOORD_0: ?u32 = null,
+        TEXCOORD_1: ?u32 = null,
+        COLOR_0: ?u32 = null,
+    };
+    const Node = struct {
+        name: []const u8 = "",
+        children: []const u32 = &.{},
+        mesh: ?u32 = null,
+        matrix: ?[16]f32 = null,
+        translation: [3]f32 = .{ 0, 0, 0 },
+        rotation: [4]f32 = .{ 0, 0, 0, 1 },
+        scale: [3]f32 = .{ 1, 1, 1 },
+    };
+};
+
+const Component = enum(u32) {
+    i8 = 5120,
+    u8 = 5121,
+    i16 = 5122,
+    u16 = 5123,
+    u32 = 5125,
+    f32 = 5126,
+
+    fn size(c: Component) u32 {
+        return switch (c) {
+            .i8, .u8 => 1,
+            .i16, .u16 => 2,
+            .u32, .f32 => 4,
+        };
+    }
+
+    fn readFloat(c: Component, bytes: []const u8, normalized: bool) f32 {
+        const value: f32, const largest: f32 = switch (c) {
+            .i8 => .{ @floatFromInt(@as(i8, @bitCast(bytes[0]))), 127 },
+            .u8 => .{ @floatFromInt(bytes[0]), 255 },
+            .i16 => .{ @floatFromInt(std.mem.readInt(i16, bytes[0..2], .little)), 32767 },
+            .u16 => .{ @floatFromInt(std.mem.readInt(u16, bytes[0..2], .little)), 65535 },
+            .u32 => .{ @floatFromInt(std.mem.readInt(u32, bytes[0..4], .little)), 4294967296 },
+            .f32 => return @bitCast(std.mem.readInt(u32, bytes[0..4], .little)),
+        };
+        return if (normalized) @max(-1, value / largest) else value;
+    }
+
+    fn readInt(c: Component, bytes: []const u8) Error!u32 {
+        return switch (c) {
+            .u8 => bytes[0],
+            .u16 => std.mem.readInt(u16, bytes[0..2], .little),
+            .u32 => std.mem.readInt(u32, bytes[0..4], .little),
+            else => error.InvalidModel,
+        };
+    }
+};
+
+/// Elements at even distances in a buffer.
+const Elements = struct {
+    /// Null if all are zero.
+    bytes: ?[]const u8,
+    stride: usize,
+    count: usize,
+
+    fn at(e: Elements, i: usize) ?[]const u8 {
+        return (e.bytes orelse return null)[i * e.stride ..];
+    }
+};
+
+/// The item with an index that comes from the file.
+fn get(list: anytype, index: usize) Error!std.meta.Elem(@TypeOf(list)) {
+    return if (index < list.len) list[index] else error.InvalidModel;
+}
+
+const Reader = struct {
+    /// Owns the result.
+    gpa: Allocator,
+    temp: Allocator,
+    doc: Document,
+    options: Options,
+    buffers: []const []const u8 = &.{},
+
+    fn readBuffers(r: *Reader, binary: ?[]const u8) Error!void {
+        const out = try r.temp.alloc([]const u8, r.doc.buffers.len);
+        for (out, r.doc.buffers, 0..) |*o, b, i| {
+            const bytes = if (b.uri) |uri|
+                try r.readUri(uri, .fail) orelse unreachable
+            else if (i == 0) binary orelse return error.InvalidModel else return error.InvalidModel;
+            if (bytes.len < b.byteLength) return error.InvalidModel;
+            o.* = bytes[0..@intCast(b.byteLength)];
+        }
+        r.buffers = out;
+    }
+
+    fn readUri(r: *Reader, uri: []const u8, missing: TextureCache.Missing) Error!?[]const u8 {
+        if (std.mem.startsWith(u8, uri, "data:")) {
+            const marker = ";base64,";
+            const start = std.mem.indexOf(u8, uri, marker) orelse return error.UnsupportedModel;
+            const text = uri[start + marker.len ..];
+            const decoder = std.base64.standard.Decoder;
+            const out = try r.temp.alloc(u8, decoder.calcSizeForSlice(text) catch return error.InvalidModel);
+            decoder.decode(out, text) catch return error.InvalidModel;
+            return out;
+        }
+        return TextureCache.readFile(r.temp, r.options.files, missing, try r.fileName(uri));
+    }
+
+    fn fileName(r: *Reader, uri: []const u8) Error![]const u8 {
+        return std.Uri.percentDecodeInPlace(try r.temp.dupe(u8, uri));
+    }
+
+    fn view(r: *Reader, index: u32) Error!struct { []const u8, ?u32 } {
+        const v = try get(r.doc.bufferViews, index);
+        const buffer = try get(r.buffers, v.buffer);
+        if (v.byteOffset > buffer.len or v.byteLength > buffer.len - v.byteOffset) return error.InvalidModel;
+        return .{ buffer[@intCast(v.byteOffset)..][0..@intCast(v.byteLength)], v.byteStride };
+    }
+
+    fn elements(r: *Reader, view_index: ?u32, offset: u64, size: u32, count: u32) Error!Elements {
+        const bytes, const stride = try r.view(view_index orelse {
+            // Without data in the file, only the size of the file itself limits the count.
+            if (count > 1 << 26) return error.InvalidModel;
+            return .{ .bytes = null, .stride = 0, .count = count };
+        });
+        const step = stride orelse size;
+        if (step < size or offset > bytes.len) return error.InvalidModel;
+        const needed = if (count == 0) 0 else @as(u64, step) * (count - 1) + size;
+        if (needed > bytes.len - offset) return error.InvalidModel;
+        return .{ .bytes = bytes[@intCast(offset)..], .stride = step, .count = count };
+    }
+
+    fn component(code: u32) Error!Component {
+        return std.enums.fromInt(Component, code) orelse error.InvalidModel;
+    }
+
+    /// Fills in `n` numbers per element, and leaves those that the file does not have.
+    fn readFloats(r: *Reader, comptime n: usize, index: u32, missing: [n]f32) Error![][n]f32 {
+        const a = try get(r.doc.accessors, index);
+        const c = try component(a.componentType);
+        const width = componentCount(a.type) orelse return error.InvalidModel;
+        const source = try r.elements(a.bufferView, a.byteOffset, width * c.size(), a.count);
+        const out = try r.temp.alloc([n]f32, a.count);
+        for (out, 0..) |*o, i| {
+            o.* = missing;
+            if (source.at(i)) |bytes| readElement(n, o, c, width, a.normalized, bytes) else @memset(o[0..@min(n, width)], 0);
+        }
+        if (a.sparse) |s| {
+            const index_type = try component(s.indices.componentType);
+            const indices = try r.elements(s.indices.bufferView, s.indices.byteOffset, index_type.size(), s.count);
+            const values = try r.elements(s.values.bufferView, s.values.byteOffset, width * c.size(), s.count);
+            for (0..s.count) |i| {
+                const at = try index_type.readInt(indices.at(i).?);
+                if (at >= out.len) return error.InvalidModel;
+                readElement(n, &out[at], c, width, a.normalized, values.at(i).?);
+            }
+        }
+        for (out) |o| for (o) |v| if (!std.math.isFinite(v)) return error.InvalidModel;
+        return out;
+    }
+
+    fn readElement(comptime n: usize, out: *[n]f32, c: Component, width: u32, normalized: bool, bytes: []const u8) void {
+        for (out[0..@min(n, width)], 0..) |*o, i| o.* = c.readFloat(bytes[i * c.size() ..], normalized);
+    }
+
+    fn componentCount(name: []const u8) ?u32 {
+        const known = [_]struct { []const u8, u32 }{ .{ "SCALAR", 1 }, .{ "VEC2", 2 }, .{ "VEC3", 3 }, .{ "VEC4", 4 }, .{ "MAT4", 16 } };
+        for (known) |k| if (std.mem.eql(u8, name, k[0])) return k[1];
+        return null;
+    }
+
+    fn readIndices(r: *Reader, index: u32) Error![]u32 {
+        const a = try get(r.doc.accessors, index);
+        const c = try component(a.componentType);
+        if (!std.mem.eql(u8, a.type, "SCALAR") or a.sparse != null or a.bufferView == null) return error.InvalidModel;
+        const source = try r.elements(a.bufferView, a.byteOffset, c.size(), a.count);
+        const out = try r.temp.alloc(u32, a.count);
+        for (out, 0..) |*o, i| o.* = try c.readInt(source.at(i).?);
+        return out;
+    }
+
+    /// Null for points, lines and primitives without positions.
+    fn readPrimitive(r: *Reader, p: Document.Primitive) Error!?Mesh {
+        if (p.mode > 6) return error.InvalidModel;
+        const position_accessor = p.attributes.POSITION orelse return null;
+        if (p.mode < 4) return null;
+        const positions = try r.readFloats(3, position_accessor, @splat(0));
+        const vertices = try r.gpa.alloc(Vertex, positions.len);
+        for (vertices, positions) |*v, position| v.* = .{ .position = .fromArray(position), .normal = .zero };
+        if (p.attributes.NORMAL) |a| {
+            const normals = try r.readFloats(3, a, @splat(0));
+            if (normals.len != vertices.len) return error.InvalidModel;
+            for (vertices, normals) |*v, n| v.normal = Vec3.fromArray(n).normalize();
+        }
+        if (p.attributes.TEXCOORD_0) |a| {
+            const uvs = try r.readFloats(2, a, @splat(0));
+            if (uvs.len != vertices.len) return error.InvalidModel;
+            for (vertices, uvs) |*v, uv| v.uv = uv;
+        }
+        if (p.attributes.COLOR_0) |a| {
+            const colors = try r.readFloats(4, a, @splat(1));
+            if (colors.len != vertices.len) return error.InvalidModel;
+            for (vertices, colors) |*v, color| for (&v.color, color) |*to, from| {
+                to.* = @intFromFloat(@round(std.math.clamp(from, 0, 1) * 255));
+            };
+        }
+
+        const indices = if (p.indices) |a| try r.readIndices(a) else blk: {
+            const all = try r.temp.alloc(u32, vertices.len);
+            for (all, 0..) |*o, i| o.* = @intCast(i);
+            break :blk all;
+        };
+        for (indices) |i| if (i >= vertices.len) return error.InvalidModel;
+        const triangles = try r.gpa.alloc([3]u32, if (p.mode == 4) indices.len / 3 else indices.len -| 2);
+        for (triangles, 0..) |*t, i| t.* = switch (p.mode) {
+            4 => indices[i * 3 ..][0..3].*,
+            // Every other triangle of a strip is the other way round.
+            5 => .{ indices[i], indices[i + 1 + i % 2], indices[i + 2 - i % 2] },
+            else => .{ indices[i + 1], indices[i + 2], indices[0] },
+        };
+        const mesh: Mesh = .{ .vertices = vertices, .triangles = triangles };
+        return if (p.attributes.NORMAL == null) try mesh_tools.flatNormals(r.gpa, mesh) else mesh;
+    }
+
+    const Primitive = struct { mesh: *const Mesh };
+
+    fn readModel(r: *Reader) Error!Model {
+        var meshes: std.ArrayList(Mesh) = .empty;
+        // The primitives of glTF mesh i are those from `starts[i]` to `starts[i + 1]`.
+        const starts = try r.temp.alloc(usize, r.doc.meshes.len + 1);
+        starts[0] = 0;
+        for (r.doc.meshes, 1..) |group, i| {
+            for (group.primitives) |p| {
+                if (try r.readPrimitive(p)) |mesh| try meshes.append(r.gpa, mesh);
+            }
+            starts[i] = meshes.items.len;
+        }
+
+        const order = try r.nodeOrder();
+        const nodes = try r.gpa.alloc(Model.Node, order.len);
+        var parts: std.ArrayList(Model.Part) = .empty;
+        for (nodes, order, 0..) |*to, item, i| {
+            const node = r.doc.nodes[item.node];
+            to.* = .{ .name = try r.gpa.dupe(u8, node.name), .parent = item.parent, .transform = try nodeTransform(node) };
+            const m = node.mesh orelse continue;
+            if (m >= r.doc.meshes.len) return error.InvalidModel;
+            for (meshes.items[starts[m]..starts[m + 1]]) |*mesh| try parts.append(r.gpa, .{ .node = @intCast(i), .mesh = mesh });
+        }
+        return .{ .arena = undefined, .meshes = meshes.items, .nodes = nodes, .parts = parts.items };
+    }
+
+    const Ordered = struct { node: u32, parent: ?u32 };
+
+    /// The nodes of the scene to show, parents first.
+    fn nodeOrder(r: *Reader) Error![]const Ordered {
+        const seen = try r.temp.alloc(bool, r.doc.nodes.len);
+        @memset(seen, false);
+        var out: std.ArrayList(Ordered) = .empty;
+        if (r.doc.scenes.len > 0) {
+            const chosen = try get(r.doc.scenes, r.doc.scene orelse 0);
+            for (chosen.nodes) |n| try r.visit(&out, seen, n, null);
+        } else {
+            // Without scenes, everything that is not a child.
+            const is_child = try r.temp.alloc(bool, r.doc.nodes.len);
+            @memset(is_child, false);
+            for (r.doc.nodes) |n| for (n.children) |c| {
+                if (c >= is_child.len) return error.InvalidModel;
+                is_child[c] = true;
+            };
+            for (is_child, 0..) |child, i| if (!child) try r.visit(&out, seen, @intCast(i), null);
+        }
+        // The list grows while this goes along it.
+        var i: usize = 0;
+        while (i < out.items.len) : (i += 1) {
+            for (r.doc.nodes[out.items[i].node].children) |c| try r.visit(&out, seen, c, @intCast(i));
+        }
+        return out.items;
+    }
+
+    fn visit(r: *Reader, out: *std.ArrayList(Ordered), seen: []bool, node: u32, parent: ?u32) Error!void {
+        // A node in two places would allow loops.
+        if (node >= seen.len or seen[node]) return error.InvalidModel;
+        seen[node] = true;
+        try out.append(r.temp, .{ .node = node, .parent = parent });
+    }
+
+    fn nodeTransform(node: Document.Node) Error!Transform {
+        const t: Transform = if (node.matrix) |m| blk: {
+            const matrix: math.Mat4 = @bitCast(m);
+            // Objects that are flattened to nothing are not drawn anyway.
+            break :blk Transform.fromMatrix(matrix) orelse .{ .translation = matrix.cols[3].xyz(), .scale = .zero };
+        } else .{
+            .translation = .fromArray(node.translation),
+            .rotation = @bitCast(node.rotation),
+            .scale = .fromArray(node.scale),
+        };
+        const r = t.rotation;
+        const length = r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w;
+        if (!t.translation.isFinite() or !t.scale.isFinite() or !std.math.isFinite(length) or length < 1e-12) return error.InvalidModel;
+        return t;
+    }
+};
+
+const testing = std.testing;
+
+/// Four corners of a square, with bytes for colours, then indices.
+const test_buffer = std.mem.sliceAsBytes(&[_]f32{ 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0 }) ++
+    std.mem.sliceAsBytes(&[_]u16{ 0, 1, 2, 2, 1, 3 }) ++
+    std.mem.sliceAsBytes(&[_]i8{ 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0 }) ++
+    std.mem.sliceAsBytes(&[_]u8{ 3, 0, 0, 0 }) ++ std.mem.sliceAsBytes(&[_]f32{ 2, 2, 0 });
+
+const test_json =
+    \\{ "asset": {"version": "2.0"}, "scene": 0,
+    \\  "scenes": [{"nodes": [2]}],
+    \\  "nodes": [
+    \\    {"name": "leaf", "mesh": 0, "scale": [2, 2, 2]},
+    \\    {"name": "unused"},
+    \\    {"name": "root", "children": [0], "mesh": 1, "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 5,6,7,1]}],
+    \\  "meshes": [
+    \\    {"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 2}, "indices": 1}]},
+    \\    {"primitives": [{"attributes": {"POSITION": 3}, "mode": 5}, {"attributes": {"POSITION": 0}, "mode": 1}]}],
+    \\  "accessors": [
+    \\    {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3"},
+    \\    {"bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR"},
+    \\    {"bufferView": 2, "componentType": 5120, "normalized": true, "count": 4, "type": "VEC3"},
+    \\    {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "sparse": {"count": 1,
+    \\      "indices": {"bufferView": 3, "componentType": 5121}, "values": {"bufferView": 3, "byteOffset": 4}}}],
+    \\  "bufferViews": [
+    \\    {"buffer": 0, "byteLength": 48},
+    \\    {"buffer": 0, "byteOffset": 48, "byteLength": 12},
+    \\    {"buffer": 0, "byteOffset": 60, "byteLength": 16, "byteStride": 4},
+    \\    {"buffer": 0, "byteOffset": 76, "byteLength": 16}],
+    \\  "buffers": [{"byteLength": 92, "uri": "my%20data.bin"}] }
+;
+const test_files: Files.Memory = .{ .entries = &.{.{ .name = "my data.bin", .bytes = test_buffer }} };
+
+fn readGeometry(gpa: Allocator) !void {
+    const m = try read(gpa, test_json, .{ .files = test_files.files() });
+    defer m.deinit(gpa);
+    try testing.expectEqual(2, m.nodes.len);
+    try testing.expectEqualStrings("leaf", m.nodes[1].name);
+    try testing.expectEqual(0, m.nodes[1].parent);
+    try testing.expectEqual(Vec3.init(5, 6, 7), m.nodes[0].transform.translation);
+    try testing.expectEqual(2, m.parts.len);
+    const indexed = m.parts[1].mesh.*;
+    try testing.expectEqualSlices([3]u32, &.{ .{ 0, 1, 2 }, .{ 2, 1, 3 } }, indexed.triangles);
+    try testing.expectEqual(Vec3.init(0, 0, 1), indexed.vertices[2].normal);
+    // Without normals, triangles have corners of their own. The sparse part moved the last one.
+    const strip = m.parts[0].mesh.*;
+    try testing.expectEqual(6, strip.vertices.len);
+    for (strip.vertices) |v| try testing.expectEqual(Vec3.init(0, 0, 1), v.normal);
+    try testing.expectEqual(Vec3.init(2, 2, 0), strip.vertices[5].position.max(strip.vertices[4].position));
+}
+
+test "nodes and meshes" {
+    try testing.checkAllAllocationFailures(testing.allocator, readGeometry, .{});
+}
+
+/// Makes a binary file. The caller frees it.
+fn testGlb(gpa: Allocator, json: []const u8, binary: []const u8) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const w = &out.writer;
+    const json_len = std.mem.alignForward(usize, json.len, 4);
+    try w.writeAll("glTF");
+    try w.writeInt(u32, 2, .little);
+    try w.writeInt(u32, @intCast(12 + 8 + json_len + 8 + binary.len), .little);
+    try w.writeInt(u32, @intCast(json_len), .little);
+    try w.writeAll("JSON");
+    try w.writeAll(json);
+    try w.splatByteAll(' ', json_len - json.len);
+    try w.writeInt(u32, @intCast(binary.len), .little);
+    try w.writeAll("BIN\x00");
+    try w.writeAll(binary);
+    return out.toOwnedSlice();
+}
+
+test "binary files, and data inside the text" {
+    const gpa = testing.allocator;
+    const inside = try std.mem.replaceOwned(u8, gpa, test_json, ", \"uri\": \"my%20data.bin\"", "");
+    defer gpa.free(inside);
+    const glb = try testGlb(gpa, inside, test_buffer);
+    defer gpa.free(glb);
+    const m = try read(gpa, glb, .{});
+    defer m.deinit(gpa);
+    try testing.expectEqual(2, m.parts.len);
+    for (0..glb.len / 7) |i| try testing.expectError(error.InvalidModel, read(gpa, glb[0 .. i * 7], .{}));
+
+    var encoded: [std.base64.standard.Encoder.calcSize(test_buffer.len)]u8 = undefined;
+    const uri = std.base64.standard.Encoder.encode(&encoded, test_buffer);
+    const replaced = try std.mem.replaceOwned(u8, gpa, test_json, "my%20data.bin", uri);
+    defer gpa.free(replaced);
+    const with_scheme = try std.mem.replaceOwned(u8, gpa, replaced, "\"uri\": \"", "\"uri\": \"data:application/octet-stream;base64,");
+    defer gpa.free(with_scheme);
+    const embedded = try read(gpa, with_scheme, .{});
+    defer embedded.deinit(gpa);
+    try testing.expectEqual(2, embedded.parts.len);
+}
+
+test "files that contradict themselves are refused" {
+    const gpa = testing.allocator;
+    const changes = [_]struct { []const u8, []const u8, Error }{
+        .{ "\"count\": 6", "\"count\": 7", error.InvalidModel },
+        .{ "\"count\": 6", "\"count\": 4294967295", error.InvalidModel },
+        .{ "\"byteOffset\": 76", "\"byteOffset\": 18446744073709551615", error.InvalidModel },
+        .{ "\"buffer\": 0", "\"buffer\": 1", error.InvalidModel },
+        .{ "\"byteLength\": 92", "\"byteLength\": 93", error.InvalidModel },
+        .{ "\"byteStride\": 4", "\"byteStride\": 2", error.InvalidModel },
+        .{ "\"children\": [0]", "\"children\": [2]", error.InvalidModel },
+        .{ "\"children\": [0]", "\"children\": [0, 0]", error.InvalidModel },
+        .{ "\"children\": [0]", "\"children\": [9]", error.InvalidModel },
+        .{ "\"mesh\": 1", "\"mesh\": 2", error.InvalidModel },
+        .{ "\"indices\": 1", "\"indices\": 0", error.InvalidModel },
+        .{ "\"version\": \"2.0\"", "\"version\": \"1.0\"", error.UnsupportedModel },
+        .{ "\"scene\": 0", "\"extensionsRequired\": [\"X\"]", error.UnsupportedModel },
+        .{ "my%20data", "other", error.FileNotFound },
+    };
+    for (changes) |change| {
+        const json = try std.mem.replaceOwned(u8, gpa, test_json, change[0], change[1]);
+        defer gpa.free(json);
+        try testing.expectError(change[2], read(gpa, json, .{ .files = test_files.files() }));
+    }
+}

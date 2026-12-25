@@ -47,6 +47,7 @@ pub const png = @import("png.zig");
 pub const Files = @import("Files.zig");
 pub const Model = @import("Model.zig");
 pub const obj = @import("obj.zig");
+pub const gltf = @import("gltf.zig");
 
 const raster = @import("raster.zig");
 pub const render = raster.render;
@@ -87,6 +88,7 @@ test {
     _ = Model;
     _ = Files;
     _ = obj;
+    _ = gltf;
     _ = @import("finish.zig");
     _ = Graph;
     _ = shapes;
