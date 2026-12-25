@@ -175,7 +175,7 @@ fn find(
 }
 
 fn sameAttributes(a: Vertex, b: Vertex) bool {
-    return a.normal.sub(b.normal).maxAbs() < 1e-4 and
+    return std.mem.eql(u8, &a.color, &b.color) and a.normal.sub(b.normal).maxAbs() < 1e-4 and
         @abs(a.uv[0] - b.uv[0]) < 1e-5 and @abs(a.uv[1] - b.uv[1]) < 1e-5;
 }
 

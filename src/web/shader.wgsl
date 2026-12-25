@@ -23,17 +23,18 @@ struct VertexIn {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
     @location(6) uv: vec2f,
+    @location(7) color: vec4f,
     // Per instance.
     @location(2) translation: vec3f,
     @location(3) rotation: vec4f,
     @location(4) scale: vec3f,
-    @location(5) color: vec3f,
+    @location(5) tint: vec3f,
 }
 
 struct VertexOut {
     @builtin(position) position: vec4f,
     @location(0) normal: vec3f,
-    @location(1) @interpolate(flat) color: vec3f,
+    @location(1) color: vec4f,
     @location(2) uv: vec2f,
 }
 
@@ -53,14 +54,14 @@ fn vertex(in: VertexIn) -> VertexOut {
     var out: VertexOut;
     out.position = frame.view_proj * vec4f(rotate(in.rotation, in.position * in.scale) + in.translation, 1.0);
     out.normal = normal / max(length(normal), 1e-30);
-    out.color = in.color;
+    out.color = in.color * vec4f(in.tint, 1.0);
     out.uv = in.uv;
     return out;
 }
 
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4f {
-    var color = in.color;
+    var color = in.color.rgb;
     if ((material.textures & COLOR_TEXTURE) != 0u) {
         color *= textureSample(color_texture, color_sampler, in.uv).rgb;
     }

@@ -23,6 +23,13 @@ const ambient: zenity.Vec3 = .init(0.12, 0.14, 0.18);
 const background: zenity.Vec3 = .init(0.25, 0.42, 0.65);
 const tilt: Quat = .fromAxisAngle(.init(1, 0.5, -1), 0.9);
 
+const colored_vertices = blk: {
+    var out = plane.vertices[0..4].*;
+    for (&out, [_][4]u8{ .{ 255, 0, 0, 255 }, .{ 0, 255, 0, 255 }, .{ 0, 0, 255, 255 }, .{ 90, 90, 90, 255 } }) |*v, c| v.color = c;
+    break :blk out;
+};
+const colored_plane: zenity.Mesh = .{ .vertices = &colored_vertices, .triangles = plane.triangles };
+
 /// Uneven colours, so that a flipped or shifted texture is noticed.
 const pattern_pixels = blk: {
     @setEvalBranchQuota(10000);
@@ -108,6 +115,9 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
             .{ .mesh = &cube, .transform = .{ .translation = .init(0, 0.5, -1) } },
         },
     } },
+    .{ .name = "vertex colours", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &.{
+        .{ .mesh = &colored_plane, .color = .init(1, 0.8, 0.6), .transform = .{ .scale = .init(4, 1, 4) } },
+    } } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,
@@ -184,6 +194,7 @@ const App = struct {
         try renderer.addMesh(&plane);
         try renderer.addMesh(&cube);
         try renderer.addMesh(&wide_plane);
+        try renderer.addMesh(&colored_plane);
         try renderer.addTexture(&linear_texture);
         renderer.removeTexture(&linear_texture);
         var large: [128 * 64][4]u8 = undefined;

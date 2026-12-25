@@ -132,7 +132,7 @@ fn drawInstance(fb: *Framebuffer, lighting: shading.Lighting, view_proj: Mat4, i
             const v = instance.mesh.vertices[i];
             corner.* = .{
                 .position = mvp.mulVec(toPoint(v.position)),
-                .varyings = toVaryings(.{ .normal = normals.apply(v.normal), .uv = v.uv }),
+                .varyings = toVaryings(.{ .normal = normals.apply(v.normal), .uv = v.uv, .color = unorm(v.color) }),
             };
         }
         if (normals.mirrored) std.mem.swap(ClipVertex, &corners[1], &corners[2]);
@@ -144,6 +144,11 @@ fn drawInstance(fb: *Framebuffer, lighting: shading.Lighting, view_proj: Mat4, i
             fillTriangle(fb, paint, .{ polygon[0], polygon[i], polygon[i + 1] });
         }
     }
+}
+
+fn unorm(c: [4]u8) Vec4 {
+    const v = @as(@Vector(4, f32), @floatFromInt(@as(@Vector(4, u8), c))) / @as(@Vector(4, f32), @splat(255));
+    return @bitCast(@as([4]f32, v));
 }
 
 /// Each of the six planes can add one vertex to a triangle.
@@ -652,6 +657,16 @@ test "distant textures use smaller sizes" {
         }
         try testing.expectEqual(smooth, high - low < 10);
     }
+}
+
+test "vertex colours blend across a triangle and multiply with the tint" {
+    var vertices = square.vertices[0..4].*;
+    for (vertices[0..2]) |*v| v.color = .{ 255, 0, 0, 255 };
+    for (vertices[2..4]) |*v| v.color = .{ 0, 0, 255, 255 };
+    const mesh: Mesh = .{ .vertices = &vertices, .triangles = square.triangles };
+    var fb = try renderTest(8, .{ .camera = front_camera, .instances = &.{.{ .mesh = &mesh, .color = .init(1, 1, 0.5) }} });
+    defer fb.deinit(testing.allocator);
+    for ([_]f32{ 0.125, 0.375, 0.625, 0.875 }, 2..) |t, y| try expectPixel(fb, 4, @intCast(y), .init(t, 0, (1 - t) * 0.5));
 }
 
 test "empty scenes and collapsed objects leave the background" {

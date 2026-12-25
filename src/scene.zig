@@ -14,6 +14,8 @@ pub const Vertex = extern struct {
     normal: Vec3,
     /// Position in a texture; (0, 0) is its top left corner and (1, 1) its bottom right.
     uv: [2]f32 = .{ 0, 0 },
+    /// Linear RGB and alpha, multiplied with the other colours.
+    color: [4]u8 = .{ 255, 255, 255, 255 },
 };
 
 /// How a surface looks. Borrows its textures.
@@ -327,5 +329,5 @@ test "instance validation" {
 }
 
 test "vertex layout is tightly packed" {
-    try std.testing.expectEqual(32, @sizeOf(Vertex));
+    try std.testing.expectEqual(36, @sizeOf(Vertex));
 }

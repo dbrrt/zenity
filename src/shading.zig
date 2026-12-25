@@ -12,6 +12,7 @@ const Texture = @import("Texture.zig");
 pub const Surface = extern struct {
     normal: Vec3,
     uv: [2]f32,
+    color: math.Vec4,
 };
 
 /// How texture coordinates change from one pixel to the next, across and down.
@@ -35,7 +36,7 @@ pub const Lighting = struct {
 };
 
 pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, footprint: Footprint) Vec3 {
-    var color = tint;
+    var color = tint.mul(s.color.xyz());
     if (material.color_texture) |t| color = color.mul(sample(t.*, s, footprint).xyz());
     const amount = @max(0, s.normal.normalize().dot(lighting.to_light));
     return color.mul(lighting.ambient.add(lighting.light.scale(amount)));

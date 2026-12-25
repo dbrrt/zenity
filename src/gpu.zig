@@ -122,6 +122,7 @@ pub const vertex_buffers = [_]VertexBuffer{
         .{ .shaderLocation = 0, .format = "float32x3", .offset = @offsetOf(Vertex, "position") },
         .{ .shaderLocation = 1, .format = "float32x3", .offset = @offsetOf(Vertex, "normal") },
         .{ .shaderLocation = 6, .format = "float32x2", .offset = @offsetOf(Vertex, "uv") },
+        .{ .shaderLocation = 7, .format = "unorm8x4", .offset = @offsetOf(Vertex, "color") },
     } },
     .{ .arrayStride = @sizeOf(Instance), .stepMode = "instance", .attributes = &.{
         .{ .shaderLocation = 2, .format = "float32x3", .offset = transform_offset + @offsetOf(Transform, "translation") },
