@@ -520,6 +520,21 @@ test "normals are interpolated with perspective correction" {
     }
 }
 
+test "without perspective, distance does not change size" {
+    const camera: scene_mod.Camera = .{ .position = .init(0, 0, 1), .orthographic_height = 2, .near = -10 };
+    // Twice as far, and behind the camera.
+    for ([_]f32{ 0, -30, 5 }) |z| {
+        var fb = try renderTest(8, .{ .camera = camera, .instances = &.{
+            .{ .mesh = &square, .color = red, .transform = .{ .translation = .init(0, 0, z) } },
+        } });
+        defer fb.deinit(testing.allocator);
+        for (0..8) |y| for (0..8) |x| {
+            const inside = x >= 2 and x < 6 and y >= 2 and y < 6;
+            try expectPixel(fb, @intCast(x), @intCast(y), if (inside) red else .zero);
+        };
+    }
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },
@@ -535,7 +550,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     const inf = std.math.inf(f32);
     const ok: Scene = .{ .camera = front_camera, .background = red };
 
-    var cases: [14]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
+    var cases: [16]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
     cases[0][0].camera.target = ok.camera.position;
     cases[1][0].camera.up = .init(0, 0, 2);
     cases[2][0].camera.near = 0;
@@ -560,6 +575,9 @@ test "invalid scenes are refused and leave the image unchanged" {
     } }};
     cases[13] = .{ ok, error.OutOfRange };
     cases[13][0].instances = &.{.{ .mesh = &square, .transform = .{ .scale = .init(1e30, 1, 1) } }};
+
+    cases[14][0].camera.orthographic_height = 0;
+    cases[15][0].camera.near = -1;
 
     var fb: Framebuffer = try .init(testing.allocator, 4, 4);
     defer fb.deinit(testing.allocator);

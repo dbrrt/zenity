@@ -18,7 +18,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 007 | A general WebGPU bridge, so that new GPU features need no new JavaScript | yes |
 | 008 | Sphere, cylinder, cone, torus and capsule meshes | yes |
 | 009 | Mesh tools: compute normals, merge, transform, weld | yes |
-| 010 | Orthographic camera | |
+| 010 | Orthographic camera | yes |
 | 011 | Scene graph with parent and child transforms | |
 | **Materials and lights** | | |
 | 012 | Textures on the CPU: coordinates, filtering, wrapping | |

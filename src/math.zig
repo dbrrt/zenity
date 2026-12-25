@@ -252,6 +252,18 @@ pub const Mat4 = extern struct {
         } };
     }
 
+    /// Shows a box `width` by `height` around the view axis, without perspective. Depth maps to 0
+    /// at `near` and 1 at `far`.
+    pub fn orthographic(width: f32, height: f32, near: f32, far: f32) Mat4 {
+        const r = 1 / (near - far);
+        return .{ .cols = .{
+            .init(2 / width, 0, 0, 0),
+            .init(0, 2 / height, 0, 0),
+            .init(0, 0, r, 0),
+            .init(0, 0, near * r, 1),
+        } };
+    }
+
     pub fn isFinite(m: Mat4) bool {
         for (m.cols) |c| if (!c.xyz().isFinite() or !std.math.isFinite(c.w)) return false;
         return true;
@@ -464,6 +476,12 @@ test "perspective maps near to 0 and far to 1" {
     const f = m.mulVec(.init(0, 0, -20, 1));
     try std.testing.expectApproxEqAbs(0, n.z / n.w, 1e-6);
     try std.testing.expectApproxEqAbs(1, f.z / f.w, 1e-6);
+}
+
+test "orthographic maps the edges of its box to the edges of the view" {
+    const m: Mat4 = .orthographic(8, 4, -1, 9);
+    try expectVec3(.init(1, 1, 0), m.transformPoint(.init(4, 2, 1)));
+    try expectVec3(.init(-1, -1, 1), m.transformPoint(.init(-4, -2, -9)));
 }
 
 fn expectMat4(expected: Mat4, actual: Mat4, tolerance: f32) !void {

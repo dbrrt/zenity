@@ -133,21 +133,31 @@ pub const Camera = struct {
     up: Vec3 = .init(0, 1, 0),
     /// Vertical field of view in radians.
     fov_y: f32 = std.math.degreesToRadians(60),
+    /// If set, there is no perspective, and this is the height of the view in scene units.
+    orthographic_height: ?f32 = null,
+    /// Nothing closer than this is drawn. Must be positive, except without perspective.
     near: f32 = 0.1,
     far: f32 = 100,
 
     pub fn viewProjection(c: Camera, aspect: f32) error{InvalidCamera}!Mat4 {
         // Written so that NaN fails every comparison.
-        const range_ok = c.fov_y > 0 and c.fov_y < std.math.pi and
-            c.near > 0 and c.near < c.far and std.math.isFinite(c.far);
-        if (!range_ok) return error.InvalidCamera;
+        const range_ok = c.near < c.far and std.math.isFinite(c.near) and std.math.isFinite(c.far);
+        const lens_ok = if (c.orthographic_height) |height|
+            height > 0 and std.math.isFinite(height)
+        else
+            c.fov_y > 0 and c.fov_y < std.math.pi and c.near > 0;
+        if (!range_ok or !lens_ok) return error.InvalidCamera;
         const forward = c.target.sub(c.position);
         if (!forward.isFinite() or !c.up.isFinite()) return error.InvalidCamera;
         // Also catches a zero `forward` or `up`.
         if (forward.normalize().cross(c.up.normalize()).maxAbs() < 1e-6) return error.InvalidCamera;
 
         const view: Mat4 = .lookAt(c.position, c.target, c.up);
-        const m = Mat4.perspective(c.fov_y, aspect, c.near, c.far).mul(view);
+        const projection: Mat4 = if (c.orthographic_height) |height|
+            .orthographic(height * aspect, height, c.near, c.far)
+        else
+            .perspective(c.fov_y, aspect, c.near, c.far);
+        const m = projection.mul(view);
         return if (m.isFinite()) m else error.InvalidCamera;
     }
 };

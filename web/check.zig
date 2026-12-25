@@ -59,6 +59,16 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
             .{ .mesh = &cube, .transform = .{ .translation = .init(0.4, 0.5, -0.8), .rotation = tilt } },
         },
     } },
+    .{ .name = "orthographic", .scene = .{
+        .camera = .{ .position = .init(2, 2.5, 5), .target = .init(0, 0.5, 0), .orthographic_height = 4, .near = -20 },
+        .light = light,
+        .ambient = ambient,
+        .background = background,
+        .instances = &.{
+            .{ .mesh = &plane, .color = .init(0.4, 0.8, 0.4), .transform = .{ .scale = .init(3, 1, 3) } },
+            .{ .mesh = &cube, .transform = .{ .translation = .init(0.4, 0.8, 0), .rotation = tilt } },
+        },
+    } },
     .{ .name = "partly outside the view", .drawn = 2, .scene = .{ .camera = camera, .light = light, .instances = &.{
         .{ .mesh = &cube, .color = .init(1, 0, 0), .transform = .{ .translation = .init(0, 0, 20) } },
         .{ .mesh = &cube, .color = .init(0, 1, 0) },
