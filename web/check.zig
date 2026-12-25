@@ -268,6 +268,12 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .finish = .{ .exposure = 0.6, .tone_mapping = .filmic },
         .instances = &room,
     } },
+    .{ .name = "bloom", .scene = .{
+        .camera = camera,
+        .surroundings = .{ .map = &surroundings, .rotation = 2 },
+        .finish = .{ .bloom = 0.2 },
+        .instances = &physical_spheres,
+    } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,

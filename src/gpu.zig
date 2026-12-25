@@ -206,10 +206,11 @@ const transform_offset = @offsetOf(Instance, "transform");
 pub const FinishUniforms = extern struct {
     exposure: f32,
     tone_mapping: u32,
-    padding: [2]u32 = @splat(0),
+    bloom: f32,
+    padding: u32 = 0,
 
     pub fn init(f: @import("finish.zig").Finish) FinishUniforms {
-        return .{ .exposure = f.exposure, .tone_mapping = @intFromEnum(f.tone_mapping) };
+        return .{ .exposure = f.exposure, .tone_mapping = @intFromEnum(f.tone_mapping), .bloom = f.bloom };
     }
 };
 

@@ -3,10 +3,14 @@
 struct Finish {
     exposure: f32,
     tone_mapping: u32,
+    bloom: f32,
 }
 
 @group(0) @binding(0) var<uniform> settings: Finish;
 @group(0) @binding(1) var image: texture_2d<f32>;
+// The next smaller image of the glow.
+@group(0) @binding(2) var smaller: texture_2d<f32>;
+@group(0) @binding(3) var edge_sampler: sampler;
 
 fn tone_map(c: vec3f) -> vec3f {
     if (settings.tone_mapping == 1u) {
@@ -35,8 +39,34 @@ fn cover(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }
 
+fn around(t: texture_2d<f32>, uv: vec2f, distance: f32) -> vec3f {
+    let d = distance / vec2f(textureDimensions(t));
+    return (textureSampleLevel(t, edge_sampler, uv - d, 0.0).rgb +
+        textureSampleLevel(t, edge_sampler, uv + vec2f(d.x, -d.y), 0.0).rgb +
+        textureSampleLevel(t, edge_sampler, uv + vec2f(-d.x, d.y), 0.0).rgb +
+        textureSampleLevel(t, edge_sampler, uv + d, 0.0).rgb) * 0.25;
+}
+
+// To half the size of `image`, rounded down.
+@fragment
+fn shrink(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let size = max(textureDimensions(image) / 2u, vec2u(1u));
+    return vec4f(around(image, position.xy / vec2f(size), 1.0), 1.0);
+}
+
+// Adds the glow of the smaller sizes.
+@fragment
+fn grow(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let own = textureLoad(image, vec2u(position.xy), 0).rgb;
+    let uv = position.xy / vec2f(textureDimensions(image));
+    return vec4f(mix(own, around(smaller, uv, 0.5), 0.7), 1.0);
+}
+
 @fragment
 fn finish(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let light = textureLoad(image, vec2u(position.xy), 0).rgb;
+    var light = textureLoad(image, vec2u(position.xy), 0).rgb;
+    if (settings.bloom > 0.0) {
+        light = mix(light, around(smaller, position.xy / vec2f(textureDimensions(image)), 0.5), settings.bloom);
+    }
     return vec4f(tone_map(light * settings.exposure), 1.0);
 }

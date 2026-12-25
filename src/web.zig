@@ -10,7 +10,8 @@ const Aabb = geometry.Aabb;
 const Arranger = @import("arrange.zig").Arranger;
 const View = @import("arrange.zig").View;
 const shadows = @import("shadows.zig");
-const Finish = @import("finish.zig").Finish;
+const finish_mod = @import("finish.zig");
+const Finish = finish_mod.Finish;
 const scene_mod = @import("scene.zig");
 const Instance = scene_mod.Instance;
 const Mesh = scene_mod.Mesh;
@@ -87,6 +88,10 @@ pub const Renderer = struct {
     /// Reads `light`.
     finish_group: Handle = .none,
     finish_pipeline: Handle = .none,
+    shrink_pipeline: Handle = .none,
+    grow_pipeline: Handle = .none,
+    edge_sampler: Handle,
+    bloom: Bloom = .{},
     instances: Handle = .none,
     instance_capacity: usize = 0,
     arranger: Arranger = .{},
@@ -120,6 +125,35 @@ pub const Renderer = struct {
         filter: Texture.Filter = .linear,
         wrap_u: Texture.Wrap = .repeat,
         wrap_v: Texture.Wrap = .repeat,
+    };
+
+    /// The images that bloom goes through. See `spread` in finish.zig.
+    const Bloom = struct {
+        len: usize = 0,
+        levels: [finish_mod.max_bloom_levels]Level = undefined,
+
+        const Level = struct {
+            down: Target,
+            /// What makes `down`.
+            down_group: Handle,
+            /// Missing for the smallest.
+            up: Target = .{},
+            up_group: Handle = .none,
+
+            fn glow(l: Level) Handle {
+                return if (l.up.view != .none) l.up.view else l.down.view;
+            }
+        };
+
+        fn release(b: *Bloom) void {
+            for (b.levels[0..b.len]) |l| {
+                js.release(l.down_group);
+                l.down.release();
+                if (l.up_group != .none) js.release(l.up_group);
+                l.up.release();
+            }
+            b.len = 0;
+        }
     };
 
     const Target = struct {
@@ -210,7 +244,10 @@ pub const Renderer = struct {
             .finish_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
                 .{ .binding = 0, .visibility = js.stage.fragment, .buffer = .{ .type = "uniform" } },
                 .{ .binding = 1, .visibility = js.stage.fragment, .texture = .{ .sampleType = "float" } },
+                .{ .binding = 2, .visibility = js.stage.fragment, .texture = .{ .sampleType = "float" } },
+                .{ .binding = 3, .visibility = js.stage.fragment, .sampler = .{ .type = "filtering" } },
             } }),
+            .edge_sampler = try js.create(gpa, "createSampler", .{ .magFilter = "linear", .minFilter = "linear" }),
             .finish_uniforms = try js.create(gpa, "createBuffer", .{
                 .size = @sizeOf(gpu.FinishUniforms),
                 .usage = js.buffer_usage.uniform | js.buffer_usage.copy_dst,
@@ -221,12 +258,19 @@ pub const Renderer = struct {
             }),
         };
         try r.resizeShadowMaps(1, 1);
-        r.finish_pipeline = try js.create(gpa, "createRenderPipeline", .{
-            .layout = try js.create(gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{r.finish_layout} }),
-            .vertex = .{ .module = r.finish_shader, .entryPoint = "cover" },
-            .fragment = .{ .module = r.finish_shader, .entryPoint = "finish", .targets = .{.{ .format = colorFormat() }} },
-            .primitive = .{ .topology = "triangle-list" },
-        });
+        const finish_pipeline_layout = try js.create(gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{r.finish_layout} });
+        for (
+            [_]*Handle{ &r.finish_pipeline, &r.shrink_pipeline, &r.grow_pipeline },
+            [_][]const u8{ "finish", "shrink", "grow" },
+            [_][]const u8{ colorFormat(), light_format, light_format },
+        ) |pipeline, name, format| {
+            pipeline.* = try js.create(gpa, "createRenderPipeline", .{
+                .layout = finish_pipeline_layout,
+                .vertex = .{ .module = r.finish_shader, .entryPoint = "cover" },
+                .fragment = .{ .module = r.finish_shader, .entryPoint = name, .targets = .{.{ .format = format }} },
+                .primitive = .{ .topology = "triangle-list" },
+            });
+        }
         return r;
     }
 
@@ -602,7 +646,7 @@ pub const Renderer = struct {
             cast[i] = found.instances[0..found.solid_count];
         }
 
-        try r.resize(frame.width, frame.height, if (scene.antialias) 4 else 1, scene.finish != null);
+        try r.resize(frame.width, frame.height, if (scene.antialias) 4 else 1, scene.finish);
         if (list.len > 0) try r.resizeShadowMaps(scene.shadow_map_size, list.len);
 
         if (scene.surroundings) |s| {
@@ -708,17 +752,30 @@ pub const Renderer = struct {
     /// Draws the picture from `light`.
     fn finish(r: *Renderer, f: Finish, canvas: Handle) Allocator.Error!void {
         js.writeBuffer(r.finish_uniforms, 0, std.mem.asBytes(&gpu.FinishUniforms.init(f)));
-        try js.beginPass(r.gpa, .{ .colorAttachments = .{.{ .view = canvas, .loadOp = "clear", .storeOp = "store" }} });
-        js.setPipeline(r.finish_pipeline);
-        js.setBindGroup(0, r.finish_group);
+        const levels = r.bloom.levels[0..r.bloom.len];
+        for (levels) |l| try r.cover(l.down.view, r.shrink_pipeline, l.down_group);
+        for (0..levels.len) |i| {
+            const l = levels[levels.len - 1 - i];
+            if (l.up_group != .none) try r.cover(l.up.view, r.grow_pipeline, l.up_group);
+        }
+        try r.cover(canvas, r.finish_pipeline, r.finish_group);
+    }
+
+    /// Fills all of an image.
+    fn cover(r: *Renderer, image: Handle, pipeline: Handle, group: Handle) Allocator.Error!void {
+        try js.beginPass(r.gpa, .{ .colorAttachments = .{.{ .view = image, .loadOp = "clear", .storeOp = "store" }} });
+        js.setPipeline(pipeline);
+        js.setBindGroup(0, group);
         js.draw(3, 1, 0);
         js.endPass();
     }
 
     /// Makes the images that are drawn to besides the canvas.
-    fn resize(r: *Renderer, width: u32, height: u32, samples: u32, linear: bool) Allocator.Error!void {
+    fn resize(r: *Renderer, width: u32, height: u32, samples: u32, finish_used: ?Finish) Allocator.Error!void {
+        const linear = finish_used != null;
+        const blooms = if (finish_used) |f| f.bloom > 0 else false;
         if (r.depth.width == width and r.depth.height == height and r.depth.samples == samples and
-            (r.light.texture != .none) == linear) return;
+            (r.light.texture != .none) == linear and (r.bloom.len > 0) == blooms) return;
         const depth = try createTarget(r.gpa, width, height, samples, depth_format);
         errdefer depth.release();
         const format = if (linear) light_format else colorFormat();
@@ -727,10 +784,9 @@ pub const Renderer = struct {
         const light: Target = if (linear) try createTarget(r.gpa, width, height, 1, light_format) else .{};
         errdefer light.release();
         if (linear) {
-            const group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.finish_layout, .entries = .{
-                .{ .binding = 0, .resource = .{ .buffer = r.finish_uniforms } },
-                .{ .binding = 1, .resource = light.view },
-            } });
+            r.bloom.release();
+            if (blooms) try r.makeBloom(light);
+            const group = try r.finishGroup(light.view, if (blooms) r.bloom.levels[0].glow() else r.blank_environment.view);
             if (r.finish_group != .none) js.release(r.finish_group);
             r.finish_group = group;
         }
@@ -740,6 +796,36 @@ pub const Renderer = struct {
         r.color.release();
         r.depth = depth;
         r.color = color;
+    }
+
+    fn finishGroup(r: *Renderer, image: Handle, smaller: Handle) Allocator.Error!Handle {
+        return js.create(r.gpa, "createBindGroup", .{ .layout = r.finish_layout, .entries = .{
+            .{ .binding = 0, .resource = .{ .buffer = r.finish_uniforms } },
+            .{ .binding = 1, .resource = image },
+            .{ .binding = 2, .resource = smaller },
+            .{ .binding = 3, .resource = r.edge_sampler },
+        } });
+    }
+
+    fn makeBloom(r: *Renderer, light: Target) Allocator.Error!void {
+        const b = &r.bloom;
+        errdefer b.release();
+        var buffer: [finish_mod.max_bloom_levels][2]u32 = undefined;
+        var from = light.view;
+        for (finish_mod.bloomSizes(light.width, light.height, &buffer)) |size| {
+            const down = try createTarget(r.gpa, size[0], size[1], 1, light_format);
+            errdefer down.release();
+            b.levels[b.len] = .{ .down = down, .down_group = try r.finishGroup(from, r.blank_environment.view) };
+            b.len += 1;
+            from = down.view;
+        }
+        var i = b.len - 1;
+        while (i > 0) {
+            i -= 1;
+            const level = &b.levels[i];
+            level.up = try createTarget(r.gpa, level.down.width, level.down.height, 1, light_format);
+            level.up_group = try r.finishGroup(level.down.view, b.levels[i + 1].glow());
+        }
     }
 
     fn createTarget(gpa: Allocator, width: u32, height: u32, samples: u32, format: []const u8) Allocator.Error!Target {

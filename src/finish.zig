@@ -1,6 +1,7 @@
 //! What happens to a finished image between linear light and the screen. Mirrored in finish.wgsl.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const Vec3 = @import("math.zig").Vec3;
 const Framebuffer = @import("Framebuffer.zig");
 
@@ -8,6 +9,9 @@ pub const Finish = struct {
     /// Multiplies all light.
     exposure: f32 = 1,
     tone_mapping: ToneMapping = .neutral,
+    /// The share of light, from 0 to 1, that spreads into a wide glow around where it comes from.
+    /// Shows best around things much brighter than white.
+    bloom: f32 = 0,
 
     pub const ToneMapping = enum(u32) {
         /// Cuts off what is brighter than white.
@@ -20,6 +24,7 @@ pub const Finish = struct {
 
     pub fn validate(f: Finish) error{InvalidFinish}!void {
         if (!(f.exposure >= 0 and std.math.isFinite(f.exposure))) return error.InvalidFinish;
+        if (!(f.bloom >= 0 and f.bloom <= 1)) return error.InvalidFinish;
     }
 };
 
@@ -27,8 +32,98 @@ pub const Finish = struct {
 pub const max_light = 65000;
 
 /// Turns linear light into the pixels to show.
-pub fn apply(f: Finish, colors: []const Vec3, out: []Framebuffer.Pixel) void {
-    for (colors, out) |c, *p| p.* = Framebuffer.encode(finish(f, c));
+pub fn apply(gpa: Allocator, f: Finish, width: u32, height: u32, colors: []const Vec3, out: []Framebuffer.Pixel) Allocator.Error!void {
+    if (f.bloom == 0) {
+        for (colors, out) |c, *p| p.* = Framebuffer.encode(finish(f, c));
+        return;
+    }
+    const glow = try spread(gpa, .{ .width = width, .height = height, .colors = colors });
+    defer gpa.free(glow.colors);
+    for (colors, out, 0..) |c, *p, i| {
+        const wide = glow.grown(center(i % width, width), center(i / width, height));
+        p.* = Framebuffer.encode(finish(f, c.lerp(wide, f.bloom)));
+    }
+}
+
+pub const max_bloom_levels = 6;
+
+/// The size of each image that bloom uses, the largest first.
+pub fn bloomSizes(width: u32, height: u32, buffer: *[max_bloom_levels][2]u32) []const [2]u32 {
+    var size: [2]u32 = .{ width, height };
+    for (buffer, 0..) |*out, i| {
+        if (i > 0 and @min(size[0], size[1]) < 4) return buffer[0..i];
+        size = .{ @max(1, size[0] / 2), @max(1, size[1] / 2) };
+        out.* = size;
+    }
+    return buffer;
+}
+
+/// How much of each size's glow comes from the smaller sizes.
+const bloom_spread = 0.7;
+
+fn center(i: usize, size: u32) f32 {
+    return (@as(f32, @floatFromInt(i)) + 0.5) / @as(f32, @floatFromInt(size));
+}
+
+const Image = struct {
+    width: u32,
+    height: u32,
+    colors: []const Vec3,
+
+    fn sample(m: Image, u: f32, v: f32) Vec3 {
+        const x = std.math.clamp(u * @as(f32, @floatFromInt(m.width)) - 0.5, 0, @as(f32, @floatFromInt(m.width - 1)));
+        const y = std.math.clamp(v * @as(f32, @floatFromInt(m.height)) - 0.5, 0, @as(f32, @floatFromInt(m.height - 1)));
+        const x0: usize = @intFromFloat(x);
+        const y0: usize = @intFromFloat(y);
+        const x1 = @min(x0 + 1, m.width - 1);
+        const y1 = @min(y0 + 1, m.height - 1);
+        const fx = x - @floor(x);
+        const top = m.colors[y0 * m.width + x0].lerp(m.colors[y0 * m.width + x1], fx);
+        const bottom = m.colors[y1 * m.width + x0].lerp(m.colors[y1 * m.width + x1], fx);
+        return top.lerp(bottom, y - @floor(y));
+    }
+
+    /// The mean of four places, each `distance` pixels away sideways and up or down.
+    fn around(m: Image, u: f32, v: f32, distance: f32) Vec3 {
+        const du = distance / @as(f32, @floatFromInt(m.width));
+        const dv = distance / @as(f32, @floatFromInt(m.height));
+        return m.sample(u - du, v - dv).add(m.sample(u + du, v - dv))
+            .add(m.sample(u - du, v + dv)).add(m.sample(u + du, v + dv)).scale(0.25);
+    }
+
+    fn shrunk(m: Image, u: f32, v: f32) Vec3 {
+        return m.around(u, v, 1);
+    }
+
+    fn grown(m: Image, u: f32, v: f32) Vec3 {
+        return m.around(u, v, 0.5);
+    }
+};
+
+/// A blurred image of half the size. The caller frees its colours.
+fn spread(gpa: Allocator, light: Image) Allocator.Error!Image {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var buffer: [max_bloom_levels][2]u32 = undefined;
+    const sizes = bloomSizes(light.width, light.height, &buffer);
+    var down: [max_bloom_levels][]Vec3 = undefined;
+    var from = light;
+    for (sizes, down[0..sizes.len]) |size, *to| {
+        to.* = try arena.allocator().alloc(Vec3, @as(usize, size[0]) * size[1]);
+        for (to.*, 0..) |*c, i| c.* = from.shrunk(center(i % size[0], size[0]), center(i / size[0], size[1]));
+        from = .{ .width = size[0], .height = size[1], .colors = to.* };
+    }
+    var level = sizes.len - 1;
+    while (level > 0) {
+        level -= 1;
+        const size = sizes[level];
+        for (down[level], 0..) |*c, i| {
+            c.* = c.lerp(from.grown(center(i % size[0], size[0]), center(i / size[0], size[1])), bloom_spread);
+        }
+        from = .{ .width = size[0], .height = size[1], .colors = down[level] };
+    }
+    from.colors = try gpa.dupe(Vec3, from.colors);
+    return from;
 }
 
 fn finish(f: Finish, light: Vec3) Vec3 {
@@ -83,6 +178,40 @@ test "the neutral curve keeps ordinary colours apart from a small offset" {
 
 test "exposure scales light" {
     var out: [1]Framebuffer.Pixel = undefined;
-    apply(.{ .exposure = 0.25, .tone_mapping = .none }, &.{.init(4, 2, 0)}, &out);
+    try apply(testing.allocator, .{ .exposure = 0.25, .tone_mapping = .none }, 1, 1, &.{.init(4, 2, 0)}, &out);
     try testing.expectEqual(Framebuffer.encode(.init(1, 0.5, 0)), out[0]);
+}
+
+test "bloom spreads light evenly and keeps its amount" {
+    const gpa = testing.allocator;
+    const size = 64;
+    var colors: [size * size]Vec3 = @splat(.zero);
+    // Four pixels around the middle.
+    for ([_]usize{ 31 * size + 31, 31 * size + 32, 32 * size + 31, 32 * size + 32 }) |i| colors[i] = .splat(100);
+    const glow = try spread(gpa, .{ .width = size, .height = size, .colors = &colors });
+    defer gpa.free(glow.colors);
+    try testing.expectEqual(size / 2, glow.width);
+    var sum: f32 = 0;
+    for (glow.colors, 0..) |c, i| {
+        sum += c.x * 4;
+        const x = i % glow.width;
+        const y = i / glow.width;
+        try testing.expectApproxEqAbs(c.x, glow.colors[y * glow.width + glow.width - 1 - x].x, 1e-4);
+        try testing.expectApproxEqAbs(c.x, glow.colors[x * glow.width + y].x, 1e-4);
+    }
+    try testing.expectApproxEqRel(400, sum, 0.05);
+    // Far away there is still some.
+    try testing.expect(glow.colors[16 * glow.width + 4].x > 0.001);
+}
+
+fn bloomOnce(gpa: Allocator) !void {
+    var out: [35]Framebuffer.Pixel = undefined;
+    const colors: [35]Vec3 = @splat(.init(0.5, 0.2, 0));
+    try apply(gpa, .{ .bloom = 0.5, .tone_mapping = .none }, 7, 5, &colors, &out);
+    // An even image stays as it is.
+    for (out) |p| try testing.expectEqual(Framebuffer.encode(colors[0]), p);
+}
+
+test "bloom handles odd sizes and frees everything when allocation fails" {
+    try testing.checkAllAllocationFailures(testing.allocator, bloomOnce, .{});
 }

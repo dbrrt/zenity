@@ -44,7 +44,7 @@ A wave may change the API of an earlier one until version 1.0.
 | **Image quality and drawing aids** | | |
 | 032 | Antialiasing | yes |
 | 033 | High dynamic range, exposure and tone mapping | yes |
-| 034 | Bloom | |
+| 034 | Bloom | yes |
 | 035 | Colour grading and vignette | |
 | 036 | Toon shading | |
 | 037 | Lines with a width in pixels | |

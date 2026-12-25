@@ -21,7 +21,7 @@ pub const RenderError = error{
     InvalidLight,
     /// The brightness or rotation of the surroundings is out of range.
     InvalidEnvironment,
-    /// The exposure is negative or not finite.
+    /// A value of the finish is out of range.
     InvalidFinish,
     /// The density is negative or not finite.
     InvalidFog,
@@ -45,7 +45,7 @@ pub const RenderError = error{
 };
 
 /// Renders `scene` into `fb`, replacing its contents. `gpa` is used only for temporary memory.
-/// On error `fb` is unchanged.
+/// On error, `fb` is unchanged unless memory ran out.
 pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderError!void {
     const aspect = @as(f32, @floatFromInt(fb.width)) / @as(f32, @floatFromInt(fb.height));
     const view_proj = try scene.camera.viewProjection(aspect);
@@ -105,7 +105,7 @@ pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderErro
             for (light[i * n ..][0..n]) |c| sum = sum.add(c);
             light[i] = sum.scale(1 / @as(f32, @floatFromInt(n)));
         }
-        finish.apply(f, light[0..fb.pixels.len], fb.pixels);
+        try finish.apply(gpa, f, fb.width, fb.height, light[0..fb.pixels.len], fb.pixels);
     }
 }
 
