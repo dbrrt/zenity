@@ -27,7 +27,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 015 | PNG decoding | yes |
 | 016 | Vertex colours | yes |
 | 017 | Unlit and emissive materials | yes |
-| 018 | Double-sided and cutout materials | |
+| 018 | Double-sided and cutout materials | yes |
 | 019 | Transparency | |
 | 020 | Physically based metallic-roughness shading | |
 | 021 | Normal maps | |

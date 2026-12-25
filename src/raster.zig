@@ -225,12 +225,18 @@ const Edge = struct {
 
 fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
     // Counter-clockwise in Y-up space is anticlockwise on screen; swap to make edges positive.
-    const v = [3]ClipVertex{ corners[0], corners[2], corners[1] };
+    var v = [3]ClipVertex{ corners[0], corners[2], corners[1] };
     var p: [3]Point = undefined;
     for (&p, v) |*point, corner| point.* = .fromClip(corner.position, fb.width, fb.height);
 
-    const area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x);
-    if (area <= 0) return; // Back-facing or degenerate.
+    var area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x);
+    const front = area > 0;
+    if (area == 0 or !(front or paint.material.double_sided)) return;
+    if (!front) {
+        std.mem.swap(ClipVertex, &v[1], &v[2]);
+        std.mem.swap(Point, &p[1], &p[2]);
+        area = -area;
+    }
 
     const x0: usize = @intCast(@max(0, @divFloor(@min(p[0].x, p[1].x, p[2].x), subpixels)));
     const y0: usize = @intCast(@max(0, @divFloor(@min(p[0].y, p[1].y, p[2].y), subpixels)));
@@ -282,7 +288,6 @@ fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
                 const depth: f32 = @floatCast(a * z[0] + b * z[1] + c * z[2]);
                 const i = y * fb.width + x;
                 if (depth < fb.depth[i]) {
-                    fb.depth[i] = depth;
                     const w: f32 = @floatCast(1 / (a * inv_w[0] + b * inv_w[1] + c * inv_w[2]));
                     const varyings = (over_w[0] * splat(@floatCast(a)) +
                         over_w[1] * splat(@floatCast(b)) +
@@ -293,7 +298,10 @@ fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
                         .ddx = .{ (uv_dx[0] - surface.uv[0] * uv_dx[2]) * w, (uv_dx[1] - surface.uv[1] * uv_dx[2]) * w },
                         .ddy = .{ (uv_dy[0] - surface.uv[0] * uv_dy[2]) * w, (uv_dy[1] - surface.uv[1] * uv_dy[2]) * w },
                     };
-                    fb.pixels[i] = Framebuffer.encode(shading.shade(paint.lighting, paint.material, paint.tint, surface, footprint));
+                    if (shading.shade(paint.lighting, paint.material, paint.tint, surface, footprint, front)) |color| {
+                        fb.depth[i] = depth;
+                        fb.pixels[i] = Framebuffer.encode(color);
+                    }
                 }
             }
             for (&e, edges) |*value, edge| value.* -= edge.dy * subpixels;
@@ -331,10 +339,10 @@ const front_camera: scene_mod.Camera = .{ .position = .init(0, 0, 1), .fov_y = s
 /// The unit square in the XY plane, facing +Z.
 const square: Mesh = .{
     .vertices = &.{
-        .{ .position = .init(-0.5, -0.5, 0), .normal = .init(0, 0, 1) },
-        .{ .position = .init(0.5, -0.5, 0), .normal = .init(0, 0, 1) },
-        .{ .position = .init(0.5, 0.5, 0), .normal = .init(0, 0, 1) },
-        .{ .position = .init(-0.5, 0.5, 0), .normal = .init(0, 0, 1) },
+        .{ .position = .init(-0.5, -0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 0, 1 } },
+        .{ .position = .init(0.5, -0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 1, 1 } },
+        .{ .position = .init(0.5, 0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 1, 0 } },
+        .{ .position = .init(-0.5, 0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 0, 0 } },
     },
     .triangles = &.{ .{ 0, 1, 2 }, .{ 0, 2, 3 } },
 };
@@ -688,6 +696,42 @@ test "unlit materials ignore light, and emission adds to it" {
         });
         defer fb.deinit(testing.allocator);
         try expectPixel(fb, 4, 4, case[1]);
+    }
+}
+
+test "double-sided surfaces show and light their back" {
+    const material: scene_mod.Material = .{ .double_sided = true };
+    const away: math.Quat = .fromAxisAngle(.init(0, 1, 0), std.math.pi);
+    for ([_]Vec3{ .one, .init(-1, 1, 1) }) |scale| for ([_]math.Quat{ .identity, away }) |rotation| {
+        var fb = try renderTest(8, .{
+            .camera = front_camera,
+            .ambient = .zero,
+            .light = .{ .direction = .init(0, 0, -1) },
+            .instances = &.{.{ .mesh = &square, .material = &material, .transform = .{ .rotation = rotation, .scale = scale } }},
+        });
+        defer fb.deinit(testing.allocator);
+        try expectPixel(fb, 4, 4, .one);
+        try expectPixel(fb, 2, 2, .one);
+        try expectPixel(fb, 1, 1, .zero);
+    };
+}
+
+test "cutouts leave holes that show what is behind, whichever is drawn first" {
+    const holes: Texture = .{ .width = 2, .height = 1, .filter = .nearest, .pixels = &.{ .{ 255, 0, 0, 100 }, .{ 255, 0, 0, 200 } } };
+    const cut: scene_mod.Material = .{ .color_texture = &holes, .alpha = .{ .cutout = 0.5 } };
+    const near: Instance = .{ .mesh = &square, .material = &cut };
+    const far: Instance = .{ .mesh = &square, .color = green, .transform = .{ .translation = .init(0, 0, -0.5), .scale = .init(4, 4, 1) } };
+    for ([_][2]Instance{ .{ near, far }, .{ far, near } }) |pair| {
+        var fb = try renderTest(8, .{ .camera = front_camera, .instances = &pair });
+        defer fb.deinit(testing.allocator);
+        try expectPixel(fb, 3, 4, green);
+        try expectPixel(fb, 4, 4, red);
+    }
+    // Opacity counts too, and is ignored by solid materials.
+    for ([_]scene_mod.Material{ .{ .alpha = .{ .cutout = 0.5 }, .opacity = 0.4 }, .{ .opacity = 0.4 } }, [_]Vec3{ .zero, .one }) |material, expected| {
+        var fb = try renderTest(8, .{ .camera = front_camera, .instances = &.{.{ .mesh = &square, .material = &material }} });
+        defer fb.deinit(testing.allocator);
+        try expectPixel(fb, 4, 4, expected);
     }
 }
 

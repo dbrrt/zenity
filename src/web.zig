@@ -48,8 +48,9 @@ pub const Renderer = struct {
     /// Stands in for textures that a material does not have.
     blank: GpuTexture,
     frame: u64 = 0,
-    /// Indexed by whether the instances are mirrored.
-    pipelines: [2]Handle,
+    pipelines: std.AutoHashMapUnmanaged(PipelineKey, Handle) = .empty,
+    pipeline_layout: Handle,
+    shader: Handle,
     uniforms: Handle,
     bind_group: Handle,
     /// Recreated when the canvas changes size.
@@ -69,6 +70,9 @@ pub const Renderer = struct {
 
     /// Tracks a caller's material. `value` is what the GPU has.
     const GpuMaterial = struct { value: Material, uniforms: Handle, group: Handle, last_used: u64 };
+
+    /// Settings that need a pipeline of their own.
+    const PipelineKey = struct { mirrored: bool, double_sided: bool };
 
     const SamplerKey = struct {
         filter: Texture.Filter = .linear,
@@ -110,21 +114,10 @@ pub const Renderer = struct {
         const material_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = material_entries });
         const layout = try js.create(gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{ group_layout, material_layout } });
         const module = try js.create(gpa, "createShaderModule", .{ .code = @as([]const u8, @embedFile("web/shader.wgsl")) });
-        var pipelines: [2]Handle = undefined;
-        for (&pipelines, [_][]const u8{ "ccw", "cw" }) |*pipeline, front_face| {
-            pipeline.* = try js.create(gpa, "createRenderPipeline", .{
-                .layout = layout,
-                .vertex = .{ .module = module, .buffers = gpu.vertex_buffers },
-                .fragment = .{ .module = module, .targets = .{
-                    .{ .format = if (js.canvasIsBgra()) "bgra8unorm-srgb" else "rgba8unorm-srgb" },
-                } },
-                .primitive = .{ .topology = "triangle-list", .cullMode = "back", .frontFace = front_face },
-                .depthStencil = .{ .format = depth_format, .depthWriteEnabled = true, .depthCompare = "less" },
-            });
-        }
         return .{
             .gpa = gpa,
-            .pipelines = pipelines,
+            .pipeline_layout = layout,
+            .shader = module,
             .material_layout = material_layout,
             .blank = try createTexture(gpa, .{ .width = 1, .height = 1, .pixels = &.{@splat(255)} }),
             .uniforms = uniforms,
@@ -224,9 +217,34 @@ pub const Renderer = struct {
         return entry.value_ptr.*;
     }
 
+    fn pipelineKey(mirrored: bool, material: Material) PipelineKey {
+        return .{ .mirrored = mirrored, .double_sided = material.double_sided };
+    }
+
+    fn preparePipeline(r: *Renderer, key: PipelineKey) Allocator.Error!void {
+        const entry = try r.pipelines.getOrPut(r.gpa, key);
+        if (entry.found_existing) return;
+        errdefer r.pipelines.removeByPtr(entry.key_ptr);
+        entry.value_ptr.* = try js.create(r.gpa, "createRenderPipeline", .{
+            .layout = r.pipeline_layout,
+            .vertex = .{ .module = r.shader, .buffers = gpu.vertex_buffers },
+            .fragment = .{ .module = r.shader, .targets = .{
+                .{ .format = if (js.canvasIsBgra()) "bgra8unorm-srgb" else "rgba8unorm-srgb" },
+            } },
+            .primitive = .{
+                .topology = "triangle-list",
+                .cullMode = if (key.double_sided) "none" else "back",
+                .frontFace = if (key.mirrored) "cw" else "ccw",
+            },
+            .depthStencil = .{ .format = depth_format, .depthWriteEnabled = true, .depthCompare = "less" },
+        });
+    }
+
     /// Brings the GPU's copy of a material up to date.
-    fn prepareMaterial(r: *Renderer, source: ?*const Material) Allocator.Error!void {
+    fn prepare(r: *Renderer, run: gpu.Run) Allocator.Error!void {
+        const source = run.material;
         const value: Material = if (source) |m| m.* else .{};
+        try r.preparePipeline(pipelineKey(run.mirrored, value));
         if (r.materials.getPtr(source)) |known| {
             known.last_used = r.frame;
             if (std.meta.eql(known.value, value)) return;
@@ -338,10 +356,10 @@ pub const Renderer = struct {
 
         r.frame += 1;
         for (batches) |batch| {
-            for (batch.runs) |b| try r.prepareMaterial(b.run.material);
+            for (batch.runs) |b| try r.prepare(b.run);
         }
         var used: gpu.RunIterator = .{ .instances = instances };
-        while (used.next()) |run| try r.prepareMaterial(run.material);
+        while (used.next()) |run| try r.prepare(run);
         r.dropUnusedMaterials();
 
         r.stats = .{};
@@ -395,7 +413,8 @@ pub const Renderer = struct {
 
     fn draw(r: *Renderer, run: gpu.Run) void {
         const mesh = r.meshes.get(run.mesh).?;
-        js.setPipeline(r.pipelines[@intFromBool(run.mirrored)]);
+        const material: Material = if (run.material) |m| m.* else .{};
+        js.setPipeline(r.pipelines.get(pipelineKey(run.mirrored, material)).?);
         js.setBindGroup(1, r.materials.getPtr(run.material).?.group);
         js.setVertexBuffer(0, mesh.vertices);
         js.setIndexBuffer(mesh.indices);

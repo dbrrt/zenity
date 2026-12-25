@@ -40,7 +40,9 @@ pub const MaterialUniforms = extern struct {
     /// One bit for each of `slots` that is set.
     textures: u32,
     shading: Material.Shading,
-    padding: [3]u32 = @splat(0),
+    opacity: f32,
+    alpha_cutoff: f32,
+    padding: u32 = 0,
 
     /// The order of the texture bindings.
     pub const slots = Material.texture_fields;
@@ -50,7 +52,16 @@ pub const MaterialUniforms = extern struct {
         inline for (slots, 0..) |name, i| {
             if (@field(material, name) != null) textures |= 1 << i;
         }
-        return .{ .emissive = material.emissive, .textures = textures, .shading = material.shading };
+        return .{
+            .emissive = material.emissive,
+            .textures = textures,
+            .shading = material.shading,
+            .opacity = material.opacity,
+            .alpha_cutoff = switch (material.alpha) {
+                .solid => -1,
+                .cutout => |limit| limit,
+            },
+        };
     }
 };
 

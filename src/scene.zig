@@ -29,6 +29,19 @@ pub const Material = struct {
     /// Multiplied with `emissive`.
     emissive_texture: ?*const Texture = null,
 
+    /// Shows the back of triangles too, lit from their own side.
+    double_sided: bool = false,
+    alpha: Alpha = .solid,
+    /// Multiplied with the alpha of the texture and the vertices. Has no effect if `alpha` is solid.
+    opacity: f32 = 1,
+
+    pub const Alpha = union(enum) {
+        /// Ignores alpha.
+        solid,
+        /// Leaves out pixels with less alpha than this.
+        cutout: f32,
+    };
+
     pub const Shading = enum(u32) {
         /// Scatters light evenly, like paper.
         matt,
@@ -41,6 +54,8 @@ pub const Material = struct {
 
     pub fn validate(m: Material) error{ InvalidMaterial, InvalidTexture }!void {
         validateColor(m.emissive) catch return error.InvalidMaterial;
+        if (!(m.opacity >= 0 and m.opacity <= 1)) return error.InvalidMaterial;
+        if (m.alpha == .cutout and !std.math.isFinite(m.alpha.cutout)) return error.InvalidMaterial;
         inline for (texture_fields) |name| if (@field(m, name)) |t| try t.validate();
     }
 };

@@ -14,6 +14,9 @@ struct Material {
     // Which textures are set; the others are blank.
     textures: u32,
     shading: u32,
+    opacity: f32,
+    // Negative if alpha has no effect.
+    alpha_cutoff: f32,
 }
 const COLOR_TEXTURE = 1u;
 const EMISSIVE_TEXTURE = 2u;
@@ -66,19 +69,26 @@ fn vertex(in: VertexIn) -> VertexOut {
 }
 
 @fragment
-fn fragment(in: VertexOut) -> @location(0) vec4f {
+fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     var color = in.color.rgb;
+    var alpha = material.opacity * in.color.a;
     if ((material.textures & COLOR_TEXTURE) != 0u) {
-        color *= textureSample(color_texture, color_sampler, in.uv).rgb;
+        let texel = textureSample(color_texture, color_sampler, in.uv);
+        color *= texel.rgb;
+        alpha *= texel.a;
     }
     var emissive = material.emissive;
     if ((material.textures & EMISSIVE_TEXTURE) != 0u) {
         emissive *= textureSample(emissive_texture, emissive_sampler, in.uv).rgb;
     }
+    // After every texture has been read, because that needs all neighbouring pixels.
+    if (alpha < material.alpha_cutoff) {
+        discard;
+    }
     if (material.shading == UNLIT) {
         return vec4f(color + emissive, 1.0);
     }
-    let normal = in.normal / max(length(in.normal), 1e-30);
+    let normal = in.normal / max(length(in.normal), 1e-30) * select(-1.0, 1.0, front);
     let amount = max(0.0, dot(normal, frame.to_light.xyz));
     return vec4f(color * (frame.ambient.xyz + frame.light.xyz * amount) + emissive, 1.0);
 }
