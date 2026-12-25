@@ -50,6 +50,7 @@ pub const Model = @import("Model.zig");
 pub const obj = @import("obj.zig");
 pub const stl = @import("stl.zig");
 pub const ply = @import("ply.zig");
+pub const glb = @import("glb.zig");
 pub const gltf = @import("gltf.zig");
 
 const raster = @import("raster.zig");
@@ -93,6 +94,7 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = glb;
     _ = ply;
     _ = stl;
     _ = @import("finish.zig");

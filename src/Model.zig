@@ -99,6 +99,36 @@ pub fn deinit(m: Model, gpa: Allocator) void {
     m.arena.promote(gpa).deinit();
 }
 
+/// A model with a node for each instance. Copies the meshes and materials, but borrows their
+/// vertices, triangles and textures.
+pub fn fromInstances(gpa: Allocator, placed: []const scene.Instance) Allocator.Error!Model {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    var mesh_set: std.AutoArrayHashMapUnmanaged(*const Mesh, void) = .empty;
+    var material_set: std.AutoArrayHashMapUnmanaged(*const Material, void) = .empty;
+    for (placed) |instance| {
+        try mesh_set.put(a, instance.mesh, {});
+        if (instance.material) |m| try material_set.put(a, m, {});
+    }
+    const meshes = try a.alloc(Mesh, mesh_set.count());
+    for (meshes, mesh_set.keys()) |*to, from| to.* = from.*;
+    const materials = try a.alloc(Material, material_set.count());
+    for (materials, material_set.keys()) |*to, from| to.* = from.*;
+    const nodes = try a.alloc(Node, placed.len);
+    const parts = try a.alloc(Part, placed.len);
+    for (nodes, parts, placed, 0..) |*node, *part, instance, i| {
+        node.* = .{ .transform = instance.transform };
+        part.* = .{
+            .node = @intCast(i),
+            .mesh = &meshes[mesh_set.getIndex(instance.mesh).?],
+            .material = if (instance.material) |m| &materials[material_set.getIndex(m).?] else null,
+            .color = instance.color,
+        };
+    }
+    return .{ .arena = arena.state, .meshes = meshes, .materials = materials, .nodes = nodes, .parts = parts };
+}
+
 /// Adds the nodes to a graph below `parent`, or at the top level, with extra nodes for the parts.
 /// The graph borrows the model. Returns the ids of `nodes`, which the caller frees.
 pub fn addTo(m: Model, gpa: Allocator, graph: *Graph, parent: ?Graph.Id) Allocator.Error![]Graph.Id {

@@ -60,7 +60,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 046 | glTF scenes, cameras and lights | yes |
 | 047 | STL models | yes |
 | 048 | PLY models | yes |
-| 049 | GLB export | |
+| 049 | GLB export | yes |
 | 050 | Radiance HDR images | |
 | **Animation** | | |
 | 051 | Keyframe tracks | |
