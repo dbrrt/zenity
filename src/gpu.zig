@@ -12,6 +12,7 @@ const Scene = scene_mod.Scene;
 /// Matches `Frame` in shader.wgsl.
 pub const Uniforms = extern struct {
     view_proj: math.Mat4,
+    eye: math.Vec4,
     ambient: math.Vec4,
     to_light: math.Vec4,
     light: math.Vec4,
@@ -20,6 +21,7 @@ pub const Uniforms = extern struct {
         const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
         return .{
             .view_proj = try scene.camera.viewProjection(aspect),
+            .eye = scene.camera.eye(),
             .ambient = pad(scene.ambient),
             .to_light = pad(light.direction.normalize().scale(-1)),
             .light = pad(light.color),
@@ -39,7 +41,9 @@ pub const MaterialUniforms = extern struct {
     shading: Material.Shading,
     opacity: f32,
     alpha_cutoff: f32,
-    padding: u32 = 0,
+    metallic: f32,
+    roughness: f32,
+    padding: [3]u32 = @splat(0),
 
     /// The order of the texture bindings.
     pub const slots = Material.texture_fields;
@@ -54,6 +58,8 @@ pub const MaterialUniforms = extern struct {
             .textures = textures,
             .shading = material.shading,
             .opacity = material.opacity,
+            .metallic = material.metallic,
+            .roughness = material.roughness,
             .alpha_cutoff = switch (material.alpha) {
                 .solid => -1,
                 .blend => 0,
@@ -125,8 +131,8 @@ const transform_offset = @offsetOf(Instance, "transform");
 const testing = std.testing;
 
 test "uniform layout matches WGSL alignment" {
-    try testing.expectEqual(112, @sizeOf(Uniforms));
-    try testing.expectEqual(64, @offsetOf(Uniforms, "ambient"));
+    try testing.expectEqual(128, @sizeOf(Uniforms));
+    try testing.expectEqual(80, @offsetOf(Uniforms, "ambient"));
 }
 
 test "material layout matches WGSL alignment" {

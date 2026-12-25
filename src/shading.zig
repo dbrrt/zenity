@@ -10,6 +10,7 @@ const Texture = @import("Texture.zig");
 
 /// A point on a surface, interpolated from the corners of its triangle.
 pub const Surface = extern struct {
+    position: Vec3,
     normal: Vec3,
     uv: [2]f32,
     color: math.Vec4,
@@ -20,14 +21,17 @@ pub const Footprint = struct { ddx: [2]f32, ddy: [2]f32 };
 
 /// The parts of a scene that shading needs, prepared once per image.
 pub const Lighting = struct {
+    /// The camera's position with `w` 1. Without perspective, the direction to it with `w` 0.
+    eye: math.Vec4,
     ambient: Vec3,
     /// Points towards the light.
     to_light: Vec3,
     light: Vec3,
 
     pub fn init(scene: scene_mod.Scene) Lighting {
-        const light = scene.light orelse return .{ .ambient = scene.ambient, .to_light = .zero, .light = .zero };
+        const light = scene.light orelse return .{ .eye = scene.camera.eye(), .ambient = scene.ambient, .to_light = .zero, .light = .zero };
         return .{
+            .eye = scene.camera.eye(),
             .ambient = scene.ambient,
             .to_light = light.direction.normalize().scale(-1),
             .light = light.color,
@@ -52,10 +56,92 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     var emissive = material.emissive;
     if (material.emissive_texture) |t| emissive = emissive.mul(sample(t.*, s, footprint).xyz());
     if (material.shading == .unlit) return withAlpha(color.add(emissive), alpha);
-    const normal = s.normal.normalize().scale(if (front) 1 else -1);
-    const amount = @max(0, normal.dot(lighting.to_light));
-    return withAlpha(color.mul(lighting.ambient.add(lighting.light.scale(amount))).add(emissive), alpha);
+    var metallic = material.metallic;
+    var roughness = material.roughness;
+    if (material.metallic_roughness_texture) |t| {
+        const texel = sample(t.*, s, footprint);
+        roughness *= texel.y;
+        metallic *= texel.z;
+    }
+    const to_eye = lighting.eye.xyz().sub(s.position.scale(lighting.eye.w)).normalize();
+    const brdf: Brdf = .init(material.shading, color, metallic, roughness, s.normal.normalize().scale(if (front) 1 else -1), to_eye);
+
+    var light = brdf.ambient().mul(lighting.ambient);
+    light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light));
+    return withAlpha(light.add(emissive), alpha);
 }
+
+/// How a point reflects light towards the eye.
+pub const Brdf = struct {
+    diffuse: Vec3,
+    /// Reflectance seen straight on. Zero for matt surfaces.
+    specular: Vec3,
+    /// How much of the reflectance grows towards 1 at grazing angles.
+    fresnel: f32,
+    /// Squared roughness, which looks even when it changes evenly.
+    a: f32,
+    roughness: f32,
+    normal: Vec3,
+    to_eye: Vec3,
+    n_dot_v: f32,
+
+    pub fn init(shading: Material.Shading, color: Vec3, metallic: f32, roughness_in: f32, normal: Vec3, to_eye: Vec3) Brdf {
+        const physical = shading == .physical;
+        // Below this, highlights are too small for f32.
+        const roughness = @max(roughness_in, 0.045);
+        return .{
+            .diffuse = if (physical) color.scale(1 - metallic) else color,
+            .specular = if (physical) Vec3.init(0.04, 0.04, 0.04).lerp(color, metallic) else .zero,
+            .fresnel = if (physical) 1 else 0,
+            .a = roughness * roughness,
+            .roughness = roughness,
+            .normal = normal,
+            .to_eye = to_eye,
+            .n_dot_v = @max(@abs(normal.dot(to_eye)), 1e-4),
+        };
+    }
+
+    /// The share of light from direction `l` that reaches the eye, times pi. This makes a white
+    /// matt surface facing the light as bright as the light's colour.
+    pub fn reflect(b: Brdf, l: Vec3) Vec3 {
+        const n_dot_l = b.normal.dot(l);
+        if (n_dot_l <= 0) return .zero;
+        if (b.fresnel == 0) return b.diffuse.scale(n_dot_l);
+        const h = l.add(b.to_eye).normalize();
+        const n_dot_h = std.math.clamp(b.normal.dot(h), 0, 1);
+        const v_dot_h = std.math.clamp(b.to_eye.dot(h), 0, 1);
+
+        const a2 = b.a * b.a;
+        // Microfacets that face `h` (GGX), and those not hidden by others (Smith). Without pi.
+        const d = (n_dot_h * a2 - n_dot_h) * n_dot_h + 1;
+        const distribution = a2 / (d * d);
+        const visibility = 0.5 / (n_dot_l * @sqrt(b.n_dot_v * b.n_dot_v * (1 - a2) + a2) +
+            b.n_dot_v * @sqrt(n_dot_l * n_dot_l * (1 - a2) + a2));
+        const grazing = std.math.pow(f32, 1 - v_dot_h, 5);
+        const fresnel = b.specular.scale(1 - grazing).add(.init(grazing, grazing, grazing));
+        const kept = Vec3.one.sub(fresnel);
+        return b.diffuse.mul(kept).add(fresnel.scale(distribution * visibility)).scale(n_dot_l);
+    }
+
+    /// The share of light that arrives evenly from everywhere.
+    pub fn ambient(b: Brdf) Vec3 {
+        if (b.fresnel == 0) return b.diffuse;
+        return b.diffuse.add(b.ambientSpecular());
+    }
+
+    /// The part of `ambient` that is mirrored rather than scattered. A fit by Brian Karis
+    /// ("Physically Based Shading on Mobile") of the integral of `reflect` over all directions.
+    pub fn ambientSpecular(b: Brdf) Vec3 {
+        const r0 = 1 - b.roughness;
+        const r1 = 0.0425 - 0.0275 * b.roughness;
+        const r2 = 1.04 - 0.572 * b.roughness;
+        const r3 = 0.022 * b.roughness - 0.04;
+        const a004 = @min(r0 * r0, @exp2(-9.28 * b.n_dot_v)) * r0 + r1;
+        const scale = -1.04 * a004 + r2;
+        const bias = 1.04 * a004 + r3;
+        return b.specular.scale(scale).add(.init(bias, bias, bias));
+    }
+};
 
 fn withAlpha(c: Vec3, alpha: f32) math.Vec4 {
     return .init(c.x, c.y, c.z, alpha);
@@ -63,4 +149,54 @@ fn withAlpha(c: Vec3, alpha: f32) math.Vec4 {
 
 fn sample(t: Texture, s: Surface, footprint: Footprint) math.Vec4 {
     return t.sample(s.uv[0], s.uv[1], t.lodFor(footprint.ddx, footprint.ddy));
+}
+
+const testing = std.testing;
+
+/// Light reflected from evenly lit surroundings, by brute force over the hemisphere.
+fn integrate(b: Brdf) Vec3 {
+    const steps = 400;
+    var sum: Vec3 = .zero;
+    for (0..steps) |i| for (0..steps) |j| {
+        // Rings of equal weight once multiplied by the cosine that `reflect` includes.
+        const z = (@as(f32, @floatFromInt(i)) + 0.5) / steps;
+        const phi = std.math.tau * (@as(f32, @floatFromInt(j)) + 0.5) / steps;
+        const r = @sqrt(1 - z * z);
+        sum = sum.add(b.reflect(.init(r * @cos(phi), r * @sin(phi), z)));
+    };
+    return sum.scale(2.0 / @as(f32, steps * steps));
+}
+
+test "reflected energy stays within the known limits of the model, and ambient light is close to it" {
+    for ([_]f32{ 0.3, 0.6, 1 }) |roughness| for ([_]f32{ 0, 1 }) |metallic| for ([_]f32{ 0.25, 0.9 }) |cos| {
+        const eye: Vec3 = .init(@sqrt(1 - cos * cos), 0, cos);
+        const b: Brdf = .init(.physical, .one, metallic, roughness, .init(0, 0, 1), eye);
+        const total = integrate(b).x;
+        // Metals never add light. glTF's formula lets pure white plastic add up to 16% at grazing
+        // angles, and rough metals lose the light that would bounce between microfacets.
+        try testing.expect(total < @as(f32, if (metallic == 1) 1 else 1.17));
+        try testing.expect(total > 0.3);
+        const specular = integrate(.init(.physical, .zero, 0, roughness, .init(0, 0, 1), eye)).x;
+        const fitted = Brdf.init(.physical, .zero, 0, roughness, .init(0, 0, 1), eye).ambientSpecular().x;
+        try testing.expectApproxEqAbs(specular, fitted, 0.05);
+        if (metallic == 1) try testing.expectApproxEqAbs(total, b.ambient().x, 0.17);
+    };
+}
+
+test "highlights appear in the mirror direction, tinted by metals only" {
+    const n: Vec3 = .init(0, 0, 1);
+    const eye = Vec3.init(1, 0, 1).normalize();
+    const mirror = Vec3.init(-1, 0, 1).normalize();
+    const red: Vec3 = .init(1, 0, 0);
+    const metal: Brdf = .init(.physical, red, 1, 0.2, n, eye);
+    try testing.expect(metal.reflect(mirror).x > 20 * metal.reflect(n).x);
+    try testing.expect(metal.reflect(mirror).y < 0.1 * metal.reflect(mirror).x);
+    const plastic: Brdf = .init(.physical, red, 0, 0.2, n, eye);
+    try testing.expect(plastic.reflect(mirror).y > 1);
+    // Light and eye can be swapped.
+    const other = Vec3.init(0.3, 0.8, 0.5).normalize();
+    const forth = Brdf.init(.physical, red, 0.5, 0.4, n, eye).reflect(other).scale(1 / n.dot(other));
+    const back = Brdf.init(.physical, red, 0.5, 0.4, n, other).reflect(eye).scale(1 / n.dot(eye));
+    try testing.expectApproxEqRel(forth.x, back.x, 1e-4);
+    try testing.expectEqual(Vec3.zero, metal.reflect(.init(0, 0, -1)));
 }

@@ -61,6 +61,17 @@ const glass: zenity.Material = .{ .alpha = .blend, .opacity = 0.4 };
 const cut_glass: zenity.Material = .{ .color_texture = &cut_texture, .alpha = .blend };
 
 /// Filled in by `App.init`.
+var sphere: zenity.Mesh = undefined;
+const roughness_texture: zenity.Texture = .{ .width = 16, .height = 8, .pixels = &pattern_pixels, .encoding = .linear };
+const physical_spheres = [_]Instance{
+    .{ .mesh = &sphere, .color = .init(0.9, 0.6, 0.2), .material = &.{ .shading = .physical, .metallic = 1, .roughness = 0.3 }, .transform = .{ .translation = .init(-1.2, 1.1, 0) } },
+    .{ .mesh = &sphere, .color = .init(0.8, 0.1, 0.1), .material = &.{ .shading = .physical, .roughness = 0.4 }, .transform = .{ .translation = .init(0, 1.1, 0) } },
+    .{ .mesh = &sphere, .color = .init(0.8, 0.8, 0.8), .material = &.{ .shading = .physical, .roughness = 1 }, .transform = .{ .translation = .init(1.2, 1.1, 0) } },
+    .{ .mesh = &sphere, .color = .init(0.8, 0.8, 0.8), .material = &.{ .shading = .physical, .metallic = 1, .metallic_roughness_texture = &roughness_texture }, .transform = .{ .translation = .init(0, 0, 0) } },
+    .{ .mesh = &sphere, .color = .init(0.8, 0.8, 0.8), .transform = .{ .translation = .init(1.2, 0, 0) } },
+};
+
+/// Filled in by `App.init`.
 var small_texture: zenity.Texture = undefined;
 const small_material: zenity.Material = .{ .color_texture = &small_texture };
 
@@ -147,6 +158,13 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .mesh = &cube, .transform = .{ .translation = .init(-0.5, 0.5, -1.5), .rotation = tilt } },
         .{ .mesh = &plane, .color = .init(0.3, 0.3, 0.4), .transform = .{ .scale = .init(5, 1, 5) } },
     } } },
+    .{ .name = "physical", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .background = background, .instances = &physical_spheres } },
+    .{ .name = "physical, orthographic", .scene = .{
+        .camera = .{ .position = .init(2, 2.5, 5), .target = .init(0, 0.5, 0), .orthographic_height = 4 },
+        .light = light,
+        .ambient = ambient,
+        .instances = &physical_spheres,
+    } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,
@@ -223,13 +241,15 @@ const App = struct {
         try renderer.addMesh(&plane);
         try renderer.addMesh(&cube);
         try renderer.addMesh(&wide_plane);
+        sphere = try zenity.shapes.sphere(gpa, .{});
+        try renderer.addMesh(&sphere);
         try renderer.addMesh(&colored_plane);
         try renderer.addTexture(&linear_texture);
         renderer.removeTexture(&linear_texture);
         var large: [128 * 64][4]u8 = undefined;
         for (&large, 0..) |*p, i| p.* = pattern_pixels[(i / 128 / 8) * 16 + i % 128 / 8];
         small_texture = try (zenity.Texture{ .width = 128, .height = 64, .pixels = &large }).withMipmaps(gpa);
-        for ([_]*const zenity.Texture{ &small_texture, &cut_texture, &linear_texture, &nearest_texture, &wrapped_texture }) |t| try renderer.addTexture(t);
+        for ([_]*const zenity.Texture{ &small_texture, &cut_texture, &roughness_texture, &linear_texture, &nearest_texture, &wrapped_texture }) |t| try renderer.addTexture(t);
         if (renderer.addMesh(&cube)) |_| return error.DuplicateAccepted else |err| {
             if (err != error.MeshAlreadyAdded) return err;
         }

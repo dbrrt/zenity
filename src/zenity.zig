@@ -76,5 +76,6 @@ test {
     _ = Framebuffer;
     _ = png;
     _ = raster;
+    _ = @import("shading.zig");
     _ = gpu;
 }

@@ -29,7 +29,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 017 | Unlit and emissive materials | yes |
 | 018 | Double-sided and cutout materials | yes |
 | 019 | Transparency | yes |
-| 020 | Physically based metallic-roughness shading | |
+| 020 | Physically based metallic-roughness shading | yes |
 | 021 | Normal maps | |
 | 022 | Point lights | |
 | 023 | Spot lights | |

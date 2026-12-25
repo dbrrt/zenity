@@ -141,7 +141,7 @@ fn drawInstance(fb: *Framebuffer, lighting: shading.Lighting, view_proj: Mat4, i
             const v = instance.mesh.vertices[i];
             corner.* = .{
                 .position = mvp.mulVec(toPoint(v.position)),
-                .varyings = toVaryings(.{ .normal = normals.apply(v.normal), .uv = v.uv, .color = unorm(v.color) }),
+                .varyings = toVaryings(.{ .position = model.transformPoint(v.position), .normal = normals.apply(v.normal), .uv = v.uv, .color = unorm(v.color) }),
             };
         }
         if (normals.mirrored) std.mem.swap(ClipVertex, &corners[1], &corners[2]);

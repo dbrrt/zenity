@@ -1,6 +1,8 @@
 // Matches Uniforms in gpu.zig.
 struct Frame {
     view_proj: mat4x4f,
+    // The camera's position, or the direction to it if w is 0.
+    eye: vec4f,
     ambient: vec4f,
     to_light: vec4f,
     light: vec4f,
@@ -17,16 +19,22 @@ struct Material {
     opacity: f32,
     // Negative if alpha has no effect, and zero to blend.
     alpha_cutoff: f32,
+    metallic: f32,
+    roughness: f32,
 }
 const COLOR_TEXTURE = 1u;
 const EMISSIVE_TEXTURE = 2u;
+const METALLIC_ROUGHNESS_TEXTURE = 4u;
 const UNLIT = 1u;
+const PHYSICAL = 2u;
 
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var color_texture: texture_2d<f32>;
 @group(1) @binding(3) var emissive_sampler: sampler;
 @group(1) @binding(4) var emissive_texture: texture_2d<f32>;
+@group(1) @binding(5) var metallic_roughness_sampler: sampler;
+@group(1) @binding(6) var metallic_roughness_texture: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) position: vec3f,
@@ -45,6 +53,7 @@ struct VertexOut {
     @location(0) normal: vec3f,
     @location(1) color: vec4f,
     @location(2) uv: vec2f,
+    @location(3) world: vec3f,
 }
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
@@ -61,11 +70,72 @@ fn vertex(in: VertexIn) -> VertexOut {
     let normal = rotate(in.rotation, in.normal * s.yzx * s.zxy * mirror);
 
     var out: VertexOut;
-    out.position = frame.view_proj * vec4f(rotate(in.rotation, in.position * in.scale) + in.translation, 1.0);
+    out.world = rotate(in.rotation, in.position * in.scale) + in.translation;
+    out.position = frame.view_proj * vec4f(out.world, 1.0);
     out.normal = normal / max(length(normal), 1e-30);
     out.color = in.color * vec4f(in.tint, 1.0);
     out.uv = in.uv;
     return out;
+}
+
+// See Brdf in shading.zig for what these mean.
+struct Brdf {
+    diffuse: vec3f,
+    specular: vec3f,
+    physical: bool,
+    a: f32,
+    roughness: f32,
+    normal: vec3f,
+    to_eye: vec3f,
+    n_dot_v: f32,
+}
+
+fn make_brdf(color: vec3f, metallic: f32, roughness_in: f32, normal: vec3f, to_eye: vec3f) -> Brdf {
+    let physical = material.shading == PHYSICAL;
+    let roughness = max(roughness_in, 0.045);
+    var b: Brdf;
+    b.diffuse = select(color, color * (1.0 - metallic), physical);
+    b.specular = select(vec3f(0.0), mix(vec3f(0.04), color, metallic), physical);
+    b.physical = physical;
+    b.a = roughness * roughness;
+    b.roughness = roughness;
+    b.normal = normal;
+    b.to_eye = to_eye;
+    b.n_dot_v = max(abs(dot(normal, to_eye)), 1e-4);
+    return b;
+}
+
+fn reflect_light(b: Brdf, l: vec3f) -> vec3f {
+    let n_dot_l = dot(b.normal, l);
+    if (n_dot_l <= 0.0) {
+        return vec3f(0.0);
+    }
+    if (!b.physical) {
+        return b.diffuse * n_dot_l;
+    }
+    let h = normalize(l + b.to_eye);
+    let n_dot_h = saturate(dot(b.normal, h));
+    let v_dot_h = saturate(dot(b.to_eye, h));
+    let a2 = b.a * b.a;
+    let d = (n_dot_h * a2 - n_dot_h) * n_dot_h + 1.0;
+    let distribution = a2 / (d * d);
+    let visibility = 0.5 / (n_dot_l * sqrt(b.n_dot_v * b.n_dot_v * (1.0 - a2) + a2) +
+        b.n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2));
+    let fresnel = mix(b.specular, vec3f(1.0), pow(1.0 - v_dot_h, 5.0));
+    return (b.diffuse * (1.0 - fresnel) + fresnel * distribution * visibility) * n_dot_l;
+}
+
+fn ambient_specular(b: Brdf) -> vec3f {
+    let r = b.roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
+    let a004 = min(r.x * r.x, exp2(-9.28 * b.n_dot_v)) * r.x + r.y;
+    return b.specular * (-1.04 * a004 + r.z) + vec3f(1.04 * a004 + r.w);
+}
+
+fn reflect_ambient(b: Brdf) -> vec3f {
+    if (!b.physical) {
+        return b.diffuse;
+    }
+    return b.diffuse + ambient_specular(b);
 }
 
 @fragment
@@ -81,6 +151,13 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     if ((material.textures & EMISSIVE_TEXTURE) != 0u) {
         emissive *= textureSample(emissive_texture, emissive_sampler, in.uv).rgb;
     }
+    var metallic = material.metallic;
+    var roughness = material.roughness;
+    if ((material.textures & METALLIC_ROUGHNESS_TEXTURE) != 0u) {
+        let texel = textureSample(metallic_roughness_texture, metallic_roughness_sampler, in.uv);
+        roughness *= texel.g;
+        metallic *= texel.b;
+    }
     // After every texture has been read, because that needs all neighbouring pixels.
     if (alpha < material.alpha_cutoff) {
         discard;
@@ -92,6 +169,9 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         return vec4f(color + emissive, alpha);
     }
     let normal = in.normal / max(length(in.normal), 1e-30) * select(-1.0, 1.0, front);
-    let amount = max(0.0, dot(normal, frame.to_light.xyz));
-    return vec4f(color * (frame.ambient.xyz + frame.light.xyz * amount) + emissive, alpha);
+    let to_eye = normalize(frame.eye.xyz - in.world * frame.eye.w);
+    let brdf = make_brdf(color, metallic, roughness, normal, to_eye);
+    var light = reflect_ambient(brdf) * frame.ambient.xyz;
+    light += reflect_light(brdf, frame.to_light.xyz) * frame.light.xyz;
+    return vec4f(light + emissive, alpha);
 }

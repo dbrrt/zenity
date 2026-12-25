@@ -29,6 +29,12 @@ pub const Material = struct {
     /// Multiplied with `emissive`.
     emissive_texture: ?*const Texture = null,
 
+    /// 1 for metals and 0 for everything else. This and `roughness` need `physical` shading.
+    metallic: f32 = 0,
+    /// From 0 for a mirror to 1 for chalk.
+    roughness: f32 = 1,
+    /// Multiplies `roughness` by its green and `metallic` by its blue channel. Must be `linear`.
+    metallic_roughness_texture: ?*const Texture = null,
     /// Shows the back of triangles too, lit from their own side.
     double_sided: bool = false,
     alpha: Alpha = .solid,
@@ -50,14 +56,16 @@ pub const Material = struct {
         matt,
         /// Ignores lights and shows its colour as it is.
         unlit,
+        /// Follows real materials, with highlights that depend on `metallic` and `roughness`.
+        physical,
     };
 
     /// The names of the fields that hold textures.
-    pub const texture_fields = [_][]const u8{ "color_texture", "emissive_texture" };
+    pub const texture_fields = [_][]const u8{ "color_texture", "emissive_texture", "metallic_roughness_texture" };
 
     pub fn validate(m: Material) error{ InvalidMaterial, InvalidTexture }!void {
         validateColor(m.emissive) catch return error.InvalidMaterial;
-        if (!(m.opacity >= 0 and m.opacity <= 1)) return error.InvalidMaterial;
+        for ([_]f32{ m.opacity, m.metallic, m.roughness }) |v| if (!(v >= 0 and v <= 1)) return error.InvalidMaterial;
         if (m.alpha == .cutout and !std.math.isFinite(m.alpha.cutout)) return error.InvalidMaterial;
         inline for (texture_fields) |name| if (@field(m, name)) |t| try t.validate();
     }
@@ -192,6 +200,13 @@ pub const Camera = struct {
     /// Nothing closer than this is drawn. Must be positive, except without perspective.
     near: f32 = 0.1,
     far: f32 = 100,
+
+    /// The position with `w` 1. Without perspective every point sees the camera in the same
+    /// direction, which is returned with `w` 0.
+    pub fn eye(c: Camera) math.Vec4 {
+        const p = if (c.orthographic_height == null) c.position else c.position.sub(c.target).normalize();
+        return .init(p.x, p.y, p.z, if (c.orthographic_height == null) 1 else 0);
+    }
 
     /// What decides which instances are visible and how far they are.
     pub fn view(c: Camera, aspect: f32) error{InvalidCamera}!@import("arrange.zig").View {
