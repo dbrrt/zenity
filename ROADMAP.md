@@ -57,7 +57,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 043 | glTF and GLB geometry | yes |
 | 044 | glTF materials and textures | yes |
 | 045 | JPEG decoding | yes |
-| 046 | glTF scenes, cameras and lights | |
+| 046 | glTF scenes, cameras and lights | yes |
 | 047 | STL models | |
 | 048 | PLY models | |
 | 049 | GLB export | |

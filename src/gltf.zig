@@ -19,6 +19,8 @@ pub const Options = struct {
     files: ?Files = null,
     /// What to do about textures that cannot be found. Missing buffers are always an error.
     missing: TextureCache.Missing = .ignore,
+    /// Which of the file's scenes to read. By default the one that the file suggests.
+    scene: ?u32 = null,
 };
 
 pub const Error = TextureCache.Error;
@@ -53,6 +55,7 @@ pub fn read(gpa: Allocator, bytes: []const u8, options: Options) Error!Model {
 }
 
 const supported_extensions = [_][]const u8{
+    "KHR_lights_punctual",
     "KHR_materials_emissive_strength",
     "KHR_materials_unlit",
     "KHR_mesh_quantization",
@@ -93,9 +96,23 @@ const Document = struct {
     scenes: []const struct { nodes: []const u32 = &.{} } = &.{},
     scene: ?u32 = null,
     materials: []const Material = &.{},
+    cameras: []const Camera = &.{},
+    extensions: struct { KHR_lights_punctual: struct { lights: []const Light = &.{} } = .{} } = .{},
     textures: []const struct { sampler: ?u32 = null, source: ?u32 = null } = &.{},
     images: []const struct { uri: ?[]const u8 = null, bufferView: ?u32 = null } = &.{},
     samplers: []const Sampler = &.{},
+
+    const Camera = struct {
+        perspective: ?struct { yfov: f32, znear: f32, zfar: ?f32 = null } = null,
+        orthographic: ?struct { ymag: f32, znear: f32, zfar: f32 } = null,
+    };
+    const Light = struct {
+        type: enum { directional, point, spot },
+        color: [3]f32 = .{ 1, 1, 1 },
+        intensity: f32 = 1,
+        range: ?f32 = null,
+        spot: struct { innerConeAngle: f32 = 0, outerConeAngle: f32 = std.math.pi / 4.0 } = .{},
+    };
 
     const Material = struct {
         pbrMetallicRoughness: struct {
@@ -171,6 +188,8 @@ const Document = struct {
         name: []const u8 = "",
         children: []const u32 = &.{},
         mesh: ?u32 = null,
+        camera: ?u32 = null,
+        extensions: struct { KHR_lights_punctual: ?struct { light: u32 } = null } = .{},
         matrix: ?[16]f32 = null,
         translation: [3]f32 = .{ 0, 0, 0 },
         rotation: [4]f32 = .{ 0, 0, 0, 1 },
@@ -493,9 +512,16 @@ const Reader = struct {
         const order = try r.nodeOrder();
         const nodes = try r.gpa.alloc(Model.Node, order.len);
         var parts: std.ArrayList(Model.Part) = .empty;
+        var cameras: std.ArrayList(Model.Camera) = .empty;
+        var lights: std.ArrayList(Model.Light) = .empty;
         for (nodes, order, 0..) |*to, item, i| {
             const node = r.doc.nodes[item.node];
             to.* = .{ .name = try r.gpa.dupe(u8, node.name), .parent = item.parent, .transform = try nodeTransform(node) };
+            if (node.camera) |c| try cameras.append(r.gpa, .{ .node = @intCast(i), .lens = try readCamera(try get(r.doc.cameras, c)) });
+            if (node.extensions.KHR_lights_punctual) |l| {
+                const light = try get(r.doc.extensions.KHR_lights_punctual.lights, l.light);
+                try lights.append(r.gpa, try readLight(light, @intCast(i)));
+            }
             const m = node.mesh orelse continue;
             if (m >= r.doc.meshes.len) return error.InvalidModel;
             for (meshes.items[starts[m]..starts[m + 1]], mesh_materials.items[starts[m]..starts[m + 1]]) |*mesh, material| try parts.append(r.gpa, .{
@@ -505,7 +531,42 @@ const Reader = struct {
                 .color = if (material) |index| loaded[index].color else .one,
             });
         }
-        return .{ .arena = undefined, .meshes = meshes.items, .nodes = nodes, .parts = parts.items, .materials = materials, .textures = try textures.textures() };
+        return .{ .arena = undefined, .meshes = meshes.items, .nodes = nodes, .parts = parts.items, .materials = materials, .textures = try textures.textures(), .cameras = cameras.items, .lights = lights.items };
+    }
+
+    fn readCamera(c: Document.Camera) Error!scene_mod.Camera {
+        var out: scene_mod.Camera = .{ .position = .init(0, 0, 1) };
+        if (c.perspective) |p| {
+            out.fov_y = p.yfov;
+            out.near = p.znear;
+            // Without a limit in the file, as far as depth values can still tell apart.
+            out.far = p.zfar orelse p.znear * 1e5;
+        } else if (c.orthographic) |o| {
+            out.orthographic_height = 2 * o.ymag;
+            out.near = o.znear;
+            out.far = o.zfar;
+        } else return error.InvalidModel;
+        _ = out.viewProjection(1) catch return error.InvalidModel;
+        return out;
+    }
+
+    fn readLight(l: Document.Light, node: u32) Error!Model.Light {
+        const range = l.range orelse std.math.inf(f32);
+        const out: Model.Light = .{
+            .node = node,
+            // Files count the light that arrives. Here, 1 is what makes white paper look white.
+            .color = Vec3.fromArray(l.color).scale(l.intensity / std.math.pi),
+            .kind = switch (l.type) {
+                .directional => .directional,
+                .point => .{ .point = .{ .range = range } },
+                .spot => .{ .spot = .{ .range = range, .inner_angle = l.spot.innerConeAngle, .outer_angle = l.spot.outerConeAngle } },
+            },
+        };
+        switch (out.place(.identity)) {
+            .directional => if (!out.color.isFinite() or @min(out.color.x, out.color.y, out.color.z) < 0) return error.InvalidModel,
+            .point => |p| p.validate() catch return error.InvalidModel,
+        }
+        return out;
     }
 
     const Ordered = struct { node: u32, parent: ?u32 };
@@ -515,8 +576,8 @@ const Reader = struct {
         const seen = try r.temp.alloc(bool, r.doc.nodes.len);
         @memset(seen, false);
         var out: std.ArrayList(Ordered) = .empty;
-        if (r.doc.scenes.len > 0) {
-            const chosen = try get(r.doc.scenes, r.doc.scene orelse 0);
+        if (r.doc.scenes.len > 0 or r.options.scene != null) {
+            const chosen = try get(r.doc.scenes, r.options.scene orelse r.doc.scene orelse 0);
             for (chosen.nodes) |n| try r.visit(&out, seen, n, null);
         } else {
             // Without scenes, everything that is not a child.
@@ -742,4 +803,32 @@ fn replaceSizes(comptime image: usize, comptime buffer: usize) []const u8 {
 
 test "materials and textures" {
     try testing.checkAllAllocationFailures(testing.allocator, readMaterials, .{});
+}
+
+test "scenes, cameras and lights" {
+    const gpa = testing.allocator;
+    const json =
+        \\{ "asset": {"version": "2.0"}, "scene": 1, "scenes": [{"nodes": [0]}, {"nodes": [1, 2]}],
+        \\  "nodes": [{"camera": 1}, {"camera": 0, "translation": [1, 2, 3], "children": [3]},
+        \\    {"extensions": {"KHR_lights_punctual": {"light": 0}}}, {"extensions": {"KHR_lights_punctual": {"light": 1}}}],
+        \\  "cameras": [{"type": "perspective", "perspective": {"yfov": 0.5, "znear": 0.01}},
+        \\    {"type": "orthographic", "orthographic": {"xmag": 2, "ymag": 3, "znear": 0, "zfar": 10}}],
+        \\  "extensions": {"KHR_lights_punctual": {"lights": [{"type": "directional", "intensity": 3.14159265},
+        \\    {"type": "spot", "color": [1, 0, 0], "range": 5, "spot": {"outerConeAngle": 0.5}}]}} }
+    ;
+    const m = try read(gpa, json, .{});
+    defer m.deinit(gpa);
+    const placed = try m.place(gpa, .{});
+    defer placed.deinit(gpa);
+    try testing.expectEqual(1, placed.cameras.len);
+    try testing.expectEqual(Vec3.init(1, 2, 3), placed.cameras[0].position);
+    try testing.expectEqual(0.5, placed.cameras[0].fov_y);
+    try testing.expectApproxEqAbs(1, placed.directional_lights[0].color.x, 1e-6);
+    const spot = placed.point_lights[0];
+    try testing.expect(spot.range == 5 and spot.cone.?.outer_angle == 0.5 and spot.position.z == 3);
+
+    const other = try read(gpa, json, .{ .scene = 0 });
+    defer other.deinit(gpa);
+    try testing.expectEqual(6, other.cameras[0].lens.orthographic_height);
+    try testing.expectError(error.InvalidModel, read(gpa, json, .{ .scene = 2 }));
 }

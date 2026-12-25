@@ -3,7 +3,9 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Vec3 = @import("math.zig").Vec3;
+const math = @import("math.zig");
+const Vec3 = math.Vec3;
+const Mat4 = math.Mat4;
 const scene = @import("scene.zig");
 const Mesh = scene.Mesh;
 const Material = scene.Material;
@@ -21,6 +23,8 @@ textures: []const *const Texture = &.{},
 /// Parents come before their children.
 nodes: []const Node = &.{},
 parts: []const Part = &.{},
+cameras: []const Camera = &.{},
+lights: []const Light = &.{},
 
 pub const Node = struct {
     name: []const u8 = "",
@@ -38,6 +42,50 @@ pub const Part = struct {
     /// Points into `materials`.
     material: ?*const Material = null,
     color: Vec3 = .one,
+};
+
+/// Looks along -Z of its node, with +Y up.
+pub const Camera = struct {
+    node: u32,
+    /// Its position, target and direction upwards are not used.
+    lens: scene.Camera,
+
+    /// `world` is the matrix of its node.
+    pub fn place(c: Camera, world: Mat4) scene.Camera {
+        var out = c.lens;
+        out.position = world.cols[3].xyz();
+        out.target = out.position.add(world.transformDirection(.init(0, 0, -1)).normalize());
+        out.up = world.transformDirection(.init(0, 1, 0));
+        return out;
+    }
+};
+
+/// Shines from its node, along -Z if it has a direction.
+pub const Light = struct {
+    node: u32,
+    color: Vec3 = .one,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        directional,
+        point: struct { range: f32 = std.math.inf(f32) },
+        spot: struct { range: f32 = std.math.inf(f32), inner_angle: f32 = 0, outer_angle: f32 = std.math.pi / 4.0 },
+    };
+
+    /// `world` is the matrix of its node.
+    pub fn place(l: Light, world: Mat4) union(enum) { directional: scene.DirectionalLight, point: scene.PointLight } {
+        const direction = world.transformDirection(.init(0, 0, -1)).normalize();
+        const position = world.cols[3].xyz();
+        return switch (l.kind) {
+            .directional => .{ .directional = .{ .direction = direction, .color = l.color } },
+            .point => |p| .{ .point = .{ .position = position, .color = l.color, .range = p.range } },
+            .spot => |s| .{ .point = .{ .position = position, .color = l.color, .range = s.range, .cone = .{
+                .direction = direction,
+                .inner_angle = s.inner_angle,
+                .outer_angle = s.outer_angle,
+            } } },
+        };
+    }
 };
 
 pub const ReadError = error{
@@ -67,30 +115,59 @@ pub fn addTo(m: Model, gpa: Allocator, graph: *Graph, parent: ?Graph.Id) Allocat
     return ids;
 }
 
-/// Everything in the model, placed by `transform`. The caller frees the result, which borrows the
+/// A model at rest, ready for a `Scene`.
+pub const Placed = struct {
+    instances: []scene.Instance = &.{},
+    cameras: []scene.Camera = &.{},
+    directional_lights: []scene.DirectionalLight = &.{},
+    point_lights: []scene.PointLight = &.{},
+
+    pub fn deinit(p: Placed, gpa: Allocator) void {
+        gpa.free(p.instances);
+        gpa.free(p.cameras);
+        gpa.free(p.directional_lights);
+        gpa.free(p.point_lights);
+    }
+
+    /// The box around all instances. Null if there are none.
+    pub fn bounds(p: Placed) ?geometry.Aabb {
+        var out: geometry.Aabb = .empty;
+        for (p.instances) |instance| {
+            const matrix = instance.transform.matrix();
+            for (instance.mesh.vertices) |v| out = out.including(matrix.transformPoint(v.position));
+        }
+        return if (out.isEmpty()) null else out;
+    }
+};
+
+/// Everything in the model, moved by `transform`. The caller frees the result, which borrows the
 /// model. Use `addTo` to move nodes on their own.
-pub fn instances(m: Model, gpa: Allocator, transform: Transform) Allocator.Error![]scene.Instance {
+pub fn place(m: Model, gpa: Allocator, transform: Transform) Allocator.Error!Placed {
     var graph: Graph = .init(gpa);
     defer graph.deinit();
     const root = try graph.add(null, .{ .transform = transform });
-    gpa.free(try m.addTo(gpa, &graph, root));
+    const ids = try m.addTo(gpa, &graph, root);
+    defer gpa.free(ids);
     graph.update();
-    var out: std.ArrayList(scene.Instance) = .empty;
-    errdefer out.deinit(gpa);
-    try graph.collect(gpa, &out);
-    return out.toOwnedSlice(gpa);
-}
 
-/// The box around everything that `instances` returned. Null if that is nothing.
-pub fn bounds(placed: []const scene.Instance) ?geometry.Aabb {
-    var out: ?geometry.Aabb = null;
-    for (placed) |instance| {
-        const matrix = instance.transform.matrix();
-        for (instance.mesh.vertices) |v| {
-            const p = matrix.transformPoint(v.position);
-            out = if (out) |b| .{ .min = b.min.min(p), .max = b.max.max(p) } else .{ .min = p, .max = p };
-        }
-    }
+    var out: Placed = .{};
+    errdefer out.deinit(gpa);
+    var instances: std.ArrayList(scene.Instance) = .empty;
+    defer instances.deinit(gpa);
+    try graph.collect(gpa, &instances);
+    out.instances = try instances.toOwnedSlice(gpa);
+    out.cameras = try gpa.alloc(scene.Camera, m.cameras.len);
+    for (out.cameras, m.cameras) |*to, c| to.* = c.place(graph.worldMatrix(ids[c.node]));
+    var directional: std.ArrayList(scene.DirectionalLight) = .empty;
+    defer directional.deinit(gpa);
+    var points: std.ArrayList(scene.PointLight) = .empty;
+    defer points.deinit(gpa);
+    for (m.lights) |l| switch (l.place(graph.worldMatrix(ids[l.node]))) {
+        .directional => |light| try directional.append(gpa, light),
+        .point => |light| try points.append(gpa, light),
+    };
+    out.directional_lights = try directional.toOwnedSlice(gpa);
+    out.point_lights = try points.toOwnedSlice(gpa);
     return out;
 }
 
@@ -102,22 +179,28 @@ fn placeAll(gpa: Allocator) !void {
         .arena = .{},
         .nodes = &.{
             .{ .name = "a", .transform = .{ .translation = .init(1, 0, 0) } },
-            .{ .name = "b", .parent = 0, .transform = .{ .translation = .init(0, 2, 0) } },
+            .{ .name = "b", .parent = 0, .transform = .{ .translation = .init(0, 2, 0), .rotation = .fromAxisAngle(.init(0, 1, 0), std.math.pi / 2.0) } },
         },
         .parts = &.{
             .{ .node = 0, .mesh = &scene.meshes.cube, .material = &material },
             .{ .node = 1, .mesh = &scene.meshes.cube },
         },
+        .cameras = &.{.{ .node = 1, .lens = .{ .position = .zero } }},
+        .lights = &.{ .{ .node = 1, .kind = .directional }, .{ .node = 0, .kind = .{ .spot = .{ .range = 3 } } } },
     };
     defer m.deinit(gpa);
-    const placed = try m.instances(gpa, .{ .scale = .splat(2) });
-    defer gpa.free(placed);
-    try testing.expectEqual(2, placed.len);
-    const box = bounds(placed).?;
-    try testing.expect(box.min.distance(.init(1, -1, -1)) < 1e-6 and box.max.distance(.init(3, 5, 1)) < 1e-6);
+    const placed = try m.place(gpa, .{ .scale = .splat(2) });
+    defer placed.deinit(gpa);
+    try testing.expectEqual(2, placed.instances.len);
+    const box = placed.bounds().?;
+    try testing.expect(placed.cameras[0].position.distance(.init(2, 4, 0)) < 1e-6);
+    try testing.expect(placed.cameras[0].target.distance(.init(1, 4, 0)) < 1e-6);
+    try testing.expect(placed.directional_lights[0].direction.distance(.init(-1, 0, 0)) < 1e-6);
+    try testing.expectEqual(3, placed.point_lights[0].range);
+    try testing.expect(box.min.distance(.init(1, -1, -1)) < 1e-5 and box.max.distance(.init(3, 5, 1)) < 1e-5);
 }
 
 test "placing a model frees everything when allocation fails" {
     try testing.checkAllAllocationFailures(testing.allocator, placeAll, .{});
-    try testing.expectEqual(null, bounds(&.{}));
+    try testing.expectEqual(null, (Placed{}).bounds());
 }
