@@ -221,6 +221,18 @@ pub const Camera = struct {
         return .init(p.x, p.y, p.z, if (c.orthographic_height == null) 1 else 0);
     }
 
+    /// The rotation that makes `meshes.quad` face the camera squarely, for sprites and text.
+    pub fn facing(c: Camera) Quat {
+        return .lookRotation(c.target.sub(c.position), c.up);
+    }
+
+    /// The rotation that turns `meshes.quad` at `position` towards the camera about the Y axis only,
+    /// for things that stand on the ground, such as trees.
+    pub fn facingUpright(c: Camera, position: Vec3) Quat {
+        const away = if (c.orthographic_height == null) position.sub(c.position) else c.target.sub(c.position);
+        return .lookRotation(.init(away.x, 0, away.z), .init(0, 1, 0));
+    }
+
     /// What decides which instances are visible and how far they are.
     pub fn view(c: Camera, aspect: f32) error{InvalidCamera}!@import("arrange.zig").View {
         return .{
@@ -445,6 +457,17 @@ pub const meshes = struct {
         .triangles = &.{ .{ 0, 1, 2 }, .{ 0, 2, 3 } },
     };
 
+    /// Upright square with sides of length 1, centred on the origin and facing +Z.
+    pub const quad: Mesh = .{
+        .vertices = &.{
+            .{ .position = .init(-0.5, -0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 0, 1 } },
+            .{ .position = .init(0.5, -0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 1, 1 } },
+            .{ .position = .init(0.5, 0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 1, 0 } },
+            .{ .position = .init(-0.5, 0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 0, 0 } },
+        },
+        .triangles = &.{ .{ 0, 1, 2 }, .{ 0, 2, 3 } },
+    };
+
     const cube_vertices = blk: {
         // Each face is a normal n and a tangent u; v = n x u completes the basis.
         const faces = [6][2]Vec3{
@@ -555,4 +578,19 @@ test "instance validation" {
 
 test "vertex layout is tightly packed" {
     try std.testing.expectEqual(36, @sizeOf(Vertex));
+}
+
+test "billboards face the camera" {
+    const camera: Camera = .{ .position = .init(3, 5, 2), .target = .init(-1, 0, 1), .up = .init(0.2, 1, 0) };
+    const forward = camera.target.sub(camera.position).normalize();
+    const q = camera.facing();
+    try std.testing.expect(q.rotate(.init(0, 0, 1)).distance(forward.negate()) < 1e-6);
+    // Horizontal on screen.
+    try std.testing.expectApproxEqAbs(0, q.rotate(.init(1, 0, 0)).dot(camera.up), 1e-6);
+
+    const position: Vec3 = .init(10, 1, -4);
+    const upright = camera.facingUpright(position);
+    try std.testing.expect(upright.rotate(.init(0, 1, 0)).distance(.init(0, 1, 0)) < 1e-6);
+    const towards = camera.position.sub(position);
+    try std.testing.expect(upright.rotate(.init(0, 0, 1)).distance(Vec3.init(towards.x, 0, towards.z).normalize()) < 1e-6);
 }

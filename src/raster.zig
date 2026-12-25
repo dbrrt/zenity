@@ -581,16 +581,7 @@ const blue: Vec3 = .init(0, 0, 1);
 /// At distance 1 this camera sees exactly -1..1 in both directions.
 const front_camera: scene_mod.Camera = .{ .position = .init(0, 0, 1), .fov_y = std.math.pi / 2.0 };
 
-/// The unit square in the XY plane, facing +Z.
-const square: Mesh = .{
-    .vertices = &.{
-        .{ .position = .init(-0.5, -0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 0, 1 } },
-        .{ .position = .init(0.5, -0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 1, 1 } },
-        .{ .position = .init(0.5, 0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 1, 0 } },
-        .{ .position = .init(-0.5, 0.5, 0), .normal = .init(0, 0, 1), .uv = .{ 0, 0 } },
-    },
-    .triangles = &.{ .{ 0, 1, 2 }, .{ 0, 2, 3 } },
-};
+const square = meshes.quad;
 
 fn renderTest(size: u32, scene: Scene) !Framebuffer {
     var fb: Framebuffer = try .init(testing.allocator, size, size);
