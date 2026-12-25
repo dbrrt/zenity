@@ -252,16 +252,46 @@ pub const DirectionalLight = struct {
     color: Vec3 = .one,
 };
 
-/// Shines from a point in every direction.
+/// Shines from a point, in every direction or within a cone.
 pub const PointLight = struct {
     position: Vec3,
     /// How bright a white matt surface at distance 1 is. It falls with the square of the distance.
     color: Vec3 = .one,
     /// Where the light has faded to nothing.
     range: f32 = std.math.inf(f32),
+    /// Makes this a spot light.
+    cone: ?Cone = null,
+
+    pub const Cone = struct {
+        /// The direction the light travels in.
+        direction: Vec3,
+        /// Angles in radians between the middle of the cone and where it starts to fade, and where
+        /// it ends.
+        inner_angle: f32 = 0,
+        outer_angle: f32 = std.math.pi / 4.0,
+
+        /// How much of the light goes in direction `d`, of length 1.
+        pub fn strength(c: Cone, d: Vec3) f32 {
+            const scale, const offset = c.scaleAndOffset();
+            const t = std.math.clamp(c.direction.normalize().dot(d) * scale + offset, 0, 1);
+            return t * t;
+        }
+
+        /// Maps the cosine of the angle to 0 at the outer and 1 at the inner angle.
+        pub fn scaleAndOffset(c: Cone) [2]f32 {
+            const outer = @cos(c.outer_angle);
+            const scale = 1 / @max(0.001, @cos(c.inner_angle) - outer);
+            return .{ scale, -outer * scale };
+        }
+    };
 
     pub fn validate(l: PointLight) error{ InvalidColor, InvalidLight }!void {
         if (!l.position.isFinite() or !(l.range > 0)) return error.InvalidLight;
+        if (l.cone) |c| {
+            if (!c.direction.isFinite() or c.direction.maxAbs() == 0) return error.InvalidLight;
+            const angles_ok = c.inner_angle >= 0 and c.inner_angle <= c.outer_angle and c.outer_angle <= std.math.pi / 2.0;
+            if (!angles_ok) return error.InvalidLight;
+        }
         try validateColor(l.color);
     }
 };

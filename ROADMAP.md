@@ -32,7 +32,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 020 | Physically based metallic-roughness shading | yes |
 | 021 | Normal maps | yes |
 | 022 | Point lights | yes |
-| 023 | Spot lights | |
+| 023 | Spot lights | yes |
 | 024 | Sky and ground ambient light | |
 | 025 | Fog | |
 | 026 | Shadows from directional lights | |

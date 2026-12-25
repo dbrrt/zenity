@@ -24,18 +24,28 @@ pub const Uniforms = extern struct {
     pub const PointLight = extern struct {
         position: math.Vec3,
         inverse_range: f32,
-        color: math.Vec4,
+        color: math.Vec3,
+        cone_scale: f32,
+        cone_direction: math.Vec3,
+        /// With a scale of 0 this is 1, so that there is no cone.
+        cone_offset: f32,
     };
 
     /// `scene` must have passed `validateLighting`.
     pub fn init(scene: Scene, aspect: f32) error{InvalidCamera}!Uniforms {
         const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
         var point_lights = std.mem.zeroes([Scene.max_point_lights]PointLight);
-        for (point_lights[0..scene.point_lights.len], scene.point_lights) |*to, from| to.* = .{
-            .position = from.position,
-            .inverse_range = 1 / from.range,
-            .color = pad(from.color),
-        };
+        for (point_lights[0..scene.point_lights.len], scene.point_lights) |*to, from| {
+            const cone = if (from.cone) |c| c.scaleAndOffset() else .{ 0, 1 };
+            to.* = .{
+                .position = from.position,
+                .inverse_range = 1 / from.range,
+                .color = from.color,
+                .cone_scale = cone[0],
+                .cone_direction = if (from.cone) |c| c.direction.normalize() else .zero,
+                .cone_offset = cone[1],
+            };
+        }
         return .{
             .view_proj = try scene.camera.viewProjection(aspect),
             .eye = scene.camera.eye(),

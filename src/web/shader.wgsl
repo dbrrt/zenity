@@ -13,7 +13,10 @@ struct Frame {
 struct PointLight {
     position: vec3f,
     inverse_range: f32,
-    color: vec4f,
+    color: vec3f,
+    cone_scale: f32,
+    cone_direction: vec3f,
+    cone_offset: f32,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -217,7 +220,9 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         let d2 = max(dot(offset, offset), 1e-4);
         let part = d2 * l.inverse_range * l.inverse_range;
         let window = saturate(1.0 - part * part);
-        light += reflect_light(brdf, offset / max(length(offset), 1e-30)) * l.color.rgb * (window / d2);
+        let to_light = offset / max(length(offset), 1e-30);
+        let cone = saturate(dot(l.cone_direction, -to_light) * l.cone_scale + l.cone_offset);
+        light += reflect_light(brdf, to_light) * l.color * (window / d2 * cone * cone);
     }
     return vec4f(light + emissive, alpha);
 }

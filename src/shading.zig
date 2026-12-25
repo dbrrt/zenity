@@ -110,7 +110,8 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     for (lighting.point_lights) |l| {
         const offset = l.position.sub(s.position);
         const to_light = offset.normalize();
-        light = light.add(brdf.reflect(to_light).mul(l.color).scale(falloff(l, offset.length())));
+        const cone = if (l.cone) |c| c.strength(to_light.negate()) else 1;
+        light = light.add(brdf.reflect(to_light).mul(l.color).scale(falloff(l, offset.length()) * cone));
     }
     return withAlpha(light.add(emissive), alpha);
 }

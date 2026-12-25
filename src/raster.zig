@@ -829,6 +829,33 @@ test "point lights fade with distance and end at their range" {
     }
 }
 
+test "spot lights end at their cone" {
+    const cone: scene_mod.PointLight.Cone = .{ .direction = .init(0, 0, -3), .inner_angle = 0.2, .outer_angle = 0.4 };
+    var fb = try renderTest(65, .{
+        .camera = front_camera,
+        .ambient = .zero,
+        .point_lights = &.{.{ .position = .init(0, 0, 1), .color = .init(0.5, 0.5, 0.5), .cone = cone }},
+        .instances = &.{.{ .mesh = &square, .transform = .{ .scale = .init(4, 4, 1) } }},
+    });
+    defer fb.deinit(testing.allocator);
+    var previous: u8 = 255;
+    for (32..65) |x| {
+        const angle = std.math.atan((@as(f32, @floatFromInt(x)) - 32) / 32.5);
+        const value = fb.pixel(@intCast(x), 32)[0];
+        if (angle < 0.19) try testing.expect(value > 180);
+        if (angle > 0.4) try testing.expectEqual(0, value);
+        try testing.expect(value <= previous);
+        previous = value;
+    }
+    for ([_]scene_mod.PointLight.Cone{
+        .{ .direction = .zero },
+        .{ .direction = .one, .inner_angle = 1, .outer_angle = 0.5 },
+        .{ .direction = .one, .outer_angle = 3 },
+    }) |bad| {
+        try testing.expectError(error.InvalidLight, (scene_mod.PointLight{ .position = .zero, .cone = bad }).validate());
+    }
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },
