@@ -3,6 +3,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const gpu = @import("gpu.zig");
+const js = @import("web/js.zig");
+const Handle = js.Handle;
 const geometry = @import("geometry.zig");
 const Aabb = geometry.Aabb;
 const Frustum = geometry.Frustum;
@@ -10,30 +12,6 @@ const scene_mod = @import("scene.zig");
 const Instance = scene_mod.Instance;
 const Mesh = scene_mod.Mesh;
 const Scene = scene_mod.Scene;
-
-/// Implemented by zenity.js. Zero is never a valid object.
-const js = struct {
-    extern "zenity" fn fail(ptr: [*]const u8, len: usize) void;
-    extern "zenity" fn createBuffer(size: usize, usage: u32) u32;
-    extern "zenity" fn writeBuffer(buffer: u32, ptr: *const anyopaque, len: usize) void;
-    extern "zenity" fn destroyBuffer(buffer: u32) void;
-    extern "zenity" fn createBindGroup(buffer: u32) u32;
-    extern "zenity" fn createPipeline(code: [*]const u8, code_len: usize, json: [*]const u8, json_len: usize) u32;
-    extern "zenity" fn beginPass(bind_group: u32, r: f32, g: f32, b: f32) void;
-    extern "zenity" fn setPipeline(pipeline: u32) void;
-    extern "zenity" fn setVertexBuffer(slot: u32, buffer: u32) void;
-    extern "zenity" fn setIndexBuffer(buffer: u32) void;
-    extern "zenity" fn drawIndexed(indices: u32, instances: u32, first_instance: u32) void;
-    extern "zenity" fn endPass() void;
-};
-
-/// Values of WebGPU's GPUBufferUsage.
-const usage = struct {
-    const copy_dst = 0x08;
-    const index = 0x10;
-    const vertex = 0x20;
-    const uniform = 0x40;
-};
 
 pub const RenderError = error{
     InvalidCamera,
@@ -48,7 +26,7 @@ pub const RenderError = error{
 /// Instances kept on the GPU. Their meshes must stay added while it is drawn.
 pub const Batch = struct {
     runs: []Run,
-    instances: u32,
+    instances: Handle,
 
     const Run = struct { run: gpu.Run, bounds: Aabb };
 };
@@ -57,10 +35,12 @@ pub const Renderer = struct {
     gpa: Allocator,
     meshes: std.AutoHashMapUnmanaged(*const Mesh, GpuMesh) = .empty,
     /// Indexed by whether the instances are mirrored.
-    pipelines: [2]u32,
-    uniforms: u32,
-    bind_group: u32,
-    instances: u32 = 0,
+    pipelines: [2]Handle,
+    uniforms: Handle,
+    bind_group: Handle,
+    /// Recreated when the canvas changes size.
+    depth: struct { width: u32 = 0, height: u32 = 0, texture: Handle = .none, view: Handle = .none } = .{},
+    instances: Handle = .none,
     instance_capacity: usize = 0,
     /// Holds the visible instances when some are not.
     visible: std.ArrayList(Instance) = .empty,
@@ -69,7 +49,7 @@ pub const Renderer = struct {
 
     pub const Stats = struct { instances: usize = 0, draw_calls: usize = 0 };
 
-    const GpuMesh = struct { vertices: u32, indices: u32, index_count: u32, bounds: geometry.Sphere };
+    const GpuMesh = struct { vertices: Handle, indices: Handle, index_count: u32, bounds: geometry.Sphere };
 
     const Bounds = struct {
         meshes: *const std.AutoHashMapUnmanaged(*const Mesh, GpuMesh),
@@ -80,41 +60,61 @@ pub const Renderer = struct {
     };
 
     /// There is one renderer per page; it lives as long as the page does.
-    fn init(gpa: Allocator) Renderer {
-        const code = @embedFile("web/shader.wgsl");
-        const ccw = comptime gpu.pipelineDescriptor("ccw");
-        const cw = comptime gpu.pipelineDescriptor("cw");
-        const uniforms = js.createBuffer(@sizeOf(gpu.Uniforms), usage.uniform | usage.copy_dst);
+    fn init(gpa: Allocator) Allocator.Error!Renderer {
+        const uniforms = try js.create(gpa, "createBuffer", .{
+            .size = @sizeOf(gpu.Uniforms),
+            .usage = js.buffer_usage.uniform | js.buffer_usage.copy_dst,
+        });
+        const group_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
+            .{ .binding = 0, .visibility = js.stage.vertex | js.stage.fragment, .buffer = .{ .type = "uniform" } },
+        } });
+        const layout = try js.create(gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{group_layout} });
+        const module = try js.create(gpa, "createShaderModule", .{ .code = @as([]const u8, @embedFile("web/shader.wgsl")) });
+        var pipelines: [2]Handle = undefined;
+        for (&pipelines, [_][]const u8{ "ccw", "cw" }) |*pipeline, front_face| {
+            pipeline.* = try js.create(gpa, "createRenderPipeline", .{
+                .layout = layout,
+                .vertex = .{ .module = module, .buffers = gpu.vertex_buffers },
+                .fragment = .{ .module = module, .targets = .{
+                    .{ .format = if (js.canvasIsBgra()) "bgra8unorm-srgb" else "rgba8unorm-srgb" },
+                } },
+                .primitive = .{ .topology = "triangle-list", .cullMode = "back", .frontFace = front_face },
+                .depthStencil = .{ .format = depth_format, .depthWriteEnabled = true, .depthCompare = "less" },
+            });
+        }
         return .{
             .gpa = gpa,
-            .pipelines = .{
-                js.createPipeline(code, code.len, ccw.ptr, ccw.len),
-                js.createPipeline(code, code.len, cw.ptr, cw.len),
-            },
+            .pipelines = pipelines,
             .uniforms = uniforms,
-            .bind_group = js.createBindGroup(uniforms),
+            .bind_group = try js.create(gpa, "createBindGroup", .{ .layout = group_layout, .entries = .{
+                .{ .binding = 0, .resource = .{ .buffer = uniforms } },
+            } }),
         };
     }
+
+    const depth_format = "depth32float";
 
     /// Copies a mesh to the GPU so that instances can use it. The mesh is identified by its
     /// address, which must stay valid until `removeMesh`. Later changes to it have no effect.
     pub fn addMesh(r: *Renderer, mesh: *const Mesh) (error{ InvalidMesh, MeshAlreadyAdded } || Allocator.Error)!void {
         try mesh.validate();
-        const entry = try r.meshes.getOrPut(r.gpa, mesh);
-        if (entry.found_existing) return error.MeshAlreadyAdded;
-        entry.value_ptr.* = .{
-            .vertices = upload(usage.vertex, std.mem.sliceAsBytes(mesh.vertices)),
-            .indices = upload(usage.index, std.mem.sliceAsBytes(mesh.triangles)),
+        if (r.meshes.contains(mesh)) return error.MeshAlreadyAdded;
+        try r.meshes.ensureUnusedCapacity(r.gpa, 1);
+        const vertices = try r.upload(js.buffer_usage.vertex, std.mem.sliceAsBytes(mesh.vertices));
+        errdefer js.release(vertices);
+        r.meshes.putAssumeCapacity(mesh, .{
+            .vertices = vertices,
+            .indices = try r.upload(js.buffer_usage.index, std.mem.sliceAsBytes(mesh.triangles)),
             .index_count = @intCast(mesh.triangles.len * 3),
             .bounds = mesh.bounds(),
-        };
+        });
     }
 
     /// Releases a mesh's GPU memory. Does nothing if it was not added.
     pub fn removeMesh(r: *Renderer, mesh: *const Mesh) void {
         const entry = r.meshes.fetchRemove(mesh) orelse return;
-        js.destroyBuffer(entry.value.vertices);
-        js.destroyBuffer(entry.value.indices);
+        js.release(entry.value.vertices);
+        js.release(entry.value.indices);
     }
 
     /// Copies instances that will not change to the GPU, so that drawing them again costs almost
@@ -133,14 +133,13 @@ pub const Renderer = struct {
             }
             try runs.append(r.gpa, .{ .run = run, .bounds = bounds });
         }
-        return .{
-            .runs = try runs.toOwnedSlice(r.gpa),
-            .instances = upload(usage.vertex, std.mem.sliceAsBytes(instances)),
-        };
+        const buffer = try r.upload(js.buffer_usage.vertex, std.mem.sliceAsBytes(instances));
+        errdefer js.release(buffer);
+        return .{ .runs = try runs.toOwnedSlice(r.gpa), .instances = buffer };
     }
 
     pub fn destroyBatch(r: *Renderer, batch: *Batch) void {
-        js.destroyBuffer(batch.instances);
+        js.release(batch.instances);
         r.gpa.free(batch.runs);
         batch.* = undefined;
     }
@@ -166,11 +165,30 @@ pub const Renderer = struct {
         const frustum: Frustum = .fromViewProjection(uniforms.view_proj);
         const instances = gpu.cull(frustum, Bounds{ .meshes = &r.meshes }, scene.instances, r.visible.allocatedSlice());
 
-        r.stats = .{};
-        js.writeBuffer(r.uniforms, &uniforms, @sizeOf(gpu.Uniforms));
-        r.uploadInstances(std.mem.sliceAsBytes(instances));
+        try r.resize(frame.width, frame.height);
 
-        js.beginPass(r.bind_group, scene.background.x, scene.background.y, scene.background.z);
+        r.stats = .{};
+        js.writeBuffer(r.uniforms, 0, std.mem.asBytes(&uniforms));
+        try r.uploadInstances(std.mem.sliceAsBytes(instances));
+
+        const target = js.canvasView();
+        defer js.release(target);
+        const background = scene.background;
+        try js.beginPass(r.gpa, .{
+            .colorAttachments = .{.{
+                .view = target,
+                .clearValue = .{ background.x, background.y, background.z, 1 },
+                .loadOp = "clear",
+                .storeOp = "store",
+            }},
+            .depthStencilAttachment = .{
+                .view = r.depth.view,
+                .depthClearValue = 1,
+                .depthLoadOp = "clear",
+                .depthStoreOp = "discard",
+            },
+        });
+        js.setBindGroup(0, r.bind_group);
         for (batches) |batch| {
             js.setVertexBuffer(1, batch.instances);
             for (batch.runs) |b| if (frustum.overlapsBox(b.bounds)) r.draw(b.run);
@@ -179,6 +197,23 @@ pub const Renderer = struct {
         var runs: gpu.RunIterator = .{ .instances = instances };
         while (runs.next()) |run| r.draw(run);
         js.endPass();
+        js.submit();
+    }
+
+    fn resize(r: *Renderer, width: u32, height: u32) Allocator.Error!void {
+        if (r.depth.width == width and r.depth.height == height) return;
+        const texture = try js.create(r.gpa, "createTexture", .{
+            .size = .{ width, height },
+            .format = depth_format,
+            .usage = js.texture_usage.render_attachment,
+        });
+        errdefer js.release(texture);
+        const view = try js.createView(r.gpa, texture, .{});
+        if (r.depth.texture != .none) {
+            js.release(r.depth.view);
+            js.release(r.depth.texture);
+        }
+        r.depth = .{ .width = width, .height = height, .texture = texture, .view = view };
     }
 
     fn draw(r: *Renderer, run: gpu.Run) void {
@@ -202,19 +237,23 @@ pub const Renderer = struct {
         }
     }
 
-    fn uploadInstances(r: *Renderer, bytes: []const u8) void {
-        if (bytes.len == 0) return;
+    fn uploadInstances(r: *Renderer, bytes: []const u8) Allocator.Error!void {
         if (bytes.len > r.instance_capacity) {
-            if (r.instances != 0) js.destroyBuffer(r.instances);
-            r.instance_capacity = @max(bytes.len, r.instance_capacity * 2);
-            r.instances = js.createBuffer(r.instance_capacity, usage.vertex | usage.copy_dst);
+            const capacity = @max(bytes.len, r.instance_capacity * 2);
+            const buffer = try js.create(r.gpa, "createBuffer", .{
+                .size = capacity,
+                .usage = js.buffer_usage.vertex | js.buffer_usage.copy_dst,
+            });
+            if (r.instances != .none) js.release(r.instances);
+            r.instances = buffer;
+            r.instance_capacity = capacity;
         }
-        js.writeBuffer(r.instances, bytes.ptr, bytes.len);
+        js.writeBuffer(r.instances, 0, bytes);
     }
 
-    fn upload(kind: u32, bytes: []const u8) u32 {
-        const buffer = js.createBuffer(bytes.len, kind | usage.copy_dst);
-        if (bytes.len > 0) js.writeBuffer(buffer, bytes.ptr, bytes.len);
+    fn upload(r: *Renderer, usage: u32, bytes: []const u8) Allocator.Error!Handle {
+        const buffer = try js.create(r.gpa, "createBuffer", .{ .size = bytes.len, .usage = usage | js.buffer_usage.copy_dst });
+        js.writeBuffer(buffer, 0, bytes);
         return buffer;
     }
 };
@@ -238,7 +277,7 @@ pub fn exportApp(comptime App: type) void {
 
         fn init() callconv(.c) void {
             const gpa = std.heap.wasm_allocator;
-            renderer = .init(gpa);
+            renderer = Renderer.init(gpa) catch |err| return report(err);
             app.init(gpa, &renderer) catch |err| report(err);
         }
 
@@ -247,8 +286,7 @@ pub fn exportApp(comptime App: type) void {
         }
 
         fn report(err: anyerror) void {
-            const name = @errorName(err);
-            js.fail(name.ptr, name.len);
+            js.fail(@errorName(err));
         }
     };
     @export(&entry.init, .{ .name = "zenity_init" });

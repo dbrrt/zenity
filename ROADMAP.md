@@ -15,7 +15,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 004 | Matrix inverses and decomposition, quaternion interpolation, Euler angles | yes |
 | 005 | Boxes, spheres, planes, rays and frustums, with intersection tests | yes |
 | 006 | Objects outside the view are skipped | yes |
-| 007 | A general WebGPU bridge, so that new GPU features need no new JavaScript | |
+| 007 | A general WebGPU bridge, so that new GPU features need no new JavaScript | yes |
 | 008 | Sphere, cylinder, cone, torus and capsule meshes | |
 | 009 | Mesh tools: compute normals, merge, transform, weld | |
 | 010 | Orthographic camera | |

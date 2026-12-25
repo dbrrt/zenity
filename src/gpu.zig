@@ -92,33 +92,25 @@ pub fn cull(frustum: Frustum, bounds: anytype, instances: []const Instance, scra
     return if (copying) scratch[0..count] else instances;
 }
 
-/// WebGPU pipeline state as JSON. The loader adds the shader module, layout and target format.
-pub fn pipelineDescriptor(comptime front_face: []const u8) []const u8 {
-    const t = @offsetOf(Instance, "transform");
-    return std.fmt.comptimePrint(
-        \\{{"vertex":{{"buffers":[
-        \\{{"arrayStride":{d},"attributes":[
-        \\{{"shaderLocation":0,"format":"float32x3","offset":{d}}},
-        \\{{"shaderLocation":1,"format":"float32x3","offset":{d}}}]}},
-        \\{{"arrayStride":{d},"stepMode":"instance","attributes":[
-        \\{{"shaderLocation":2,"format":"float32x3","offset":{d}}},
-        \\{{"shaderLocation":3,"format":"float32x4","offset":{d}}},
-        \\{{"shaderLocation":4,"format":"float32x3","offset":{d}}},
-        \\{{"shaderLocation":5,"format":"float32x3","offset":{d}}}]}}]}},
-        \\"primitive":{{"topology":"triangle-list","cullMode":"back","frontFace":"{s}"}},
-        \\"depthStencil":{{"format":"depth32float","depthWriteEnabled":true,"depthCompare":"less"}}}}
-    , .{
-        @sizeOf(Vertex),
-        @offsetOf(Vertex, "position"),
-        @offsetOf(Vertex, "normal"),
-        @sizeOf(Instance),
-        t + @offsetOf(scene_mod.Transform, "translation"),
-        t + @offsetOf(scene_mod.Transform, "rotation"),
-        t + @offsetOf(scene_mod.Transform, "scale"),
-        @offsetOf(Instance, "color"),
-        front_face,
-    });
-}
+/// An entry of WebGPU's GPUVertexBufferLayout.
+pub const Attribute = struct { shaderLocation: u32, format: []const u8, offset: usize };
+pub const VertexBuffer = struct { arrayStride: usize, stepMode: []const u8 = "vertex", attributes: []const Attribute };
+
+/// How the vertex shader reads `Vertex` and `Instance` slices.
+pub const vertex_buffers = [_]VertexBuffer{
+    .{ .arrayStride = @sizeOf(Vertex), .attributes = &.{
+        .{ .shaderLocation = 0, .format = "float32x3", .offset = @offsetOf(Vertex, "position") },
+        .{ .shaderLocation = 1, .format = "float32x3", .offset = @offsetOf(Vertex, "normal") },
+    } },
+    .{ .arrayStride = @sizeOf(Instance), .stepMode = "instance", .attributes = &.{
+        .{ .shaderLocation = 2, .format = "float32x3", .offset = transform_offset + @offsetOf(Transform, "translation") },
+        .{ .shaderLocation = 3, .format = "float32x4", .offset = transform_offset + @offsetOf(Transform, "rotation") },
+        .{ .shaderLocation = 4, .format = "float32x3", .offset = transform_offset + @offsetOf(Transform, "scale") },
+        .{ .shaderLocation = 5, .format = "float32x3", .offset = @offsetOf(Instance, "color") },
+    } },
+};
+const Transform = scene_mod.Transform;
+const transform_offset = @offsetOf(Instance, "transform");
 
 const testing = std.testing;
 
@@ -173,14 +165,15 @@ test "culling keeps visible instances in order, and does not copy when all are v
     try testing.expectEqual(0, cull(frustum, Bounds{}, all[1..2], &scratch).len);
 }
 
-test "pipeline descriptor is valid JSON with aligned offsets" {
-    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, pipelineDescriptor("ccw"), .{});
-    defer parsed.deinit();
-    const buffers = parsed.value.object.get("vertex").?.object.get("buffers").?.array.items;
-    try testing.expectEqual(2, buffers.len);
-    for (buffers) |buffer| {
-        try testing.expectEqual(0, @rem(buffer.object.get("arrayStride").?.integer, 4));
-        for (buffer.object.get("attributes").?.array.items) |attribute|
-            try testing.expectEqual(0, @rem(attribute.object.get("offset").?.integer, 4));
+test "vertex attributes are aligned and have distinct locations" {
+    var used: u32 = 0;
+    for (vertex_buffers) |buffer| {
+        try testing.expectEqual(0, buffer.arrayStride % 4);
+        for (buffer.attributes) |attribute| {
+            try testing.expectEqual(0, attribute.offset % 4);
+            const bit = @as(u32, 1) << @intCast(attribute.shaderLocation);
+            try testing.expectEqual(0, used & bit);
+            used |= bit;
+        }
     }
 }

@@ -25,11 +25,6 @@ export async function load(canvas, wasmUrl, { powerPreference = "high-performanc
   const context = canvas.getContext("webgpu");
   context.configure({ device, format, viewFormats: [viewFormat], alphaMode: "opaque" });
 
-  const bindGroupLayout = device.createBindGroupLayout({
-    entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }],
-  });
-  const layout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
-
   // WebAssembly refers to GPU objects by index. Index 0 is never used.
   const objects = [null];
   const free = [];
@@ -39,60 +34,41 @@ export async function load(canvas, wasmUrl, { powerPreference = "high-performanc
     return id;
   };
 
-  let wasm, encoder, pass, depth;
-  const bytes = (ptr, len) => new Uint8Array(wasm.memory.buffer, ptr, len);
-  const text = (ptr, len) => new TextDecoder().decode(bytes(ptr, len));
+  let wasm, encoder, pass;
+  const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, ptr, len));
+  // Descriptions are JSON in which {"$": 5} stands for object 5.
+  const parse = (ptr, len) => JSON.parse(text(ptr, len), (_, v) => (v?.$ === undefined ? v : objects[v.$]));
 
   const zenity = {
     fail: (ptr, len) => fail(text(ptr, len)),
-    createBuffer: (size, usage) => add(device.createBuffer({ size, usage })),
-    writeBuffer: (id, ptr, len) => device.queue.writeBuffer(objects[id], 0, wasm.memory.buffer, ptr, len),
-    destroyBuffer: (id) => {
-      objects[id].destroy();
+    canvasIsBgra: () => format === "bgra8unorm",
+    canvasView: () => add(context.getCurrentTexture().createView({ format: viewFormat })),
+    create: (methodPtr, methodLen, ptr, len) => add(device[text(methodPtr, methodLen)](parse(ptr, len))),
+    createView: (texture, ptr, len) => add(objects[texture].createView(parse(ptr, len))),
+    release: (id) => {
+      objects[id].destroy?.();
       objects[id] = null;
       free.push(id);
     },
-    createBindGroup: (buffer) => add(device.createBindGroup({
-      layout: bindGroupLayout,
-      entries: [{ binding: 0, resource: { buffer: objects[buffer] } }],
-    })),
-    createPipeline: (codePtr, codeLen, jsonPtr, jsonLen) => {
-      const module = device.createShaderModule({ code: text(codePtr, codeLen) });
-      const state = JSON.parse(text(jsonPtr, jsonLen));
-      Object.assign(state.vertex, { module });
-      return add(device.createRenderPipeline({
-        ...state, layout, fragment: { module, targets: [{ format: viewFormat }] },
-      }));
+    writeBuffer: (id, offset, ptr, len) => device.queue.writeBuffer(objects[id], offset, wasm.memory.buffer, ptr, len),
+    writeTexture: (ptr, len, dataPtr, dataLen) => {
+      const { to, layout, size } = parse(ptr, len);
+      device.queue.writeTexture(to, new Uint8Array(wasm.memory.buffer, dataPtr, dataLen), layout, size);
     },
-    beginPass: (bindGroup, r, g, b) => {
-      const target = context.getCurrentTexture();
-      if (depth?.width !== target.width || depth?.height !== target.height) {
-        depth?.destroy();
-        depth = device.createTexture({
-          size: [target.width, target.height],
-          format: "depth32float",
-          usage: GPUTextureUsage.RENDER_ATTACHMENT,
-        });
-      }
-      encoder = device.createCommandEncoder();
-      pass = encoder.beginRenderPass({
-        colorAttachments: [{
-          view: target.createView({ format: viewFormat }),
-          clearValue: [r, g, b, 1], loadOp: "clear", storeOp: "store",
-        }],
-        depthStencilAttachment: {
-          view: depth.createView(), depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "discard",
-        },
-      });
-      pass.setBindGroup(0, objects[bindGroup]);
+    beginPass: (ptr, len) => {
+      encoder ??= device.createCommandEncoder();
+      pass = encoder.beginRenderPass(parse(ptr, len));
     },
     setPipeline: (id) => pass.setPipeline(objects[id]),
+    setBindGroup: (index, id) => pass.setBindGroup(index, objects[id]),
     setVertexBuffer: (slot, id) => pass.setVertexBuffer(slot, objects[id]),
     setIndexBuffer: (id) => pass.setIndexBuffer(objects[id], "uint32"),
+    draw: (vertices, instances, firstInstance) => pass.draw(vertices, instances, 0, firstInstance),
     drawIndexed: (indices, instances, firstInstance) => pass.drawIndexed(indices, instances, 0, 0, firstInstance),
-    endPass: () => {
-      pass.end();
+    endPass: () => pass.end(),
+    submit: () => {
       device.queue.submit([encoder.finish()]);
+      encoder = undefined;
     },
   };
 
