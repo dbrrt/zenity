@@ -11,6 +11,8 @@ const scene_mod = @import("scene.zig");
 const Scene = scene_mod.Scene;
 const Instance = scene_mod.Instance;
 const Framebuffer = @import("Framebuffer.zig");
+const shading = @import("shading.zig");
+const Surface = shading.Surface;
 
 pub const RenderError = error{
     InvalidCamera,
@@ -21,6 +23,8 @@ pub const RenderError = error{
     InvalidTransform,
     /// A triangle refers to a missing vertex, or a vertex is not finite.
     InvalidMesh,
+    /// A texture's size is zero, too large, or does not match its pixels.
+    InvalidTexture,
     /// A vertex is too far away to compute with.
     OutOfRange,
 };
@@ -34,9 +38,10 @@ pub fn render(fb: *Framebuffer, scene: Scene) RenderError!void {
 
     fb.clear(scene.background);
     const frustum: Frustum = .fromViewProjection(view_proj);
+    const lighting: shading.Lighting = .init(scene);
     for (scene.instances) |instance| {
         if (frustum.overlapsSphere(instance.transform.applySphere(instance.mesh.bounds())))
-            drawInstance(fb, scene, view_proj, instance);
+            drawInstance(fb, lighting, view_proj, instance);
     }
 }
 
@@ -50,6 +55,7 @@ fn validate(scene: Scene, view_proj: Mat4) RenderError!void {
         const model = instance.transform.matrix();
         if (!model.isFinite()) return error.InvalidTransform;
 
+        if (instance.material) |material| try material.validate();
         const mesh = instance.mesh;
         try mesh.validate();
         const mvp = view_proj.mul(model);
@@ -66,36 +72,29 @@ fn toPoint(v: Vec3) Vec4 {
     return .init(v.x, v.y, v.z, 1);
 }
 
-const Shader = struct {
-    ambient: Vec3,
-    /// Points towards the light.
-    to_light: Vec3,
-    light: Vec3,
+/// Everything interpolated across a triangle, as one vector.
+const Varyings = @Vector(@sizeOf(Surface) / 4, f32);
 
-    fn init(scene: Scene, color: Vec3) Shader {
-        const light = scene.light orelse
-            return .{ .ambient = scene.ambient.mul(color), .to_light = .zero, .light = .zero };
-        return .{
-            .ambient = scene.ambient.mul(color),
-            .to_light = light.direction.normalize().scale(-1),
-            .light = light.color.mul(color),
-        };
-    }
+fn toVaryings(s: Surface) Varyings {
+    return @as([@sizeOf(Surface) / 4]f32, @bitCast(s));
+}
 
-    fn shade(s: Shader, normal: Vec3) Vec3 {
-        const amount = @max(0, normal.normalize().dot(s.to_light));
-        return s.ambient.add(s.light.scale(amount));
-    }
-};
+fn toSurface(v: Varyings) Surface {
+    return @bitCast(@as([@sizeOf(Surface) / 4]f32, v));
+}
+
+fn splat(v: f32) Varyings {
+    return @splat(v);
+}
 
 const ClipVertex = struct {
     position: Vec4,
-    normal: Vec3,
+    varyings: Varyings,
 
     fn lerp(a: ClipVertex, b: ClipVertex, t: f32) ClipVertex {
         return .{
             .position = a.position.lerp(b.position, t),
-            .normal = a.normal.scale(1 - t).add(b.normal.scale(t)),
+            .varyings = a.varyings * splat(1 - t) + b.varyings * splat(t),
         };
     }
 
@@ -114,11 +113,18 @@ const ClipVertex = struct {
     }
 };
 
-fn drawInstance(fb: *Framebuffer, scene: Scene, view_proj: Mat4, instance: Instance) void {
+/// How to colour the triangles of one instance.
+const Paint = struct { lighting: shading.Lighting, material: scene_mod.Material, tint: Vec3 };
+
+fn drawInstance(fb: *Framebuffer, lighting: shading.Lighting, view_proj: Mat4, instance: Instance) void {
     const model = instance.transform.matrix();
     const mvp = view_proj.mul(model);
     const normals: NormalMatrix = .init(model);
-    const shader: Shader = .init(scene, instance.color);
+    const paint: Paint = .{
+        .lighting = lighting,
+        .material = if (instance.material) |m| m.* else .{},
+        .tint = instance.color,
+    };
 
     for (instance.mesh.triangles) |triangle| {
         var corners: [3]ClipVertex = undefined;
@@ -126,7 +132,7 @@ fn drawInstance(fb: *Framebuffer, scene: Scene, view_proj: Mat4, instance: Insta
             const v = instance.mesh.vertices[i];
             corner.* = .{
                 .position = mvp.mulVec(toPoint(v.position)),
-                .normal = normals.apply(v.normal),
+                .varyings = toVaryings(.{ .normal = normals.apply(v.normal), .uv = v.uv }),
             };
         }
         if (normals.mirrored) std.mem.swap(ClipVertex, &corners[1], &corners[2]);
@@ -135,7 +141,7 @@ fn drawInstance(fb: *Framebuffer, scene: Scene, view_proj: Mat4, instance: Insta
         const polygon = clip(corners, &buffer);
         if (polygon.len < 3) continue;
         for (1..polygon.len - 1) |i| {
-            fillTriangle(fb, shader, .{ polygon[0], polygon[i], polygon[i + 1] });
+            fillTriangle(fb, paint, .{ polygon[0], polygon[i], polygon[i + 1] });
         }
     }
 }
@@ -210,7 +216,7 @@ const Edge = struct {
     }
 };
 
-fn fillTriangle(fb: *Framebuffer, shader: Shader, corners: [3]ClipVertex) void {
+fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
     // Counter-clockwise in Y-up space is anticlockwise on screen; swap to make edges positive.
     const v = [3]ClipVertex{ corners[0], corners[2], corners[1] };
     var p: [3]Point = undefined;
@@ -237,12 +243,14 @@ fn fillTriangle(fb: *Framebuffer, shader: Shader, corners: [3]ClipVertex) void {
 
     const inv_area = 1 / @as(f64, @floatFromInt(area));
     var z: [3]f64 = undefined;
-    // Weighting by 1/w makes interpolation perspective-correct. The remaining common factor
-    // does not matter because the shader normalises.
-    var n: [3]Vec3 = undefined;
-    for (&z, &n, v) |*zi, *ni, corner| {
-        zi.* = corner.position.z / corner.position.w;
-        ni.* = corner.normal.scale(1 / corner.position.w);
+    // Attributes divided by w vary evenly across the screen, and so does 1/w itself.
+    var inv_w: [3]f64 = undefined;
+    var over_w: [3]Varyings = undefined;
+    for (&z, &over_w, v, 0..) |*zi, *o, corner, i| {
+        const w = corner.position.w;
+        zi.* = corner.position.z / w;
+        inv_w[i] = 1 / @as(f64, w);
+        o.* = corner.varyings * splat(1 / w);
     }
 
     var y = y0;
@@ -258,10 +266,11 @@ fn fillTriangle(fb: *Framebuffer, shader: Shader, corners: [3]ClipVertex) void {
                 const i = y * fb.width + x;
                 if (depth < fb.depth[i]) {
                     fb.depth[i] = depth;
-                    const normal = n[0].scale(@floatCast(a))
-                        .add(n[1].scale(@floatCast(b)))
-                        .add(n[2].scale(@floatCast(c)));
-                    fb.pixels[i] = Framebuffer.encode(shader.shade(normal));
+                    const w: f32 = @floatCast(1 / (a * inv_w[0] + b * inv_w[1] + c * inv_w[2]));
+                    const varyings = (over_w[0] * splat(@floatCast(a)) +
+                        over_w[1] * splat(@floatCast(b)) +
+                        over_w[2] * splat(@floatCast(c))) * splat(w);
+                    fb.pixels[i] = Framebuffer.encode(shading.shade(paint.lighting, paint.material, paint.tint, toSurface(varyings)));
                 }
             }
             for (&e, edges) |*value, edge| value.* -= edge.dy * subpixels;
@@ -535,6 +544,63 @@ test "without perspective, distance does not change size" {
     }
 }
 
+const Texture = @import("Texture.zig");
+const four_colors: Texture = .{
+    .width = 2,
+    .height = 2,
+    .filter = .nearest,
+    .pixels = &.{ .{ 255, 0, 0, 255 }, .{ 0, 255, 0, 255 }, .{ 0, 0, 255, 255 }, .{ 255, 255, 255, 255 } },
+};
+
+test "textures appear upright on the cube and the plane, tinted by the instance" {
+    const material: scene_mod.Material = .{ .color_texture = &four_colors };
+    const half_pi = std.math.pi / 2.0;
+    const turns = [_]math.Quat{
+        .identity,
+        .fromAxisAngle(.init(0, 1, 0), half_pi),
+        .fromAxisAngle(.init(0, 1, 0), 2 * half_pi),
+        .fromAxisAngle(.init(0, 1, 0), 3 * half_pi),
+        .fromAxisAngle(.init(1, 0, 0), half_pi),
+        .fromAxisAngle(.init(1, 0, 0), -half_pi),
+    };
+    for (turns) |rotation| {
+        var fb = try renderTest(8, .{ .camera = front_camera, .instances = &.{.{
+            .mesh = &meshes.cube,
+            .material = &material,
+            .color = .init(0.5, 1, 1),
+            .transform = .{ .rotation = rotation, .scale = .init(1, 1, 1), .translation = .init(0, 0, -0.5) },
+        }} });
+        defer fb.deinit(testing.allocator);
+        try expectPixel(fb, 3, 3, .init(0.5, 0, 0));
+        try expectPixel(fb, 4, 3, green);
+        try expectPixel(fb, 3, 4, blue);
+        try expectPixel(fb, 4, 4, .init(0.5, 1, 1));
+    }
+    var fb = try renderTest(8, .{ .camera = front_camera, .instances = &.{.{
+        .mesh = &meshes.plane,
+        .material = &material,
+        .transform = .{ .rotation = .fromAxisAngle(.init(1, 0, 0), half_pi) },
+    }} });
+    defer fb.deinit(testing.allocator);
+    try expectPixel(fb, 3, 3, red);
+    try expectPixel(fb, 4, 4, .one);
+}
+
+test "texture coordinates are perspective-correct" {
+    // A floor from distance 1 to 9, black in its nearer half. The border is at distance 5.
+    const stripes: Texture = .{ .width = 1, .height = 2, .filter = .nearest, .pixels = &.{ @splat(255), .{ 0, 0, 0, 255 } } };
+    const material: scene_mod.Material = .{ .color_texture = &stripes };
+    var fb = try renderTest(200, .{ .camera = front_camera, .background = red, .instances = &.{.{
+        .mesh = &meshes.plane,
+        .material = &material,
+        .transform = .{ .translation = .init(0, -1, -4), .scale = .init(20, 1, 8) },
+    }} });
+    defer fb.deinit(testing.allocator);
+    // Height on screen is 1/distance, so the border is a fifth of the way down the lower half.
+    try expectPixel(fb, 100, 100 + 18, .one);
+    try expectPixel(fb, 100, 100 + 21, .zero);
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },
@@ -550,7 +616,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     const inf = std.math.inf(f32);
     const ok: Scene = .{ .camera = front_camera, .background = red };
 
-    var cases: [16]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
+    var cases: [17]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
     cases[0][0].camera.target = ok.camera.position;
     cases[1][0].camera.up = .init(0, 0, 2);
     cases[2][0].camera.near = 0;
@@ -578,6 +644,10 @@ test "invalid scenes are refused and leave the image unchanged" {
 
     cases[14][0].camera.orthographic_height = 0;
     cases[15][0].camera.near = -1;
+    cases[16] = .{ ok, error.InvalidTexture };
+    cases[16][0].instances = &.{.{ .mesh = &square, .material = &.{
+        .color_texture = &.{ .width = 2, .height = 2, .pixels = &.{} },
+    } }};
 
     var fb: Framebuffer = try .init(testing.allocator, 4, 4);
     defer fb.deinit(testing.allocator);

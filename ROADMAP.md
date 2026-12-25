@@ -21,7 +21,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 010 | Orthographic camera | yes |
 | 011 | Scene graph with parent and child transforms | yes |
 | **Materials and lights** | | |
-| 012 | Textures on the CPU: coordinates, filtering, wrapping | |
+| 012 | Textures on the CPU: coordinates, filtering, wrapping | yes |
 | 013 | Textures in the browser | |
 | 014 | Mipmaps | |
 | 015 | PNG decoding | |

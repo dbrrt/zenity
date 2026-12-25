@@ -1,6 +1,7 @@
 //! Generated meshes. The caller owns each result and releases it with `Mesh.deinit`.
 //!
-//! All are centred on the origin, with Y as the axis where there is one.
+//! All are centred on the origin, with Y as the axis where there is one. Textures run once around
+//! the axis and from top to bottom.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -131,6 +132,7 @@ pub fn grid(gpa: Allocator, o: GridOptions) Error!Mesh {
         try b.vertices.append(gpa, .{
             .position = .init((fraction(i, o.columns) - 0.5) * o.width, 0, (fraction(j, o.rows) - 0.5) * o.depth),
             .normal = .init(0, 1, 0),
+            .uv = .{ fraction(i, o.columns), fraction(j, o.rows) },
         });
     };
     try b.connect(0, o.rows, o.columns);
@@ -172,9 +174,11 @@ const Builder = struct {
         for (0..segments + 1) |i| {
             // The last column repeats the first exactly, so there is no gap.
             const q: Quat = .fromAxisAngle(.init(0, -1, 0), std.math.tau * fraction(i % segments, segments));
-            for (profile) |p| try b.vertices.append(b.gpa, .{
+            for (profile, 0..) |p, j| try b.vertices.append(b.gpa, .{
                 .position = if (p.position.x == 0) p.position else q.rotate(p.position),
                 .normal = q.rotate(p.normal),
+                // Turning clockwise seen from above runs right to left seen from outside.
+                .uv = .{ 1 - fraction(i, segments), fraction(j, @intCast(profile.len - 1)) },
             });
         }
         try b.connect(first, segments, @intCast(profile.len - 1));
@@ -257,6 +261,19 @@ test "shapes are closed, face outwards and have the right volume" {
         try expectOutwardNormals(case[0]);
         try expectClosed(case[0]);
         try testing.expectApproxEqRel(case[1], volume(case[0]), 0.01);
+    }
+}
+
+test "textures are not mirrored on shapes" {
+    const gpa = testing.allocator;
+    for ([_]Mesh{ try sphere(gpa, .{}), try torus(gpa, .{}), try grid(gpa, .{}), scene.meshes.cube, scene.meshes.plane }, 0..) |mesh, i| {
+        defer if (i < 3) mesh.deinit(gpa);
+        for (mesh.triangles) |t| {
+            const a, const b, const c = .{ mesh.vertices[t[0]].uv, mesh.vertices[t[1]].uv, mesh.vertices[t[2]].uv };
+            // Counter-clockwise in space is counter-clockwise in the image, where V points down.
+            const area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            try testing.expect(area < 0);
+        }
     }
 }
 

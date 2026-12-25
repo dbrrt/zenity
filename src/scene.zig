@@ -6,11 +6,24 @@ const Vec3 = math.Vec3;
 const Mat4 = math.Mat4;
 const Quat = math.Quat;
 const geometry = @import("geometry.zig");
+const Texture = @import("Texture.zig");
 
 /// Tightly packed so that a vertex slice can be uploaded to a GPU as it is.
 pub const Vertex = extern struct {
     position: Vec3,
     normal: Vec3,
+    /// Position in a texture; (0, 0) is its top left corner and (1, 1) its bottom right.
+    uv: [2]f32 = .{ 0, 0 },
+};
+
+/// How a surface looks. Borrows its textures.
+pub const Material = struct {
+    /// Multiplied with the colour of the instance.
+    color_texture: ?*const Texture = null,
+
+    pub fn validate(m: Material) error{InvalidTexture}!void {
+        if (m.color_texture) |t| try t.validate();
+    }
 };
 
 pub const Mesh = struct {
@@ -41,6 +54,7 @@ pub const Mesh = struct {
         }
         for (mesh.vertices) |v| {
             if (!v.position.isFinite() or !v.normal.isFinite()) return error.InvalidMesh;
+            for (v.uv) |c| if (!std.math.isFinite(c)) return error.InvalidMesh;
         }
     }
 };
@@ -110,7 +124,10 @@ pub const Instance = extern struct {
     mesh: *const Mesh,
     transform: Transform = .{},
     color: Vec3 = .one,
+    /// The default is matt and has no texture.
+    material: ?*const Material = null,
 
+    /// Does not check the material.
     pub fn validate(instance: Instance) error{ InvalidColor, InvalidTransform }!void {
         // Runs for every instance on every frame, hence the vectors. Only finite values
         // give zero when multiplied by zero.
@@ -187,16 +204,16 @@ pub const Scene = struct {
 };
 
 pub const meshes = struct {
-    /// Cube with sides of length 1, centred on the origin.
+    /// Cube with sides of length 1, centred on the origin. Textures appear upright on each side.
     pub const cube: Mesh = .{ .vertices = &cube_vertices, .triangles = &cube_triangles };
 
     /// Square with sides of length 1 in the XZ plane, facing +Y.
     pub const plane: Mesh = .{
         .vertices = &.{
-            .{ .position = .init(-0.5, 0, 0.5), .normal = .init(0, 1, 0) },
-            .{ .position = .init(0.5, 0, 0.5), .normal = .init(0, 1, 0) },
-            .{ .position = .init(0.5, 0, -0.5), .normal = .init(0, 1, 0) },
-            .{ .position = .init(-0.5, 0, -0.5), .normal = .init(0, 1, 0) },
+            .{ .position = .init(-0.5, 0, 0.5), .normal = .init(0, 1, 0), .uv = .{ 0, 1 } },
+            .{ .position = .init(0.5, 0, 0.5), .normal = .init(0, 1, 0), .uv = .{ 1, 1 } },
+            .{ .position = .init(0.5, 0, -0.5), .normal = .init(0, 1, 0), .uv = .{ 1, 0 } },
+            .{ .position = .init(-0.5, 0, -0.5), .normal = .init(0, 1, 0), .uv = .{ 0, 0 } },
         },
         .triangles = &.{ .{ 0, 1, 2 }, .{ 0, 2, 3 } },
     };
@@ -219,7 +236,14 @@ pub const meshes = struct {
             const corners = [4]Vec3{
                 n.sub(u).sub(v), n.add(u).sub(v), n.add(u).add(v), n.sub(u).add(v),
             };
-            for (corners, 0..) |p, j| out[i * 4 + j] = .{ .position = p.scale(0.5), .normal = n };
+            // The top and bottom are seen with -Z and +Z up.
+            const up: Vec3 = if (n.y == 0) .init(0, 1, 0) else .init(0, 0, -n.y);
+            const right = up.cross(n);
+            for (corners, 0..) |p, j| out[i * 4 + j] = .{
+                .position = p.scale(0.5),
+                .normal = n,
+                .uv = .{ (1 + p.dot(right)) / 2, (1 - p.dot(up)) / 2 },
+            };
         }
         break :blk out;
     };
@@ -303,5 +327,5 @@ test "instance validation" {
 }
 
 test "vertex layout is tightly packed" {
-    try std.testing.expectEqual(24, @sizeOf(Vertex));
+    try std.testing.expectEqual(32, @sizeOf(Vertex));
 }

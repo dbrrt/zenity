@@ -31,6 +31,8 @@ pub const Node = struct {
     /// Borrowed. Drawn at the node, if set.
     mesh: ?*const Mesh = null,
     color: Vec3 = .one,
+    /// Borrowed.
+    material: ?*const scene.Material = null,
     /// Hides the node and everything below it.
     visible: bool = true,
     /// Borrowed.
@@ -156,7 +158,7 @@ pub fn collect(g: *const Graph, gpa: Allocator, out: *std.ArrayList(Instance)) A
         }
         const mesh = slot.node.mesh orelse continue;
         const transform = Transform.fromMatrix(slot.world) orelse continue;
-        try out.append(gpa, .{ .mesh = mesh, .transform = transform, .color = slot.node.color });
+        try out.append(gpa, .{ .mesh = mesh, .transform = transform, .color = slot.node.color, .material = slot.node.material });
     }
 }
 

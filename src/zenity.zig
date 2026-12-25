@@ -22,6 +22,8 @@ pub const Frustum = geometry.Frustum;
 const scene = @import("scene.zig");
 pub const Vertex = scene.Vertex;
 pub const Mesh = scene.Mesh;
+pub const Material = scene.Material;
+pub const Texture = @import("Texture.zig");
 pub const Transform = scene.Transform;
 pub const Instance = scene.Instance;
 pub const Camera = scene.Camera;
@@ -62,6 +64,7 @@ test {
     _ = math;
     _ = geometry;
     _ = scene;
+    _ = Texture;
     _ = Graph;
     _ = shapes;
     _ = mesh_tools;
