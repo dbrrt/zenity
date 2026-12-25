@@ -19,7 +19,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 008 | Sphere, cylinder, cone, torus and capsule meshes | yes |
 | 009 | Mesh tools: compute normals, merge, transform, weld | yes |
 | 010 | Orthographic camera | yes |
-| 011 | Scene graph with parent and child transforms | |
+| 011 | Scene graph with parent and child transforms | yes |
 | **Materials and lights** | | |
 | 012 | Textures on the CPU: coordinates, filtering, wrapping | |
 | 013 | Textures in the browser | |

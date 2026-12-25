@@ -28,6 +28,7 @@ pub const Camera = scene.Camera;
 pub const DirectionalLight = scene.DirectionalLight;
 pub const Scene = scene.Scene;
 pub const meshes = scene.meshes;
+pub const Graph = @import("Graph.zig");
 pub const shapes = @import("shapes.zig");
 pub const mesh_tools = @import("mesh_tools.zig");
 
@@ -61,6 +62,7 @@ test {
     _ = math;
     _ = geometry;
     _ = scene;
+    _ = Graph;
     _ = shapes;
     _ = mesh_tools;
     _ = Framebuffer;
