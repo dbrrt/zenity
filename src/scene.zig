@@ -18,6 +18,12 @@ pub const Mesh = struct {
     /// Vertex indices, counter-clockwise when seen from the front.
     triangles: []const [3]u32,
 
+    /// Frees a mesh made by a function that says the caller owns it. Not for borrowed slices.
+    pub fn deinit(mesh: Mesh, gpa: std.mem.Allocator) void {
+        gpa.free(mesh.vertices);
+        gpa.free(mesh.triangles);
+    }
+
     /// A sphere that contains every vertex.
     pub fn bounds(mesh: Mesh) geometry.Sphere {
         var box: geometry.Aabb = .empty;

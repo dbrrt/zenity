@@ -25,8 +25,10 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| run_demo.addArgs(args);
     b.step("demo", "Render the demo scene: zig build demo -- out.png").dependOn(&run_demo.step);
 
+    const unit_step = b.step("unit", "Run only the tests, without compiling the programs");
+    unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
     const test_step = b.step("test", "Run tests and check that the core compiles for the web");
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
+    test_step.dependOn(unit_step);
     test_step.dependOn(&demo.step);
 
     const wasm = b.addObject(.{
@@ -53,12 +55,17 @@ fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Bui
         .os_tag = .freestanding,
         .cpu_features_add = std.Target.wasm.featureSet(&.{ .simd128, .bulk_memory }),
     });
-    const files = b.addWriteFiles();
-    _ = files.addCopyFile(b.path("src/web/zenity.js"), "zenity.js");
-    for ([_][]const u8{ "index.html", "check.html", "bench.html", "report.js" }) |name| {
-        _ = files.addCopyFile(b.path(b.fmt("web/{s}", .{name})), name);
-    }
-    for ([_][]const u8{ "demo", "check", "bench" }) |name| {
+    // Each step gets only the programs it uses, so that none waits for another to compile.
+    const demo_files = addPages(b, &.{"index.html"});
+    const check_files = addPages(b, &.{ "check.html", "report.js" });
+    const bench_files = addPages(b, &.{ "bench.html", "report.js" });
+    const programs = [_]struct { []const u8, []const *std.Build.Step.WriteFile }{
+        .{ "demo", &.{ demo_files, check_files } },
+        .{ "check", &.{check_files} },
+        .{ "bench", &.{bench_files} },
+    };
+    for (programs) |program| {
+        const name, const users = program;
         const mod = b.createModule(.{
             .root_source_file = b.path("src/zenity.zig"),
             .target = target,
@@ -76,11 +83,11 @@ fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Bui
         });
         exe.entry = .disabled;
         exe.rdynamic = true;
-        _ = files.addCopyFile(exe.getEmittedBin(), b.fmt("{s}.wasm", .{name}));
+        for (users) |files| _ = files.addCopyFile(exe.getEmittedBin(), b.fmt("{s}.wasm", .{name}));
         test_step.dependOn(&exe.step);
     }
     const install = b.addInstallDirectory(.{
-        .source_dir = files.getDirectory(),
+        .source_dir = demo_files.getDirectory(),
         .install_dir = .prefix,
         .install_subdir = "web",
     });
@@ -92,22 +99,29 @@ fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Bui
     });
     test_step.dependOn(&server.step);
 
-    const serve = addServer(b, server, files);
+    const serve = addServer(b, server, demo_files);
     serve.addArgs(&.{ "--port", b.fmt("{d}", .{port}) });
     b.step("serve", "Serve the browser demo on localhost").dependOn(&serve.step);
 
-    const check = addServer(b, server, files);
+    const check = addServer(b, server, check_files);
     check.addArgs(&.{ "--run", "check.html", "--browser", browser });
     b.step("web-check", "Compare browser and CPU output in Chrome (needs a browser)").dependOn(&check.step);
 
     const bench_step = b.step("web-bench", "Benchmark against three.js (needs -Dthree and a GPU)");
     if (three) |path| {
-        const bench = addServer(b, server, files);
+        const bench = addServer(b, server, bench_files);
         bench.addArgs(&.{ "--run", "bench.html", "--browser", browser, "--three", path });
         bench_step.dependOn(&bench.step);
     } else {
         bench_step.dependOn(&b.addFail("web-bench needs -Dthree=<three.js package directory>; see docs/benchmark.md").step);
     }
+}
+
+fn addPages(b: *std.Build, names: []const []const u8) *std.Build.Step.WriteFile {
+    const files = b.addWriteFiles();
+    _ = files.addCopyFile(b.path("src/web/zenity.js"), "zenity.js");
+    for (names) |name| _ = files.addCopyFile(b.path(b.fmt("web/{s}", .{name})), name);
+    return files;
 }
 
 fn addServer(b: *std.Build, server: *std.Build.Step.Compile, files: *std.Build.Step.WriteFile) *std.Build.Step.Run {

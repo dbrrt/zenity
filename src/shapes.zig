@@ -1,0 +1,289 @@
+//! Generated meshes. The caller owns each result and releases it with `Mesh.deinit`.
+//!
+//! All are centred on the origin, with Y as the axis where there is one.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Vec3 = @import("math.zig").Vec3;
+const Quat = @import("math.zig").Quat;
+const scene = @import("scene.zig");
+const Mesh = scene.Mesh;
+const Vertex = scene.Vertex;
+
+pub const Error = error{
+    /// A size is not positive and finite, or there are too few or too many segments.
+    InvalidShape,
+} || Allocator.Error;
+
+pub const SphereOptions = struct {
+    radius: f32 = 0.5,
+    /// Around the axis; at least 3.
+    segments: u32 = 32,
+    /// From pole to pole; at least 2.
+    rings: u32 = 16,
+};
+
+pub fn sphere(gpa: Allocator, o: SphereOptions) Error!Mesh {
+    try check(&.{o.radius}, &.{ .{ o.segments, 3 }, .{ o.rings, 2 } });
+    var b: Builder = .{ .gpa = gpa };
+    defer b.deinit();
+    const profile = try gpa.alloc(Vertex, o.rings + 1);
+    defer gpa.free(profile);
+    for (profile, 0..) |*p, i| p.* = arcPoint(o.radius, .zero, std.math.pi * fraction(i, o.rings));
+    try b.revolve(profile, o.segments);
+    return b.finish();
+}
+
+pub const CapsuleOptions = struct {
+    radius: f32 = 0.25,
+    /// Of the straight part, so the whole is `height + 2 * radius` tall.
+    height: f32 = 0.5,
+    segments: u32 = 32,
+    /// In each rounded end; at least 1.
+    rings: u32 = 8,
+};
+
+pub fn capsule(gpa: Allocator, o: CapsuleOptions) Error!Mesh {
+    try check(&.{ o.radius, o.height }, &.{ .{ o.segments, 3 }, .{ o.rings, 1 } });
+    var b: Builder = .{ .gpa = gpa };
+    defer b.deinit();
+    const half = try gpa.alloc(Vertex, 2 * (o.rings + 1));
+    defer gpa.free(half);
+    for (0..o.rings + 1) |i| {
+        const angle = std.math.pi / 2.0 * fraction(i, o.rings);
+        half[i] = arcPoint(o.radius, .init(0, o.height / 2, 0), angle);
+        half[o.rings + 1 + i] = arcPoint(o.radius, .init(0, -o.height / 2, 0), std.math.pi / 2.0 + angle);
+    }
+    try b.revolve(half, o.segments);
+    return b.finish();
+}
+
+pub const CylinderOptions = struct {
+    /// Zero for a cone. At most one radius may be zero.
+    top_radius: f32 = 0.5,
+    bottom_radius: f32 = 0.5,
+    height: f32 = 1,
+    segments: u32 = 32,
+    /// Closes the ends.
+    caps: bool = true,
+};
+
+/// A cylinder, or a cone cut short, or a cone.
+pub fn cylinder(gpa: Allocator, o: CylinderOptions) Error!Mesh {
+    try check(&.{ o.height, @max(o.top_radius, o.bottom_radius) }, &.{.{ o.segments, 3 }});
+    if (!(o.top_radius >= 0 and o.bottom_radius >= 0)) return error.InvalidShape;
+    var b: Builder = .{ .gpa = gpa };
+    defer b.deinit();
+    const normal = Vec3.init(o.height, o.bottom_radius - o.top_radius, 0).normalize();
+    const top: Vec3 = .init(o.top_radius, o.height / 2, 0);
+    const bottom: Vec3 = .init(o.bottom_radius, -o.height / 2, 0);
+    try b.revolve(&.{ .{ .position = top, .normal = normal }, .{ .position = bottom, .normal = normal } }, o.segments);
+    if (o.caps) {
+        const up: Vec3 = .init(0, 1, 0);
+        const down = up.negate();
+        if (o.top_radius > 0) try b.revolve(&.{
+            .{ .position = .init(0, top.y, 0), .normal = up },
+            .{ .position = top, .normal = up },
+        }, o.segments);
+        if (o.bottom_radius > 0) try b.revolve(&.{
+            .{ .position = bottom, .normal = down },
+            .{ .position = .init(0, bottom.y, 0), .normal = down },
+        }, o.segments);
+    }
+    return b.finish();
+}
+
+pub const ConeOptions = struct { radius: f32 = 0.5, height: f32 = 1, segments: u32 = 32, caps: bool = true };
+
+pub fn cone(gpa: Allocator, o: ConeOptions) Error!Mesh {
+    return cylinder(gpa, .{ .top_radius = 0, .bottom_radius = o.radius, .height = o.height, .segments = o.segments, .caps = o.caps });
+}
+
+pub const TorusOptions = struct {
+    /// From the centre to the middle of the tube.
+    radius: f32 = 0.35,
+    tube_radius: f32 = 0.15,
+    segments: u32 = 48,
+    /// Around the tube; at least 3.
+    tube_segments: u32 = 16,
+};
+
+pub fn torus(gpa: Allocator, o: TorusOptions) Error!Mesh {
+    try check(&.{ o.radius, o.tube_radius }, &.{ .{ o.segments, 3 }, .{ o.tube_segments, 3 } });
+    if (o.tube_radius > o.radius) return error.InvalidShape;
+    var b: Builder = .{ .gpa = gpa };
+    defer b.deinit();
+    const profile = try gpa.alloc(Vertex, o.tube_segments + 1);
+    defer gpa.free(profile);
+    for (profile, 0..) |*p, i| p.* = arcPoint(o.tube_radius, .init(o.radius, 0, 0), std.math.tau * fraction(i % o.tube_segments, o.tube_segments));
+    try b.revolve(profile, o.segments);
+    return b.finish();
+}
+
+pub const GridOptions = struct { width: f32 = 1, depth: f32 = 1, columns: u32 = 1, rows: u32 = 1 };
+
+/// A flat rectangle in the XZ plane facing +Y, divided into cells.
+pub fn grid(gpa: Allocator, o: GridOptions) Error!Mesh {
+    try check(&.{ o.width, o.depth }, &.{ .{ o.columns, 1 }, .{ o.rows, 1 } });
+    var b: Builder = .{ .gpa = gpa };
+    defer b.deinit();
+    for (0..o.rows + 1) |j| for (0..o.columns + 1) |i| {
+        try b.vertices.append(gpa, .{
+            .position = .init((fraction(i, o.columns) - 0.5) * o.width, 0, (fraction(j, o.rows) - 0.5) * o.depth),
+            .normal = .init(0, 1, 0),
+        });
+    };
+    try b.connect(0, o.rows, o.columns);
+    return b.finish();
+}
+
+const max_segments = 4096;
+
+fn check(sizes: []const f32, counts: []const [2]u32) error{InvalidShape}!void {
+    for (sizes) |s| if (!(s > 0 and std.math.isFinite(s))) return error.InvalidShape;
+    for (counts) |c| if (c[0] < c[1] or c[0] > max_segments) return error.InvalidShape;
+}
+
+fn fraction(i: usize, n: u32) f32 {
+    return @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n));
+}
+
+/// On a circle in the XY plane, `angle` clockwise from the top.
+fn arcPoint(radius: f32, center: Vec3, angle: f32) Vertex {
+    // sin(pi) is not quite zero in floating point, which would leave a pinhole at the pole.
+    const s = if (angle >= std.math.pi and angle < 3.1415930) 0 else @sin(angle);
+    const normal: Vec3 = .init(s, @cos(angle), 0);
+    return .{ .position = center.add(normal.scale(radius)), .normal = normal };
+}
+
+const Builder = struct {
+    gpa: Allocator,
+    vertices: std.ArrayList(Vertex) = .empty,
+    triangles: std.ArrayList([3]u32) = .empty,
+
+    fn deinit(b: *Builder) void {
+        b.vertices.deinit(b.gpa);
+        b.triangles.deinit(b.gpa);
+    }
+
+    /// Turns a profile in the XY plane, running from top to bottom, about the Y axis.
+    fn revolve(b: *Builder, profile: []const Vertex, segments: u32) Allocator.Error!void {
+        const first: u32 = @intCast(b.vertices.items.len);
+        for (0..segments + 1) |i| {
+            // The last column repeats the first exactly, so there is no gap.
+            const q: Quat = .fromAxisAngle(.init(0, -1, 0), std.math.tau * fraction(i % segments, segments));
+            for (profile) |p| try b.vertices.append(b.gpa, .{
+                .position = if (p.position.x == 0) p.position else q.rotate(p.position),
+                .normal = q.rotate(p.normal),
+            });
+        }
+        try b.connect(first, segments, @intCast(profile.len - 1));
+    }
+
+    /// Joins `rows + 1` rows of `columns + 1` vertices each into quads.
+    fn connect(b: *Builder, first: u32, rows: u32, columns: u32) Allocator.Error!void {
+        const stride = columns + 1;
+        for (0..rows) |j| for (0..columns) |i| {
+            const a: u32 = first + @as(u32, @intCast(j)) * stride + @as(u32, @intCast(i));
+            try b.addTriangle(.{ a, a + stride, a + 1 });
+            try b.addTriangle(.{ a + 1, a + stride, a + stride + 1 });
+        };
+    }
+
+    /// Leaves out triangles that have shrunk to a line, as at a pole.
+    fn addTriangle(b: *Builder, t: [3]u32) Allocator.Error!void {
+        const v = b.vertices.items;
+        for ([_][2]u32{ .{ t[0], t[1] }, .{ t[1], t[2] }, .{ t[2], t[0] } }) |e| {
+            if (std.meta.eql(v[e[0]].position, v[e[1]].position)) return;
+        }
+        try b.triangles.append(b.gpa, t);
+    }
+
+    fn finish(b: *Builder) Allocator.Error!Mesh {
+        const vertices = try b.vertices.toOwnedSlice(b.gpa);
+        errdefer b.gpa.free(vertices);
+        return .{ .vertices = vertices, .triangles = try b.triangles.toOwnedSlice(b.gpa) };
+    }
+};
+
+const testing = std.testing;
+
+fn volume(mesh: Mesh) f32 {
+    var sum: f32 = 0;
+    for (mesh.triangles) |t| {
+        const a = mesh.vertices[t[0]].position;
+        sum += a.dot(mesh.vertices[t[1]].position.cross(mesh.vertices[t[2]].position)) / 6;
+    }
+    return sum;
+}
+
+/// Every edge is used once in each direction, so the surface has no holes.
+fn expectClosed(mesh: Mesh) !void {
+    var edges: std.AutoHashMapUnmanaged([6]u32, i32) = .empty;
+    defer edges.deinit(testing.allocator);
+    for (mesh.triangles) |t| for (0..3) |i| {
+        const a: [3]u32 = @bitCast(mesh.vertices[t[i]].position.add(.zero));
+        const b: [3]u32 = @bitCast(mesh.vertices[t[(i + 1) % 3]].position.add(.zero));
+        (try edges.getOrPutValue(testing.allocator, a ++ b, 0)).value_ptr.* += 1;
+        (try edges.getOrPutValue(testing.allocator, b ++ a, 0)).value_ptr.* -= 1;
+    };
+    var it = edges.valueIterator();
+    while (it.next()) |n| try testing.expectEqual(0, n.*);
+}
+
+fn expectOutwardNormals(mesh: Mesh) !void {
+    try mesh.validate();
+    for (mesh.vertices) |v| try testing.expectApproxEqAbs(1, v.normal.length(), 1e-4);
+    for (mesh.triangles) |t| {
+        const a = mesh.vertices[t[0]];
+        const face = mesh.vertices[t[1]].position.sub(a.position).cross(mesh.vertices[t[2]].position.sub(a.position));
+        for (t) |i| try testing.expect(face.normalize().dot(mesh.vertices[i].normal) > 0.5);
+    }
+}
+
+test "shapes are closed, face outwards and have the right volume" {
+    const gpa = testing.allocator;
+    const pi = std.math.pi;
+    const cases = [_]struct { Mesh, f32 }{
+        .{ try sphere(gpa, .{ .segments = 64, .rings = 32 }), pi / 6.0 },
+        .{ try cylinder(gpa, .{ .segments = 64 }), pi / 4.0 },
+        .{ try cylinder(gpa, .{ .segments = 64, .top_radius = 0.25 }), pi / 3.0 * (0.25 + 0.0625 + 0.125) },
+        .{ try cone(gpa, .{ .segments = 64 }), pi / 12.0 },
+        .{ try capsule(gpa, .{ .segments = 64, .rings = 16 }), pi * 0.0625 * (0.5 + 4.0 / 3.0 * 0.25) },
+        .{ try torus(gpa, .{ .segments = 96, .tube_segments = 48 }), 2 * pi * pi * 0.35 * 0.0225 },
+    };
+    defer for (cases) |case| case[0].deinit(gpa);
+    for (cases) |case| {
+        try expectOutwardNormals(case[0]);
+        try expectClosed(case[0]);
+        try testing.expectApproxEqRel(case[1], volume(case[0]), 0.01);
+    }
+}
+
+test "the coarsest shapes work, and impossible ones are refused" {
+    const gpa = testing.allocator;
+    const coarse = try sphere(gpa, .{ .segments = 3, .rings = 2 });
+    defer coarse.deinit(gpa);
+    try testing.expectEqual(6, coarse.triangles.len);
+    try expectClosed(coarse);
+    const flat = try grid(gpa, .{ .width = 2, .depth = 3, .columns = 2, .rows = 3 });
+    defer flat.deinit(gpa);
+    try expectOutwardNormals(flat);
+    try testing.expectEqual(12, flat.triangles.len);
+
+    try testing.expectError(error.InvalidShape, sphere(gpa, .{ .segments = 2 }));
+    try testing.expectError(error.InvalidShape, sphere(gpa, .{ .radius = std.math.nan(f32) }));
+    try testing.expectError(error.InvalidShape, cylinder(gpa, .{ .top_radius = 0, .bottom_radius = 0 }));
+    try testing.expectError(error.InvalidShape, cylinder(gpa, .{ .top_radius = -1 }));
+    try testing.expectError(error.InvalidShape, torus(gpa, .{ .tube_radius = 1 }));
+    try testing.expectError(error.InvalidShape, grid(gpa, .{ .rows = max_segments + 1 }));
+}
+
+fn makeAll(gpa: Allocator) !void {
+    (try capsule(gpa, .{ .segments = 4, .rings = 2 })).deinit(gpa);
+    (try cone(gpa, .{ .segments = 4 })).deinit(gpa);
+}
+
+test "nothing leaks when allocation fails" {
+    try testing.checkAllAllocationFailures(testing.allocator, makeAll, .{});
+}
