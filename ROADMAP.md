@@ -50,7 +50,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 037 | Lines with a width in pixels | yes |
 | 038 | Billboards | yes |
 | 039 | Debug drawing: boxes, axes, grids, spheres | yes |
-| 040 | Wireframes | |
+| 040 | Wireframes | yes |
 | **Assets** | | |
 | 041 | OBJ models | |
 | 042 | OBJ materials | |

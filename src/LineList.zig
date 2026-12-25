@@ -123,6 +123,53 @@ pub fn arrow(l: *LineList, gpa: Allocator, from: Vec3, to: Vec3) Allocator.Error
     for ([_]Vec3{ x, x.negate(), y, y.negate() }) |side| try l.add(gpa, to, base.add(side));
 }
 
+pub const MeshOptions = struct {
+    /// Leaves out edges where the surface bends by less than this, in radians. The default leaves
+    /// out nothing.
+    min_angle: f32 = 0,
+};
+
+/// The edges of a mesh, each once. Corners at exactly the same place count as one. The mesh must be
+/// valid.
+pub fn mesh(l: *LineList, gpa: Allocator, m: scene.Mesh, transform: Transform, options: MeshOptions) Allocator.Error!void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const temp = arena.allocator();
+
+    var places: std.AutoHashMapUnmanaged([3]u32, u32) = .empty;
+    const place = try temp.alloc(u32, m.vertices.len);
+    for (place, m.vertices, 0..) |*p, v, i| {
+        // Adding zero turns -0 into 0.
+        const key: [3]u32 = @bitCast(v.position.add(.zero).toArray());
+        const entry = try places.getOrPut(temp, key);
+        if (!entry.found_existing) entry.value_ptr.* = @intCast(i);
+        p.* = entry.value_ptr.*;
+    }
+
+    const Edge = struct { normal: Vec3, triangles: u32 = 1, bent: bool = false };
+    var edges: std.AutoArrayHashMapUnmanaged([2]u32, Edge) = .empty;
+    const least = @cos(options.min_angle);
+    for (m.triangles) |t| {
+        const a, const b, const c = .{ m.vertices[t[0]].position, m.vertices[t[1]].position, m.vertices[t[2]].position };
+        const normal = b.sub(a).cross(c.sub(a)).normalize();
+        for (0..3) |i| {
+            const from, const to = .{ place[t[i]], place[t[(i + 1) % 3]] };
+            if (from == to) continue;
+            const entry = try edges.getOrPut(temp, .{ @min(from, to), @max(from, to) });
+            if (entry.found_existing) {
+                entry.value_ptr.triangles += 1;
+                if (entry.value_ptr.normal.dot(normal) < least) entry.value_ptr.bent = true;
+            } else entry.value_ptr.* = .{ .normal = normal };
+        }
+    }
+    const matrix = transform.matrix();
+    for (edges.keys(), edges.values()) |ends, edge| {
+        // Edges with a triangle on one side only are always shown.
+        if (options.min_angle > 0 and edge.triangles > 1 and !edge.bent) continue;
+        try l.add(gpa, matrix.transformPoint(m.vertices[ends[0]].position), matrix.transformPoint(m.vertices[ends[1]].position));
+    }
+}
+
 const testing = std.testing;
 
 fn expectBounds(l: LineList, min: Vec3, max: Vec3, tolerance: f32) !void {
@@ -170,4 +217,24 @@ test "shapes have the right size and number of lines" {
     try l.frustum(gpa, .{ .position = .init(0, 0, 5), .fov_y = std.math.pi / 2.0, .near = 1, .far = 4 }, 2);
     try testing.expectEqual(12, l.lines.items.len);
     try expectBounds(l, .init(-8, -4, 1), .init(8, 4, 4), 1e-3);
+}
+
+fn cubeEdges(gpa: Allocator) !void {
+    var l: LineList = .{};
+    defer l.deinit(gpa);
+    // Twelve edges, and a diagonal on each side.
+    try l.mesh(gpa, scene.meshes.cube, .{}, .{});
+    try testing.expectEqual(18, l.lines.items.len);
+    try expectBounds(l, .splat(-0.5), .splat(0.5), 1e-6);
+    l.clear();
+    try l.mesh(gpa, scene.meshes.cube, .{ .scale = .init(2, 2, 2) }, .{ .min_angle = 0.1 });
+    try testing.expectEqual(12, l.lines.items.len);
+    try expectBounds(l, .splat(-1), .splat(1), 1e-6);
+    l.clear();
+    try l.mesh(gpa, scene.meshes.quad, .{}, .{ .min_angle = 0.1 });
+    try testing.expectEqual(4, l.lines.items.len);
+}
+
+test "wireframes show each edge once and free everything when allocation fails" {
+    try testing.checkAllAllocationFailures(testing.allocator, cubeEdges, .{});
 }
