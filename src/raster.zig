@@ -64,30 +64,67 @@ pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderErro
 
     const arranged = try arranger.arrange(gpa, try scene.camera.view(aspect), MeshBounds{}, scene.instances);
 
+    const samples: []const [2]i64 = if (scene.antialias) &four_samples else &one_sample;
+    const sampled = @as(usize, fb.width) * fb.height * samples.len;
+    const sample_pixels = try gpa.alloc(Framebuffer.Pixel, if (scene.antialias) sampled else 0);
+    defer gpa.free(sample_pixels);
+    const sample_depth = try gpa.alloc(f32, sample_pixels.len);
+    defer gpa.free(sample_depth);
+
     fb.clear(scene.background);
+    @memset(sample_pixels, Framebuffer.encode(scene.background));
+    @memset(sample_depth, std.math.inf(f32));
     const lighting: shading.Lighting = .init(scene, list, maps[0..list.len]);
-    const target: Target = .{ .width = fb.width, .height = fb.height, .depth = fb.depth, .pixels = fb.pixels };
+    const target: Target = .{
+        .width = fb.width,
+        .height = fb.height,
+        .depth = if (scene.antialias) sample_depth else fb.depth,
+        .pixels = if (scene.antialias) sample_pixels else fb.pixels,
+        .samples = samples,
+    };
     for (arranged.instances[0..arranged.solid_count]) |instance| drawInstance(target, lighting, view_proj, instance);
-    if (scene.surroundings) |s| drawSky(fb, s, scene.camera.rays(aspect));
+    if (scene.surroundings) |s| drawSky(target, s, scene.camera.rays(aspect));
     for (arranged.instances[arranged.solid_count..]) |instance| drawInstance(target, lighting, view_proj, instance);
+    if (scene.antialias) resolve(fb, sample_pixels, sample_depth);
+}
+
+/// Averages the samples of each pixel, and keeps the depth of the nearest.
+fn resolve(fb: *Framebuffer, pixels: []const Framebuffer.Pixel, depth: []const f32) void {
+    const n = four_samples.len;
+    for (fb.pixels, fb.depth, 0..) |*pixel, *d, i| {
+        const colors = pixels[i * n ..][0..n];
+        d.* = std.mem.min(f32, depth[i * n ..][0..n]);
+        pixel.* = colors[0];
+        for (colors[1..]) |c| {
+            if (@as(u32, @bitCast(c)) != @as(u32, @bitCast(colors[0]))) break;
+        } else continue;
+        var sum: Vec3 = .zero;
+        for (colors) |c| sum = sum.add(Framebuffer.decode(c));
+        pixel.* = Framebuffer.encode(sum.scale(1.0 / @as(f32, n)));
+    }
 }
 
 /// Fills what no solid object covers.
-fn drawSky(fb: *Framebuffer, surroundings: scene_mod.Surroundings, rays: [3]Vec3) void {
-    for (0..fb.height) |y| for (0..fb.width) |x| {
-        const i = y * fb.width + x;
-        if (fb.depth[i] != std.math.inf(f32)) continue;
-        const sx = (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(fb.width)) * 2 - 1;
-        const sy = 1 - (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(fb.height)) * 2;
+fn drawSky(target: Target, surroundings: scene_mod.Surroundings, rays: [3]Vec3) void {
+    const n = target.samples.len;
+    for (0..target.height) |y| for (0..target.width) |x| {
+        const first = (y * target.width + x) * n;
+        const depth = target.depth[first..][0..n];
+        if (std.mem.max(f32, depth) != std.math.inf(f32)) continue;
+        const sx = (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(target.width)) * 2 - 1;
+        const sy = 1 - (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(target.height)) * 2;
         const d = rays[0].scale(sx).add(rays[1].scale(sy)).add(rays[2]);
-        fb.pixels[i] = Framebuffer.encode(shading.sky(surroundings, d));
+        const color = Framebuffer.encode(shading.sky(surroundings, d));
+        for (target.pixels.?[first..][0..n], depth) |*pixel, z| {
+            if (z == std.math.inf(f32)) pixel.* = color;
+        }
     };
 }
 
 /// Draws the depth of everything that `shadow`'s light sees into `depth`.
 fn drawShadow(gpa: std.mem.Allocator, scene: Scene, shadow: shadows.Shadow, arranger: *Arranger, depth: []f32) RenderError!void {
     @memset(depth, 1);
-    const target: Target = .{ .width = scene.shadow_map_size, .height = scene.shadow_map_size, .depth = depth, .pixels = null };
+    const target: Target = .{ .width = scene.shadow_map_size, .height = scene.shadow_map_size, .depth = depth, .pixels = null, .samples = &one_sample };
     const view = shadow.camera.view(1) catch return error.InvalidShadow;
     const casters = try arranger.arrange(gpa, view, MeshBounds{}, scene.instances);
     for (casters.instances[0..casters.solid_count]) |instance| drawInstance(target, null, shadow.projection.matrix, instance);
@@ -99,6 +136,19 @@ const Target = struct {
     height: u32,
     depth: []f32,
     pixels: ?[]Framebuffer.Pixel,
+    /// Where coverage and depth are tested in each pixel. Each has its own depth and colour, one
+    /// after another.
+    samples: []const [2]i64,
+};
+
+/// In fixed-point units from the top left of a pixel.
+const one_sample = [_][2]i64{.{ subpixels / 2, subpixels / 2 }};
+/// The positions that WebGPU prescribes.
+const four_samples = [_][2]i64{
+    .{ subpixels * 3 / 8, subpixels / 8 },
+    .{ subpixels * 7 / 8, subpixels * 3 / 8 },
+    .{ subpixels / 8, subpixels * 5 / 8 },
+    .{ subpixels * 5 / 8, subpixels * 7 / 8 },
 };
 
 const MeshBounds = struct {
@@ -342,6 +392,12 @@ fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
         along = shading.alongUv(.{ a.position, b.position, c.position }, .{ a.uv, b.uv, c.uv });
     }
 
+    // The change of the edges' values from a pixel's centre to each of its samples.
+    var offsets: [four_samples.len][3]i64 = undefined;
+    for (offsets[0..target.samples.len], target.samples) |*offset, s| {
+        for (offset, edges) |*o, e| o.* = e.dx * (s[1] - subpixels / 2) - e.dy * (s[0] - subpixels / 2);
+    }
+
     var y = y0;
     while (y < y1) : (y += 1) {
         var e = [3]i64{ edges[0].row, edges[1].row, edges[2].row };
@@ -350,43 +406,68 @@ fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
             x += 1;
             for (&e, edges) |*value, edge| value.* -= edge.dy * subpixels;
         }) {
-            if (edges[0].covers(e[0]) and edges[1].covers(e[1]) and edges[2].covers(e[2])) {
-                const a = @as(f64, @floatFromInt(e[0])) * inv_area;
-                const b = @as(f64, @floatFromInt(e[1])) * inv_area;
-                const c = @as(f64, @floatFromInt(e[2])) * inv_area;
-                const depth: f32 = @floatCast(a * z[0] + b * z[1] + c * z[2]);
-                const i = y * target.width + x;
-                if (depth < target.depth[i]) {
-                    const w: f32 = @floatCast(1 / (a * inv_w[0] + b * inv_w[1] + c * inv_w[2]));
-                    const varyings = (over_w[0] * splat(@floatCast(a)) +
-                        over_w[1] * splat(@floatCast(b)) +
-                        over_w[2] * splat(@floatCast(c))) * splat(w);
-                    const surface = toSurface(varyings);
-                    // The derivative of a quotient: u is (u/w) / (1/w), and both change evenly.
-                    const footprint: shading.Footprint = .{
-                        .ddx = .{ (uv_dx[0] - surface.uv[0] * uv_dx[2]) * w, (uv_dx[1] - surface.uv[1] * uv_dx[2]) * w },
-                        .ddy = .{ (uv_dy[0] - surface.uv[0] * uv_dy[2]) * w, (uv_dy[1] - surface.uv[1] * uv_dy[2]) * w },
-                        .along_u = along[0],
-                        .along_v = along[1],
-                    };
-                    const pixels = target.pixels orelse {
-                        if (shading.alphaAt(paint.material, surface, footprint) != null) target.depth[i] = depth;
-                        continue :columns;
-                    };
-                    if (shading.shade(paint.lighting.?, paint.material, paint.tint, surface, footprint, front)) |color| {
-                        if (paint.material.alpha == .blend) {
-                            const behind = Framebuffer.decode(pixels[i]);
-                            pixels[i] = Framebuffer.encode(behind.lerp(color.xyz(), color.w));
-                        } else {
-                            target.depth[i] = depth;
-                            pixels[i] = Framebuffer.encode(color.xyz());
-                        }
-                    }
+            const first = (y * target.width + x) * target.samples.len;
+            // The samples where the triangle is visible, and its depth there.
+            var visible: [four_samples.len]bool = @splat(false);
+            var depths: [four_samples.len]f32 = undefined;
+            var inside: ?[3]i64 = null;
+            for (visible[0..target.samples.len], depths[0..target.samples.len], offsets[0..target.samples.len], target.depth[first..][0..target.samples.len]) |*seen, *depth, offset, nearest| {
+                const at = [3]i64{ e[0] + offset[0], e[1] + offset[1], e[2] + offset[2] };
+                if (!(edges[0].covers(at[0]) and edges[1].covers(at[1]) and edges[2].covers(at[2]))) continue;
+                const weights = scaled(at, inv_area);
+                depth.* = @floatCast(weights[0] * z[0] + weights[1] * z[1] + weights[2] * z[2]);
+                seen.* = depth.* < nearest;
+                if (seen.*) inside = at;
+            }
+            const covered = inside orelse continue :columns;
+
+            // A pixel is shaded once, for its centre. If the triangle's plane is edge-on or behind
+            // the eye there, use a place inside the triangle instead.
+            var weights = scaled(e, inv_area);
+            var over = weights[0] * inv_w[0] + weights[1] * inv_w[1] + weights[2] * inv_w[2];
+            if (!(over > @min(inv_w[0], inv_w[1], inv_w[2]) * 0.01)) {
+                weights = scaled(covered, inv_area);
+                over = weights[0] * inv_w[0] + weights[1] * inv_w[1] + weights[2] * inv_w[2];
+            }
+            const w: f32 = @floatCast(1 / over);
+            const varyings = (over_w[0] * splat(@floatCast(weights[0])) +
+                over_w[1] * splat(@floatCast(weights[1])) +
+                over_w[2] * splat(@floatCast(weights[2]))) * splat(w);
+            const surface = toSurface(varyings);
+            // The derivative of a quotient: u is (u/w) / (1/w), and both change evenly.
+            const footprint: shading.Footprint = .{
+                .ddx = .{ (uv_dx[0] - surface.uv[0] * uv_dx[2]) * w, (uv_dx[1] - surface.uv[1] * uv_dx[2]) * w },
+                .ddy = .{ (uv_dy[0] - surface.uv[0] * uv_dy[2]) * w, (uv_dy[1] - surface.uv[1] * uv_dy[2]) * w },
+                .along_u = along[0],
+                .along_v = along[1],
+            };
+            const pixels = target.pixels orelse {
+                if (shading.alphaAt(paint.material, surface, footprint) != null) target.depth[first] = depths[0];
+                continue :columns;
+            };
+            const color = shading.shade(paint.lighting.?, paint.material, paint.tint, surface, footprint, front) orelse continue :columns;
+            for (visible[0..target.samples.len], depths[0..target.samples.len], first..) |seen, depth, i| {
+                if (!seen) continue;
+                if (paint.material.alpha == .blend) {
+                    const behind = Framebuffer.decode(pixels[i]);
+                    // What is brighter than white is cut off before blending, as GPUs do.
+                    pixels[i] = Framebuffer.encode(behind.lerp(color.xyz().min(.one), color.w));
+                } else {
+                    target.depth[i] = depth;
+                    pixels[i] = Framebuffer.encode(color.xyz());
                 }
             }
         }
         for (&edges) |*edge| edge.row += edge.dx * subpixels;
     }
+}
+
+fn scaled(edges: [3]i64, by: f64) [3]f64 {
+    return .{
+        @as(f64, @floatFromInt(edges[0])) * by,
+        @as(f64, @floatFromInt(edges[1])) * by,
+        @as(f64, @floatFromInt(edges[2])) * by,
+    };
 }
 
 /// The change of u/w, v/w and 1/w when the corners' weights change by `weights`.
@@ -1061,6 +1142,49 @@ test "surroundings light surfaces that face them" {
         const actual = Framebuffer.decode(fb.pixel(4, 4));
         try testing.expect(actual.distance(case[1]) < 0.06);
     }
+}
+
+test "antialiasing blends edges by coverage" {
+    const wall: Instance = .{ .mesh = &square, .transform = .{ .translation = .init(0.0625 - 2, 0, 0), .scale = .init(4, 4, 1) } };
+    const plain: Scene = .{ .camera = front_camera, .instances = &.{wall} };
+    var smooth = plain;
+    smooth.antialias = true;
+    var a = try renderTest(16, plain);
+    defer a.deinit(testing.allocator);
+    var b = try renderTest(16, smooth);
+    defer b.deinit(testing.allocator);
+    for (0..16) |y| for (0..16) |x| {
+        const at = .{ @as(u32, @intCast(x)), @as(u32, @intCast(y)) };
+        // The wall reaches x = 8.5, which covers samples 1/8 and 3/8 of the way into column 8.
+        if (x == 8) {
+            try testing.expectApproxEqAbs(0.5, Framebuffer.decode(b.pixel(at[0], at[1])).x, 0.01);
+        } else {
+            try testing.expectEqual(a.pixel(at[0], at[1]), b.pixel(at[0], at[1]));
+        }
+    };
+}
+
+test "antialiased triangles that share an edge leave no gap" {
+    var scene: Scene = .{ .camera = front_camera, .antialias = true, .instances = &.{.{ .mesh = &square, .transform = .{
+        .rotation = .fromAxisAngle(.init(0, 0, 1), 0.3),
+        .scale = .init(4, 4, 1),
+    } }} };
+    const glass: scene_mod.Material = .{ .alpha = .blend, .opacity = 0.5 };
+    for ([_]?*const scene_mod.Material{ null, &glass }) |material| {
+        var instance = scene.instances[0];
+        instance.material = material;
+        scene.instances = &.{instance};
+        var fb = try renderTest(33, scene);
+        defer fb.deinit(testing.allocator);
+        for (fb.pixels) |p| try testing.expectEqual(fb.pixels[0], p);
+    }
+}
+
+test "blended colours are cut off at white first" {
+    const glass: scene_mod.Material = .{ .shading = .unlit, .alpha = .blend, .opacity = 0.5, .emissive = .init(9, 0, 0) };
+    var fb = try renderTest(3, .{ .camera = front_camera, .instances = &.{.{ .mesh = &square, .color = .zero, .material = &glass }} });
+    defer fb.deinit(testing.allocator);
+    try expectPixel(fb, 1, 1, .init(0.5, 0, 0));
 }
 
 test "empty scenes and collapsed objects leave the background" {

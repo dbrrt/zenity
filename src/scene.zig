@@ -358,6 +358,9 @@ pub const Scene = struct {
     /// Covers the background. Without perspective, only the colour straight ahead is seen.
     surroundings: ?Surroundings = null,
     fog: ?Fog = null,
+    /// Smooths the edges of objects by looking at four places in each pixel. Holes in `cutout`
+    /// materials keep their hard edges.
+    antialias: bool = false,
     /// Width and height in pixels of the image behind each shadow.
     shadow_map_size: u32 = 1024,
     /// How far shadow edges blend to either side, in pixels of that image. At most 4, and 0 for

@@ -74,7 +74,9 @@ pub const Renderer = struct {
     shadow_layout: Handle,
     shadow_pipeline_layout: Handle,
     /// Recreated when the canvas changes size.
-    depth: struct { width: u32 = 0, height: u32 = 0, texture: Handle = .none, view: Handle = .none } = .{},
+    depth: Target = .{},
+    /// Holds the samples of an antialiased image.
+    color: Target = .{},
     instances: Handle = .none,
     instance_capacity: usize = 0,
     arranger: Arranger = .{},
@@ -98,12 +100,28 @@ pub const Renderer = struct {
         double_sided: bool = false,
         blend: bool = false,
         pass: enum { main, shadow, shadow_cutout, sky } = .main,
+        /// Per pixel.
+        samples: u32 = 1,
     };
 
     const SamplerKey = struct {
         filter: Texture.Filter = .linear,
         wrap_u: Texture.Wrap = .repeat,
         wrap_v: Texture.Wrap = .repeat,
+    };
+
+    const Target = struct {
+        width: u32 = 0,
+        height: u32 = 0,
+        samples: u32 = 1,
+        texture: Handle = .none,
+        view: Handle = .none,
+
+        fn release(t: Target) void {
+            if (t.texture == .none) return;
+            js.release(t.view);
+            js.release(t.texture);
+        }
     };
 
     /// Depth images as seen from lights, as layers of one texture.
@@ -366,8 +384,12 @@ pub const Renderer = struct {
         return entry.value_ptr.*;
     }
 
-    fn pipelineKey(mirrored: bool, material: Material) PipelineKey {
-        return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = material.alpha == .blend };
+    fn pipelineKey(r: Renderer, mirrored: bool, material: Material) PipelineKey {
+        return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = material.alpha == .blend, .samples = r.depth.samples };
+    }
+
+    fn skyPipelineKey(r: Renderer) PipelineKey {
+        return .{ .pass = .sky, .samples = r.depth.samples };
     }
 
     fn colorFormat() []const u8 {
@@ -389,6 +411,7 @@ pub const Renderer = struct {
                 .fragment = .{ .module = r.shader, .entryPoint = "sky_fragment", .targets = .{.{ .format = colorFormat() }} },
                 .primitive = .{ .topology = "triangle-list" },
                 .depthStencil = .{ .format = depth_format, .depthWriteEnabled = false, .depthCompare = "less-equal" },
+                .multisample = .{ .count = key.samples },
             });
             return;
         }
@@ -422,6 +445,7 @@ pub const Renderer = struct {
                 .frontFace = if (key.mirrored) "cw" else "ccw",
             },
             .depthStencil = .{ .format = depth_format, .depthWriteEnabled = !key.blend, .depthCompare = "less" },
+            .multisample = .{ .count = key.samples },
         });
     }
 
@@ -429,7 +453,7 @@ pub const Renderer = struct {
     fn prepare(r: *Renderer, run: gpu.Run) Allocator.Error!void {
         const source = run.material;
         const value: Material = if (source) |m| m.* else .{};
-        try r.preparePipeline(pipelineKey(run.mirrored, value));
+        try r.preparePipeline(r.pipelineKey(run.mirrored, value));
         if (value.alpha != .blend) try r.preparePipeline(shadowPipelineKey(value));
         if (r.materials.getPtr(source)) |known| {
             known.last_used = r.frame;
@@ -549,7 +573,7 @@ pub const Renderer = struct {
             cast[i] = found.instances[0..found.solid_count];
         }
 
-        try r.resize(frame.width, frame.height);
+        try r.resize(frame.width, frame.height, if (scene.antialias) 4 else 1);
         if (list.len > 0) try r.resizeShadowMaps(scene.shadow_map_size, list.len);
 
         if (scene.surroundings) |s| {
@@ -557,7 +581,7 @@ pub const Renderer = struct {
                 r.bound_environment = s.map;
                 try r.bindFrame();
             }
-            try r.preparePipeline(.{ .pass = .sky });
+            try r.preparePipeline(r.skyPipelineKey());
         }
 
         r.frame += 1;
@@ -614,10 +638,11 @@ pub const Renderer = struct {
         const background = scene.background;
         try js.beginPass(r.gpa, .{
             .colorAttachments = .{.{
-                .view = target,
+                .view = if (scene.antialias) r.color.view else target,
+                .resolveTarget = if (scene.antialias) @as(?Handle, target) else null,
                 .clearValue = .{ background.x, background.y, background.z, 1 },
                 .loadOp = "clear",
-                .storeOp = "store",
+                .storeOp = if (scene.antialias) "discard" else "store",
             }},
             .depthStencilAttachment = .{
                 .view = r.depth.view,
@@ -630,7 +655,7 @@ pub const Renderer = struct {
         var runs: gpu.RunIterator = .{ .instances = instances, .split = @intCast(arranged.solid_count) };
         for ([_]bool{ false, true }) |blend| {
             if (blend and scene.surroundings != null) {
-                js.setPipeline(r.pipelines.get(.{ .pass = .sky }).?);
+                js.setPipeline(r.pipelines.get(r.skyPipelineKey()).?);
                 // Unused, but every binding of the layout must be set.
                 js.setBindGroup(1, r.materials.getPtr(null).?.group);
                 js.draw(3, 1, 0);
@@ -649,24 +674,37 @@ pub const Renderer = struct {
         js.submit();
     }
 
-    fn resize(r: *Renderer, width: u32, height: u32) Allocator.Error!void {
-        if (r.depth.width == width and r.depth.height == height) return;
-        const texture = try js.create(r.gpa, "createTexture", .{
+    /// Makes the images that are drawn to besides the canvas.
+    fn resize(r: *Renderer, width: u32, height: u32, samples: u32) Allocator.Error!void {
+        if (r.depth.width == width and r.depth.height == height and r.depth.samples == samples) return;
+        const depth = try createTarget(r.gpa, width, height, samples, depth_format);
+        errdefer depth.release();
+        const color: Target = if (samples > 1) try createTarget(r.gpa, width, height, samples, colorFormat()) else .{};
+        r.depth.release();
+        r.color.release();
+        r.depth = depth;
+        r.color = color;
+    }
+
+    fn createTarget(gpa: Allocator, width: u32, height: u32, samples: u32, format: []const u8) Allocator.Error!Target {
+        const texture = try js.create(gpa, "createTexture", .{
             .size = .{ width, height },
-            .format = depth_format,
+            .sampleCount = samples,
+            .format = format,
             .usage = js.texture_usage.render_attachment,
         });
         errdefer js.release(texture);
-        const view = try js.createView(r.gpa, texture, .{});
-        if (r.depth.texture != .none) {
-            js.release(r.depth.view);
-            js.release(r.depth.texture);
-        }
-        r.depth = .{ .width = width, .height = height, .texture = texture, .view = view };
+        return .{
+            .width = width,
+            .height = height,
+            .samples = samples,
+            .texture = texture,
+            .view = try js.createView(gpa, texture, .{}),
+        };
     }
 
     fn drawVisible(r: *Renderer, run: gpu.Run) void {
-        r.draw(run, pipelineKey(run.mirrored, if (run.material) |m| m.* else .{}), 0);
+        r.draw(run, r.pipelineKey(run.mirrored, if (run.material) |m| m.* else .{}), 0);
     }
 
     /// `base` is where the list that `run` counts from starts in the instance buffer.

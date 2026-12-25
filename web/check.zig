@@ -244,6 +244,16 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
     .{ .name = "reflections", .scene = .{ .camera = camera, .surroundings = .{ .map = &surroundings, .rotation = 2 }, .instances = &(physical_spheres ++ [_]Instance{
         .{ .mesh = &sphere, .material = &.{ .shading = .physical, .metallic = 1, .roughness = 0 }, .transform = .{ .translation = .init(-1.2, 0, 0.5) } },
     }) } },
+    .{ .name = "antialiased", .scene = .{
+        .camera = camera,
+        .light = .{ .direction = .init(0.7, -1, -0.3), .shadow = .{ .size = 8 } },
+        .surroundings = .{ .map = &surroundings },
+        .antialias = true,
+        .instances = &(room ++ [_]Instance{
+            .{ .mesh = &cube, .material = &cut_material, .transform = .{ .translation = .init(1.6, 1.4, 0.2), .rotation = tilt } },
+            .{ .mesh = &cube, .material = &glass, .transform = .{ .translation = .init(-0.4, 0.5, 1.5), .rotation = tilt } },
+        }),
+    } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,
