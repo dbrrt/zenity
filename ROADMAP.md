@@ -12,7 +12,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 002 | Draw the same scene in a browser with WebGPU, benchmarked against three.js | yes |
 | 003 | Roadmap and continuous integration | yes |
 | **Geometry** | | |
-| 004 | Matrix inverses and decomposition, quaternion interpolation, Euler angles | |
+| 004 | Matrix inverses and decomposition, quaternion interpolation, Euler angles | yes |
 | 005 | Boxes, spheres, planes, rays and frustums, with intersection tests | |
 | 006 | Objects outside the view are skipped | |
 | 007 | A general WebGPU bridge, so that new GPU features need no new JavaScript | |

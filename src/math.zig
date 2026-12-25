@@ -39,6 +39,48 @@ pub const Vec3 = extern struct {
         return .init(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
     }
 
+    pub fn length(a: Vec3) f32 {
+        return @sqrt(a.dot(a));
+    }
+
+    pub fn distance(a: Vec3, b: Vec3) f32 {
+        return a.sub(b).length();
+    }
+
+    pub fn lerp(a: Vec3, b: Vec3, t: f32) Vec3 {
+        return a.scale(1 - t).add(b.scale(t));
+    }
+
+    pub fn negate(a: Vec3) Vec3 {
+        return .init(-a.x, -a.y, -a.z);
+    }
+
+    /// Component-wise minimum.
+    pub fn min(a: Vec3, b: Vec3) Vec3 {
+        return .init(@min(a.x, b.x), @min(a.y, b.y), @min(a.z, b.z));
+    }
+
+    /// Component-wise maximum.
+    pub fn max(a: Vec3, b: Vec3) Vec3 {
+        return .init(@max(a.x, b.x), @max(a.y, b.y), @max(a.z, b.z));
+    }
+
+    pub fn toArray(a: Vec3) [3]f32 {
+        return .{ a.x, a.y, a.z };
+    }
+
+    pub fn fromArray(a: [3]f32) Vec3 {
+        return .init(a[0], a[1], a[2]);
+    }
+
+    /// Some unit vector at right angles to `a`, which must not be zero.
+    pub fn perpendicular(a: Vec3) Vec3 {
+        const n = a.normalize();
+        // Crossing with the axis least like `a` avoids a near-zero result.
+        const axis: Vec3 = if (@abs(n.x) < 0.6) .init(1, 0, 0) else .init(0, 1, 0);
+        return n.cross(axis).normalize();
+    }
+
     pub fn maxAbs(a: Vec3) f32 {
         return @max(@abs(a.x), @abs(a.y), @abs(a.z));
     }
@@ -109,6 +151,83 @@ pub const Mat4 = extern struct {
         return out;
     }
 
+    pub fn transpose(m: Mat4) Mat4 {
+        const a: [4][4]f32 = @bitCast(m);
+        var out: [4][4]f32 = undefined;
+        for (&out, 0..) |*col, i| for (col, 0..) |*v, j| {
+            v.* = a[j][i];
+        };
+        return @bitCast(out);
+    }
+
+    /// Null if the matrix flattens space and so cannot be undone.
+    pub fn inverse(m: Mat4) ?Mat4 {
+        // f64 keeps perspective matrices, whose entries differ widely in size, accurate.
+        const f: [4][4]f32 = @bitCast(m);
+        var a: [4][4]f64 = undefined;
+        for (&a, f) |*to, from| for (to, from) |*t, v| {
+            t.* = v;
+        };
+        // 2x2 minors of the first and last pairs of columns.
+        const s0 = a[0][0] * a[1][1] - a[1][0] * a[0][1];
+        const s1 = a[0][0] * a[1][2] - a[1][0] * a[0][2];
+        const s2 = a[0][0] * a[1][3] - a[1][0] * a[0][3];
+        const s3 = a[0][1] * a[1][2] - a[1][1] * a[0][2];
+        const s4 = a[0][1] * a[1][3] - a[1][1] * a[0][3];
+        const s5 = a[0][2] * a[1][3] - a[1][2] * a[0][3];
+        const c5 = a[2][2] * a[3][3] - a[3][2] * a[2][3];
+        const c4 = a[2][1] * a[3][3] - a[3][1] * a[2][3];
+        const c3 = a[2][1] * a[3][2] - a[3][1] * a[2][2];
+        const c2 = a[2][0] * a[3][3] - a[3][0] * a[2][3];
+        const c1 = a[2][0] * a[3][2] - a[3][0] * a[2][2];
+        const c0 = a[2][0] * a[3][1] - a[3][0] * a[2][1];
+        const det = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
+        if (det == 0 or !std.math.isFinite(det)) return null;
+        const adjugate = [4][4]f64{
+            .{
+                a[1][1] * c5 - a[1][2] * c4 + a[1][3] * c3,
+                -a[0][1] * c5 + a[0][2] * c4 - a[0][3] * c3,
+                a[3][1] * s5 - a[3][2] * s4 + a[3][3] * s3,
+                -a[2][1] * s5 + a[2][2] * s4 - a[2][3] * s3,
+            },
+            .{
+                -a[1][0] * c5 + a[1][2] * c2 - a[1][3] * c1,
+                a[0][0] * c5 - a[0][2] * c2 + a[0][3] * c1,
+                -a[3][0] * s5 + a[3][2] * s2 - a[3][3] * s1,
+                a[2][0] * s5 - a[2][2] * s2 + a[2][3] * s1,
+            },
+            .{
+                a[1][0] * c4 - a[1][1] * c2 + a[1][3] * c0,
+                -a[0][0] * c4 + a[0][1] * c2 - a[0][3] * c0,
+                a[3][0] * s4 - a[3][1] * s2 + a[3][3] * s0,
+                -a[2][0] * s4 + a[2][1] * s2 - a[2][3] * s0,
+            },
+            .{
+                -a[1][0] * c3 + a[1][1] * c1 - a[1][2] * c0,
+                a[0][0] * c3 - a[0][1] * c1 + a[0][2] * c0,
+                -a[3][0] * s3 + a[3][1] * s1 - a[3][2] * s0,
+                a[2][0] * s3 - a[2][1] * s1 + a[2][2] * s0,
+            },
+        };
+        var out: [4][4]f32 = undefined;
+        for (&out, adjugate) |*to, from| for (to, from) |*t, v| {
+            t.* = @floatCast(v / det);
+        };
+        const result: Mat4 = @bitCast(out);
+        return if (result.isFinite()) result else null;
+    }
+
+    /// Transforms a position, dividing by w.
+    pub fn transformPoint(m: Mat4, p: Vec3) Vec3 {
+        const v = m.mulVec(.init(p.x, p.y, p.z, 1));
+        return if (v.w == 1) v.xyz() else v.xyz().scale(1 / v.w);
+    }
+
+    /// Transforms a direction, which translation does not affect.
+    pub fn transformDirection(m: Mat4, d: Vec3) Vec3 {
+        return m.mulVec(.init(d.x, d.y, d.z, 0)).xyz();
+    }
+
     pub fn lookAt(eye: Vec3, target: Vec3, up: Vec3) Mat4 {
         const f = target.sub(eye).normalize();
         const s = f.cross(up.normalize()).normalize();
@@ -152,6 +271,100 @@ pub const Quat = extern struct {
     pub fn fromAxisAngle(axis: Vec3, angle: f32) Quat {
         const v = axis.normalize().scale(@sin(angle / 2));
         return .{ .x = v.x, .y = v.y, .z = v.z, .w = @cos(angle / 2) };
+    }
+
+    /// Rotations about X, then Y, then Z, in radians, each about the fixed axes.
+    pub fn fromEuler(angles: Vec3) Quat {
+        const x: Quat = .fromAxisAngle(.init(1, 0, 0), angles.x);
+        const y: Quat = .fromAxisAngle(.init(0, 1, 0), angles.y);
+        const z: Quat = .fromAxisAngle(.init(0, 0, 1), angles.z);
+        return z.mul(y).mul(x);
+    }
+
+    /// The angles that `fromEuler` turns back into this rotation. `y` is within a quarter turn.
+    pub fn toEuler(q: Quat) Vec3 {
+        const n = q.normalize();
+        const sin_y = std.math.clamp(2 * (n.w * n.y - n.z * n.x), -1, 1);
+        if (@abs(sin_y) > 0.99999) {
+            // X and Z turn about the same axis here, so give it all to X.
+            const x = 2 * std.math.atan2(n.x, n.w);
+            return .init(x, std.math.copysign(@as(f32, std.math.pi / 2.0), sin_y), 0);
+        }
+        return .init(
+            std.math.atan2(2 * (n.w * n.x + n.y * n.z), 1 - 2 * (n.x * n.x + n.y * n.y)),
+            std.math.asin(sin_y),
+            std.math.atan2(2 * (n.w * n.z + n.x * n.y), 1 - 2 * (n.y * n.y + n.z * n.z)),
+        );
+    }
+
+    /// From three axes at right angles, each of length 1, that form a right-handed set.
+    pub fn fromAxes(x: Vec3, y: Vec3, z: Vec3) Quat {
+        // Dividing by the largest component keeps every case accurate.
+        const trace = x.x + y.y + z.z;
+        const q: Quat = if (trace > 0)
+            .{ .x = y.z - z.y, .y = z.x - x.z, .z = x.y - y.x, .w = 1 + trace }
+        else if (x.x >= y.y and x.x >= z.z)
+            .{ .x = 1 + x.x - y.y - z.z, .y = x.y + y.x, .z = x.z + z.x, .w = y.z - z.y }
+        else if (y.y >= z.z)
+            .{ .x = x.y + y.x, .y = 1 + y.y - x.x - z.z, .z = y.z + z.y, .w = z.x - x.z }
+        else
+            .{ .x = x.z + z.x, .y = y.z + z.y, .z = 1 + z.z - x.x - y.y, .w = x.y - y.x };
+        return q.normalize();
+    }
+
+    /// Turns -Z towards `forward`, keeping +Y as close to `up` as possible.
+    pub fn lookRotation(forward: Vec3, up: Vec3) Quat {
+        const z = forward.normalize().negate();
+        var x = up.normalize().cross(z);
+        if (x.maxAbs() < 1e-6) x = z.perpendicular();
+        x = x.normalize();
+        return .fromAxes(x, z.cross(x), z);
+    }
+
+    /// The shortest rotation that turns the direction of `from` into that of `to`.
+    pub fn between(from: Vec3, to: Vec3) Quat {
+        const a = from.normalize();
+        const b = to.normalize();
+        const d = a.dot(b);
+        if (d < -0.999999) return .fromAxisAngle(a.perpendicular(), std.math.pi);
+        const c = a.cross(b);
+        return (Quat{ .x = c.x, .y = c.y, .z = c.z, .w = 1 + d }).normalize();
+    }
+
+    pub fn normalize(q: Quat) Quat {
+        const s = 1 / @sqrt(q.lengthSquared());
+        return .{ .x = q.x * s, .y = q.y * s, .z = q.z * s, .w = q.w * s };
+    }
+
+    /// The opposite rotation, if `q` has length 1.
+    pub fn conjugate(q: Quat) Quat {
+        return .{ .x = -q.x, .y = -q.y, .z = -q.z, .w = q.w };
+    }
+
+    pub fn dot(a: Quat, b: Quat) f32 {
+        return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    }
+
+    /// Turns from `a` to `b` at constant speed, the shorter way round. Both must have length 1.
+    pub fn slerp(a: Quat, b: Quat, t: f32) Quat {
+        const d = a.dot(b);
+        const cos = @abs(d);
+        var wa = 1 - t;
+        var wb = t;
+        // Nearly equal rotations would divide by zero, and there a straight line is as good.
+        if (cos < 0.9995) {
+            const angle = std.math.acos(cos);
+            const s = 1 / @sin(angle);
+            wa = @sin(wa * angle) * s;
+            wb = @sin(wb * angle) * s;
+        }
+        if (d < 0) wb = -wb;
+        return (Quat{
+            .x = a.x * wa + b.x * wb,
+            .y = a.y * wa + b.y * wb,
+            .z = a.z * wa + b.z * wb,
+            .w = a.w * wa + b.w * wb,
+        }).normalize();
     }
 
     /// `a.mul(b)` applies `b` first.
@@ -224,4 +437,90 @@ test "perspective maps near to 0 and far to 1" {
     const f = m.mulVec(.init(0, 0, -20, 1));
     try std.testing.expectApproxEqAbs(0, n.z / n.w, 1e-6);
     try std.testing.expectApproxEqAbs(1, f.z / f.w, 1e-6);
+}
+
+fn expectMat4(expected: Mat4, actual: Mat4, tolerance: f32) !void {
+    const e: [16]f32 = @bitCast(expected);
+    const a: [16]f32 = @bitCast(actual);
+    for (e, a) |x, y| try std.testing.expectApproxEqAbs(x, y, tolerance);
+}
+
+/// Equal as rotations: `q` and `-q` turn the same way.
+fn expectRotation(expected: Quat, actual: Quat) !void {
+    try std.testing.expectApproxEqAbs(1, @abs(expected.normalize().dot(actual.normalize())), 1e-5);
+}
+
+test "inverse undoes a matrix, and singular matrices have none" {
+    const view: Mat4 = .lookAt(.init(1, 2, 3), .init(-4, 0, 1), .init(0, 1, 0));
+    const both = Mat4.perspective(1, 1.5, 0.1, 100).mul(view);
+    for ([_]Mat4{ .identity, view, both }) |m| {
+        try expectMat4(.identity, m.inverse().?.mul(m), 1e-4);
+        try expectMat4(.identity, m.mul(m.inverse().?), 1e-4);
+    }
+    var flat = view;
+    flat.cols[1] = flat.cols[0];
+    try std.testing.expectEqual(null, flat.inverse());
+}
+
+test "transpose swaps rows and columns" {
+    var m: Mat4 = .identity;
+    m.cols[3] = .init(1, 2, 3, 1);
+    try std.testing.expectEqual(3, m.transpose().cols[2].w);
+    try std.testing.expectEqual(m, m.transpose().transpose());
+}
+
+test "points are moved by translation and directions are not" {
+    var m: Mat4 = .identity;
+    m.cols[3] = .init(1, 2, 3, 1);
+    try expectVec3(.init(2, 2, 3), m.transformPoint(.init(1, 0, 0)));
+    try expectVec3(.init(1, 0, 0), m.transformDirection(.init(1, 0, 0)));
+    const p: Mat4 = .perspective(1, 1, 0.5, 20);
+    try std.testing.expectApproxEqAbs(1, p.transformPoint(.init(0, 0, -20)).z, 1e-6);
+}
+
+test "Euler angles survive a round trip, also at the poles" {
+    const angles = [_]f32{ -3, -1.2, 0, 0.4, 2.5 };
+    for (angles) |x| for (angles) |z| for ([_]f32{ -std.math.pi / 2.0, -1, 0, 0.7, std.math.pi / 2.0 }) |y| {
+        const q: Quat = .fromEuler(.init(x, y, z));
+        try expectRotation(q, .fromEuler(q.toEuler()));
+    };
+    // X is applied first.
+    const q: Quat = .fromEuler(.init(std.math.pi / 2.0, 0, std.math.pi / 2.0));
+    try expectVec3(.init(0, 0, 1), q.rotate(.init(0, 1, 0)));
+}
+
+test "rotation from axes covers every branch" {
+    for ([_]Quat{
+        .identity,
+        .fromAxisAngle(.init(1, 0.1, 0), 3),
+        .fromAxisAngle(.init(0.1, 1, 0), 3),
+        .fromAxisAngle(.init(0, 0.1, 1), 3),
+    }) |q| {
+        try expectRotation(q, .fromAxes(q.rotate(.init(1, 0, 0)), q.rotate(.init(0, 1, 0)), q.rotate(.init(0, 0, 1))));
+    }
+}
+
+test "look and shortest rotations point the right way" {
+    const directions = [_]Vec3{ .init(1, 0, 0), .init(0, 1, 0), .init(0, -1, 0), .init(1, -2, 3), .init(0, 0, 1) };
+    for (directions) |d| {
+        try expectVec3(d.normalize(), Quat.lookRotation(d, .init(0, 1, 0)).rotate(.init(0, 0, -1)));
+        for (directions) |from| {
+            try expectVec3(d.normalize(), Quat.between(from, d).rotate(from.normalize()));
+            try expectVec3(d.negate().normalize(), Quat.between(from, d.negate()).rotate(from.normalize()));
+        }
+    }
+    const level = Quat.lookRotation(.init(1, -1, 2), .init(0, 1, 0));
+    try std.testing.expectApproxEqAbs(0, level.rotate(.init(1, 0, 0)).y, 1e-6);
+}
+
+test "slerp turns evenly and takes the shorter way" {
+    const axis: Vec3 = .init(1, 2, 3);
+    const a: Quat = .fromAxisAngle(axis, 0.2);
+    const b: Quat = .fromAxisAngle(axis, 1.8);
+    const flipped: Quat = .{ .x = -b.x, .y = -b.y, .z = -b.z, .w = -b.w };
+    for ([_]f32{ 0, 0.25, 0.5, 1 }) |t| {
+        try expectRotation(.fromAxisAngle(axis, 0.2 + 1.6 * t), a.slerp(b, t));
+        try expectRotation(.fromAxisAngle(axis, 0.2 + 1.6 * t), a.slerp(flipped, t));
+    }
+    try expectRotation(a, a.slerp(a, 0.5));
 }

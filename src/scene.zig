@@ -45,6 +45,39 @@ pub const Transform = extern struct {
             .init(p.x, p.y, p.z, 1),
         } };
     }
+
+    /// The transform whose matrix is `m`. Mirroring goes into the X scale. Shear, which a
+    /// transform cannot hold, is lost. Null if `m` flattens space.
+    pub fn fromMatrix(m: Mat4) ?Transform {
+        var x = m.cols[0].xyz();
+        const y = m.cols[1].xyz();
+        const z = m.cols[2].xyz();
+        var s: Vec3 = .init(x.length(), y.length(), z.length());
+        if (s.x == 0 or s.y == 0 or s.z == 0) return null;
+        const volume = x.normalize().dot(y.normalize().cross(z.normalize()));
+        if (@abs(volume) < 1e-6) return null;
+        if (volume < 0) {
+            s.x = -s.x;
+            x = x.negate();
+        }
+        // Straightens the axes in case of shear.
+        const ux = x.normalize();
+        const uz = ux.cross(y).normalize();
+        return .{
+            .translation = m.cols[3].xyz(),
+            .rotation = .fromAxes(ux, uz.cross(ux), uz),
+            .scale = s,
+        };
+    }
+
+    /// Blends positions and scales in a straight line, and rotations at constant speed.
+    pub fn lerp(a: Transform, b: Transform, t: f32) Transform {
+        return .{
+            .translation = a.translation.lerp(b.translation, t),
+            .rotation = a.rotation.slerp(b.rotation, t),
+            .scale = a.scale.lerp(b.scale, t),
+        };
+    }
 };
 
 /// Has a fixed layout so that an instance slice can be uploaded to a GPU as it is.
@@ -187,6 +220,16 @@ test "transform scales, then rotates, then translates" {
     const p = t.matrix().mulVec(.init(1, 0, 0, 1));
     try std.testing.expectApproxEqAbs(10, p.x, 1e-5);
     try std.testing.expectApproxEqAbs(2, p.y, 1e-5);
+}
+
+test "a transform survives conversion to a matrix and back" {
+    const rotation: Quat = .fromAxisAngle(.init(1, 2, 3), 1.1);
+    for ([_]Vec3{ .init(1, 2, 3), .init(-1, 2, 3), .init(1, -2, 3), .init(-1, -2, -0.5) }) |s| {
+        const m = (Transform{ .translation = .init(4, 5, 6), .rotation = rotation, .scale = s }).matrix();
+        const back: [4][4]f32 = @bitCast(Transform.fromMatrix(m).?.matrix());
+        for (@as([4][4]f32, @bitCast(m)), back) |e, a| for (e, a) |x, y| try std.testing.expectApproxEqAbs(x, y, 1e-5);
+    }
+    try std.testing.expectEqual(null, Transform.fromMatrix((Transform{ .scale = .init(1, 0, 1) }).matrix()));
 }
 
 test "instance validation" {
