@@ -49,7 +49,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 036 | Toon shading | yes |
 | 037 | Lines with a width in pixels | yes |
 | 038 | Billboards | yes |
-| 039 | Debug drawing: boxes, axes, grids, spheres | |
+| 039 | Debug drawing: boxes, axes, grids, spheres | yes |
 | 040 | Wireframes | |
 | **Assets** | | |
 | 041 | OBJ models | |
