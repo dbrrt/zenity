@@ -12,6 +12,13 @@ pub const Vec4 = math.Vec4;
 pub const Mat4 = math.Mat4;
 pub const Quat = math.Quat;
 
+pub const geometry = @import("geometry.zig");
+pub const Aabb = geometry.Aabb;
+pub const Sphere = geometry.Sphere;
+pub const Plane = geometry.Plane;
+pub const Ray = geometry.Ray;
+pub const Frustum = geometry.Frustum;
+
 const scene = @import("scene.zig");
 pub const Vertex = scene.Vertex;
 pub const Mesh = scene.Mesh;
@@ -50,6 +57,7 @@ comptime {
 
 test {
     _ = math;
+    _ = geometry;
     _ = scene;
     _ = Framebuffer;
     _ = png;
