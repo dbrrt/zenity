@@ -69,7 +69,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 054 | glTF animations and skins | yes |
 | 055 | Morph targets | yes |
 | 056 | Blending between clips | yes |
-| 057 | Easing and tweens | |
+| 057 | Easing and tweens | yes |
 | 058 | Inverse kinematics | |
 | **Interaction** | | |
 | 059 | Keyboard and mouse in the browser | |
