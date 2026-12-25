@@ -44,6 +44,8 @@ pub const mesh_tools = @import("mesh_tools.zig");
 pub const Framebuffer = @import("Framebuffer.zig");
 pub const Image = @import("Image.zig");
 pub const png = @import("png.zig");
+pub const Model = @import("Model.zig");
+pub const obj = @import("obj.zig");
 
 const raster = @import("raster.zig");
 pub const render = raster.render;
@@ -81,6 +83,8 @@ test {
     _ = Texture;
     _ = Environment;
     _ = LineList;
+    _ = Model;
+    _ = obj;
     _ = @import("finish.zig");
     _ = Graph;
     _ = shapes;

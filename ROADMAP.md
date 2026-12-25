@@ -52,7 +52,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 039 | Debug drawing: boxes, axes, grids, spheres | yes |
 | 040 | Wireframes | yes |
 | **Assets** | | |
-| 041 | OBJ models | |
+| 041 | OBJ models | yes |
 | 042 | OBJ materials | |
 | 043 | glTF and GLB geometry | |
 | 044 | glTF materials and textures | |
