@@ -187,6 +187,7 @@ pub const Renderer = struct {
         const size = [2]u32{ texture.width, texture.height };
         const handle = try js.create(gpa, "createTexture", .{
             .size = size,
+            .mipLevelCount = texture.levels,
             .format = switch (texture.encoding) {
                 .srgb => "rgba8unorm-srgb",
                 .linear => "rgba8unorm",
@@ -194,11 +195,15 @@ pub const Renderer = struct {
             .usage = js.texture_usage.texture_binding | js.texture_usage.copy_dst,
         });
         errdefer js.release(handle);
-        try js.writeTexture(gpa, .{
-            .to = .{ .texture = handle },
-            .layout = .{ .bytesPerRow = texture.width * 4 },
-            .size = size,
-        }, std.mem.sliceAsBytes(texture.pixels));
+        for (0..texture.levels) |i| {
+            const level = texture.level(@intCast(i));
+            const pixels = texture.pixels[level.start..][0 .. @as(usize, level.width) * level.height];
+            try js.writeTexture(gpa, .{
+                .to = .{ .texture = handle, .mipLevel = i },
+                .layout = .{ .bytesPerRow = level.width * 4 },
+                .size = .{ level.width, level.height },
+            }, std.mem.sliceAsBytes(pixels));
+        }
         return .{ .texture = handle, .view = try js.createView(gpa, handle, .{}) };
     }
 
@@ -210,6 +215,7 @@ pub const Renderer = struct {
             entry.value_ptr.* = try js.create(r.gpa, "createSampler", .{
                 .magFilter = @tagName(key.filter),
                 .minFilter = @tagName(key.filter),
+                .mipmapFilter = @tagName(key.filter),
                 .addressModeU = modes[@intFromEnum(key.wrap_u)],
                 .addressModeV = modes[@intFromEnum(key.wrap_v)],
             });

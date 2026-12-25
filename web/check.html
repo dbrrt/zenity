@@ -55,7 +55,7 @@
       const name = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.check_name(), wasm.check_name_len()));
       const pass = different >= 0 && different <= limit * 320 * 240;
       ok &&= pass;
-      print(`${pass ? "ok  " : "FAIL"} ${name}${batched ? " (batch)" : ""}: ${different} of ${320 * 240} pixels differ`);
+      print(`${pass ? "ok  " : "FAIL"} ${name}${batched ? " (batch)" : ""}: ${different} of ${320 * 240} pixels differ by over ${wasm.check_tolerance()}, at most by ${wasm.check_largest()}`);
     }
     await app.device.queue.onSubmittedWorkDone();
     if (app.error) throw app.error;

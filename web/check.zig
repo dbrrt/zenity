@@ -42,6 +42,10 @@ const linear_material: zenity.Material = .{ .color_texture = &linear_texture };
 const nearest_material: zenity.Material = .{ .color_texture = &nearest_texture };
 const wrapped_material: zenity.Material = .{ .color_texture = &wrapped_texture };
 
+/// Filled in by `App.init`.
+var small_texture: zenity.Texture = undefined;
+const small_material: zenity.Material = .{ .color_texture = &small_texture };
+
 /// Texture coordinates from -1 to 2.
 const wide_plane: zenity.Mesh = .{
     .vertices = &.{
@@ -53,7 +57,10 @@ const wide_plane: zenity.Mesh = .{
     .triangles = plane.triangles,
 };
 
-const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize = null }{
+/// `tolerance` is the difference that counts, out of 255. It is higher where GPUs may choose their
+/// precision, as in how far to blend between the sizes of a texture. `drawn` is how many instances
+/// are in view.
+const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize = null, tolerance: u8 = 2 }{
     .{ .name = "empty", .scene = .{ .camera = camera, .background = background } },
     .{ .name = "unlit", .scene = .{ .camera = camera, .instances = &.{.{ .mesh = &cube, .color = .init(0.5, 0.2, 0.9) }} } },
     .{ .name = "mixed meshes", .scene = .{
@@ -99,6 +106,14 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
             .{ .mesh = &cube, .material = &linear_material, .transform = .{ .translation = .init(-1.2, 0.8, 0.5), .rotation = tilt } },
             .{ .mesh = &cube, .material = &nearest_material, .color = .init(1, 0.7, 0.7), .transform = .{ .translation = .init(1.2, 0.8, 0.5), .rotation = tilt } },
             .{ .mesh = &cube, .transform = .{ .translation = .init(0, 0.5, -1) } },
+        },
+    } },
+    .{ .name = "mipmaps", .tolerance = 8, .scene = .{
+        .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
+        .background = background,
+        .instances = &.{
+            .{ .mesh = &wide_plane, .material = &small_material, .transform = .{ .scale = .init(8, 1, 20), .translation = .init(0, 0, -5) } },
+            .{ .mesh = &cube, .material = &small_material, .transform = .{ .translation = .init(0, 1.5, -9), .rotation = tilt } },
         },
     } },
     .{ .name = "orthographic", .scene = .{
@@ -171,7 +186,10 @@ const App = struct {
         try renderer.addMesh(&wide_plane);
         try renderer.addTexture(&linear_texture);
         renderer.removeTexture(&linear_texture);
-        for ([_]*const zenity.Texture{ &linear_texture, &nearest_texture, &wrapped_texture }) |t| try renderer.addTexture(t);
+        var large: [128 * 64][4]u8 = undefined;
+        for (&large, 0..) |*p, i| p.* = pattern_pixels[(i / 128 / 8) * 16 + i % 128 / 8];
+        small_texture = try (zenity.Texture{ .width = 128, .height = 64, .pixels = &large }).withMipmaps(gpa);
+        for ([_]*const zenity.Texture{ &small_texture, &linear_texture, &nearest_texture, &wrapped_texture }) |t| try renderer.addTexture(t);
         if (renderer.addMesh(&cube)) |_| return error.DuplicateAccepted else |err| {
             if (err != error.MeshAlreadyAdded) return err;
         }
@@ -220,15 +238,28 @@ export fn check_pixels() [*]u8 {
     return @ptrCast(&pixels);
 }
 
-/// Number of pixels that differ from the CPU renderer by more than 2 levels, or -1 on failure.
+/// Number of pixels that differ from the CPU renderer by more than the scene's tolerance, or -1 on
+/// failure.
 export fn check_compare() i32 {
     zenity.render(&reference, scenes[current].scene) catch return -1;
     var count: i32 = 0;
+    largest = 0;
     for (reference.pixels, pixels) |a, b| {
-        for (a, b) |x, y| if (@max(x, y) - @min(x, y) > 2) {
-            count += 1;
-            break;
-        };
+        var difference: u8 = 0;
+        for (a, b) |x, y| difference = @max(difference, @max(x, y) - @min(x, y));
+        largest = @max(largest, difference);
+        if (difference > scenes[current].tolerance) count += 1;
     }
     return count;
+}
+
+var largest: u8 = 0;
+
+/// The largest difference that the last `check_compare` saw, out of 255.
+export fn check_largest() u32 {
+    return largest;
+}
+
+export fn check_tolerance() u32 {
+    return scenes[current].tolerance;
 }

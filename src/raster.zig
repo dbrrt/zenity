@@ -253,6 +253,16 @@ fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
         o.* = corner.varyings * splat(1 / w);
     }
 
+    // How each corner's weight changes from one pixel to the next.
+    var weight_dx: [3]f32 = undefined;
+    var weight_dy: [3]f32 = undefined;
+    for (&weight_dx, &weight_dy, edges) |*dx, *dy, e| {
+        dx.* = @floatCast(@as(f64, @floatFromInt(-e.dy * subpixels)) * inv_area);
+        dy.* = @floatCast(@as(f64, @floatFromInt(e.dx * subpixels)) * inv_area);
+    }
+    const uv_dx = uvStep(over_w, inv_w, weight_dx);
+    const uv_dy = uvStep(over_w, inv_w, weight_dy);
+
     var y = y0;
     while (y < y1) : (y += 1) {
         var e = [3]i64{ edges[0].row, edges[1].row, edges[2].row };
@@ -270,13 +280,31 @@ fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
                     const varyings = (over_w[0] * splat(@floatCast(a)) +
                         over_w[1] * splat(@floatCast(b)) +
                         over_w[2] * splat(@floatCast(c))) * splat(w);
-                    fb.pixels[i] = Framebuffer.encode(shading.shade(paint.lighting, paint.material, paint.tint, toSurface(varyings)));
+                    const surface = toSurface(varyings);
+                    // The derivative of a quotient: u is (u/w) / (1/w), and both change evenly.
+                    const footprint: shading.Footprint = .{
+                        .ddx = .{ (uv_dx[0] - surface.uv[0] * uv_dx[2]) * w, (uv_dx[1] - surface.uv[1] * uv_dx[2]) * w },
+                        .ddy = .{ (uv_dy[0] - surface.uv[0] * uv_dy[2]) * w, (uv_dy[1] - surface.uv[1] * uv_dy[2]) * w },
+                    };
+                    fb.pixels[i] = Framebuffer.encode(shading.shade(paint.lighting, paint.material, paint.tint, surface, footprint));
                 }
             }
             for (&e, edges) |*value, edge| value.* -= edge.dy * subpixels;
         }
         for (&edges) |*edge| edge.row += edge.dx * subpixels;
     }
+}
+
+/// The change of u/w, v/w and 1/w when the corners' weights change by `weights`.
+fn uvStep(over_w: [3]Varyings, inv_w: [3]f64, weights: [3]f32) [3]f32 {
+    var out: [3]f32 = @splat(0);
+    for (over_w, inv_w, weights) |o, iw, weight| {
+        const uv = toSurface(o).uv;
+        out[0] += uv[0] * weight;
+        out[1] += uv[1] * weight;
+        out[2] += @as(f32, @floatCast(iw)) * weight;
+    }
+    return out;
 }
 
 // Tests
@@ -599,6 +627,31 @@ test "texture coordinates are perspective-correct" {
     // Height on screen is 1/distance, so the border is a fifth of the way down the lower half.
     try expectPixel(fb, 100, 100 + 18, .one);
     try expectPixel(fb, 100, 100 + 21, .zero);
+}
+
+test "distant textures use smaller sizes" {
+    // A fine checkerboard on a floor, which would flicker between black and white in the distance.
+    var pixels: [64 * 64][4]u8 = undefined;
+    for (&pixels, 0..) |*p, i| p.* = if ((i % 64 + i / 64) % 2 == 0) @splat(255) else .{ 0, 0, 0, 255 };
+    const plain: Texture = .{ .width = 64, .height = 64, .pixels = &pixels };
+    const mipmapped = try plain.withMipmaps(testing.allocator);
+    defer testing.allocator.free(mipmapped.pixels);
+    for ([_]Texture{ plain, mipmapped }, [_]bool{ false, true }) |texture, smooth| {
+        const material: scene_mod.Material = .{ .color_texture = &texture };
+        var fb = try renderTest(64, .{ .camera = front_camera, .instances = &.{.{
+            .mesh = &meshes.plane,
+            .material = &material,
+            .transform = .{ .translation = .init(0, -1, -15), .scale = .init(30, 1, 30) },
+        }} });
+        defer fb.deinit(testing.allocator);
+        var low: u8 = 255;
+        var high: u8 = 0;
+        for (20..44) |x| {
+            low = @min(low, fb.pixel(@intCast(x), 35)[0]);
+            high = @max(high, fb.pixel(@intCast(x), 35)[0]);
+        }
+        try testing.expectEqual(smooth, high - low < 10);
+    }
 }
 
 test "empty scenes and collapsed objects leave the background" {
