@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Vec3 = @import("math.zig").Vec3;
 const scene = @import("scene.zig");
 const Mesh = scene.Mesh;
 const Material = scene.Material;
@@ -16,7 +17,7 @@ const Model = @This();
 arena: std.heap.ArenaAllocator.State,
 meshes: []const Mesh = &.{},
 materials: []const Material = &.{},
-textures: []const Texture = &.{},
+textures: []const *const Texture = &.{},
 /// Parents come before their children.
 nodes: []const Node = &.{},
 parts: []const Part = &.{},
@@ -36,6 +37,7 @@ pub const Part = struct {
     mesh: *const Mesh,
     /// Points into `materials`.
     material: ?*const Material = null,
+    color: Vec3 = .one,
 };
 
 pub const ReadError = error{
@@ -61,7 +63,7 @@ pub fn addTo(m: Model, gpa: Allocator, graph: *Graph, parent: ?Graph.Id) Allocat
         id.* = try graph.add(if (node.parent) |p| ids[p] else parent, .{ .name = node.name, .transform = node.transform });
         added += 1;
     }
-    for (m.parts) |p| _ = try graph.add(ids[p.node], .{ .mesh = p.mesh, .material = p.material });
+    for (m.parts) |p| _ = try graph.add(ids[p.node], .{ .mesh = p.mesh, .material = p.material, .color = p.color });
     return ids;
 }
 
@@ -93,7 +95,6 @@ pub fn bounds(placed: []const scene.Instance) ?geometry.Aabb {
 }
 
 const testing = std.testing;
-const Vec3 = @import("math.zig").Vec3;
 
 fn placeAll(gpa: Allocator) !void {
     const material: Material = .{};

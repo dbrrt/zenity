@@ -53,7 +53,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 040 | Wireframes | yes |
 | **Assets** | | |
 | 041 | OBJ models | yes |
-| 042 | OBJ materials | |
+| 042 | OBJ materials | yes |
 | 043 | glTF and GLB geometry | |
 | 044 | glTF materials and textures | |
 | 045 | JPEG decoding | |

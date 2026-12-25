@@ -6,16 +6,28 @@ const Vec3 = @import("math.zig").Vec3;
 const scene = @import("scene.zig");
 const Vertex = scene.Vertex;
 const Model = @import("Model.zig");
+const Files = @import("Files.zig");
+const TextureCache = @import("TextureCache.zig");
+const mtl = @import("mtl.zig");
+
+pub const Options = struct {
+    /// Where material libraries and textures are. Without it there are no materials.
+    files: ?Files = null,
+    /// What to do about files, and materials, that cannot be found.
+    missing: TextureCache.Missing = .ignore,
+};
+
+pub const Error = TextureCache.Error;
 
 /// The caller owns the result. Curves and points are left out. Polygons must be convex.
-pub fn read(gpa: Allocator, bytes: []const u8) Model.ReadError!Model {
+pub fn read(gpa: Allocator, bytes: []const u8, options: Options) Error!Model {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer arena.deinit();
     var temp: std.heap.ArenaAllocator = .init(gpa);
     defer temp.deinit();
     var reader: Reader = .{ .temp = temp.allocator() };
     try reader.readAll(bytes);
-    return reader.finish(&arena);
+    return reader.finish(&arena, options);
 }
 
 const Reader = struct {
@@ -29,13 +41,20 @@ const Reader = struct {
     triangles: std.ArrayList(Triangle) = .empty,
     /// Names of objects and groups that have faces.
     names: std.ArrayList([]const u8) = .empty,
+    libraries: std.ArrayList([]const u8) = .empty,
+    material: ?[]const u8 = null,
+    part: u32 = 0,
+    /// Whether `part` fits `name` and `material`.
+    part_known: bool = false,
+    parts: std.ArrayList(Part) = .empty,
     name: []const u8 = "",
     /// Whether `name` is the last of `names`.
     name_used: bool = false,
     smooth: u32 = 0,
 
     const Corner = struct { position: u32, uv: ?u32, normal: ?u32 };
-    const Triangle = struct { corners: [3]Corner, smooth: u32, name: u32 };
+    const Triangle = struct { corners: [3]Corner, smooth: u32, part: u32 };
+    const Part = struct { name: u32, material: ?[]const u8 };
 
     fn readAll(r: *Reader, bytes: []const u8) Model.ReadError!void {
         var text = bytes;
@@ -86,6 +105,11 @@ const Reader = struct {
                 if (!std.mem.eql(u8, name, r.name)) r.name_used = false;
                 r.name = name;
             },
+            .usemtl => {
+                r.material = std.mem.trim(u8, words.rest(), " \t");
+                r.part_known = false;
+            },
+            .mtllib => try r.libraries.append(r.temp, std.mem.trim(u8, words.rest(), " \t")),
             .s => {
                 const word = words.next() orelse return error.InvalidModel;
                 r.smooth = if (std.mem.eql(u8, word, "off")) 0 else std.fmt.parseInt(u32, word, 10) catch return error.InvalidModel;
@@ -98,17 +122,35 @@ const Reader = struct {
                 if (!r.name_used) {
                     try r.names.append(r.temp, r.name);
                     r.name_used = true;
+                    r.part_known = false;
                 }
+                if (!r.part_known) try r.findPart();
                 for (1..corners.len - 1) |i| try r.triangles.append(r.temp, .{
                     .corners = .{ corners[0], corners[i], corners[i + 1] },
                     .smooth = r.smooth,
-                    .name = @intCast(r.names.items.len - 1),
+                    .part = r.part,
                 });
             },
         }
     }
 
-    const Statement = enum { v, vt, vn, o, g, s, f };
+    const Statement = enum { v, vt, vn, o, g, s, f, usemtl, mtllib };
+
+    fn findPart(r: *Reader) Allocator.Error!void {
+        const name: u32 = @intCast(r.names.items.len - 1);
+        r.part_known = true;
+        // Parts of the current name are at the end.
+        var i = r.parts.items.len;
+        while (i > 0 and r.parts.items[i - 1].name == name) {
+            i -= 1;
+            r.part = @intCast(i);
+            const other = r.parts.items[i].material;
+            if (r.material == null and other == null) return;
+            if (r.material != null and other != null and std.mem.eql(u8, r.material.?, other.?)) return;
+        }
+        r.part = @intCast(r.parts.items.len);
+        try r.parts.append(r.temp, .{ .name = name, .material = r.material });
+    }
 
     fn readFloats(words: *std.mem.TokenIterator(u8, .any), out: []f32) Model.ReadError!usize {
         var n: usize = 0;
@@ -164,7 +206,7 @@ const Reader = struct {
         return out;
     }
 
-    fn finish(r: *Reader, arena: *std.heap.ArenaAllocator) Model.ReadError!Model {
+    fn finish(r: *Reader, arena: *std.heap.ArenaAllocator, options: Options) Error!Model {
         const gpa = arena.allocator();
         const smooth = try r.smoothNormals();
 
@@ -174,10 +216,10 @@ const Reader = struct {
             triangles: std.ArrayList([3]u32) = .empty,
             known: std.AutoHashMapUnmanaged(Key, u32) = .empty,
         };
-        const building = try r.temp.alloc(Building, r.names.items.len);
+        const building = try r.temp.alloc(Building, r.parts.items.len);
         @memset(building, .{});
         for (r.triangles.items, 0..) |t, number| {
-            const b = &building[t.name];
+            const b = &building[t.part];
             const flat = r.faceNormal(t);
             var out: [3]u32 = undefined;
             for (&out, t.corners) |*o, c| {
@@ -206,15 +248,31 @@ const Reader = struct {
             try b.triangles.append(gpa, out);
         }
 
-        const meshes = try gpa.alloc(scene.Mesh, building.len);
-        const nodes = try gpa.alloc(Model.Node, building.len);
-        const parts = try gpa.alloc(Model.Part, building.len);
-        for (building, meshes, nodes, parts, 0..) |*b, *mesh, *node, *part, i| {
-            mesh.* = .{ .vertices = b.vertices.items, .triangles = b.triangles.items };
-            node.* = .{ .name = try gpa.dupe(u8, r.names.items[i]) };
-            part.* = .{ .node = @intCast(i), .mesh = mesh };
+        var textures: TextureCache = .{ .gpa = gpa, .temp = r.temp, .files = options.files, .missing = options.missing };
+        var named: std.ArrayList(mtl.Named) = .empty;
+        for (r.libraries.items) |library| {
+            const bytes = try TextureCache.readFile(r.temp, options.files, options.missing, library) orelse continue;
+            try mtl.read(r.temp, bytes, &textures, &named);
         }
-        return .{ .arena = arena.state, .meshes = meshes, .nodes = nodes, .parts = parts };
+        const materials = try gpa.alloc(scene.Material, named.items.len);
+        for (materials, named.items) |*to, from| to.* = from.material;
+
+        const meshes = try gpa.alloc(scene.Mesh, building.len);
+        const nodes = try gpa.alloc(Model.Node, r.names.items.len);
+        for (nodes, r.names.items) |*node, name| node.* = .{ .name = try gpa.dupe(u8, name) };
+        const parts = try gpa.alloc(Model.Part, building.len);
+        for (building, meshes, parts, r.parts.items) |*b, *mesh, *part, from| {
+            mesh.* = .{ .vertices = b.vertices.items, .triangles = b.triangles.items };
+            part.* = .{ .node = from.name, .mesh = mesh };
+            const name = from.material orelse continue;
+            for (named.items, materials) |known, *material| {
+                if (!std.mem.eql(u8, known.name, name)) continue;
+                part.material = material;
+                part.color = known.color;
+                break;
+            } else if (options.missing == .fail) return error.InvalidModel;
+        }
+        return .{ .arena = arena.state, .meshes = meshes, .nodes = nodes, .parts = parts, .materials = materials, .textures = try textures.textures() };
     }
 };
 
@@ -238,7 +296,7 @@ const two_objects =
 ;
 
 fn readTwo(gpa: Allocator) !void {
-    const m = try read(gpa, two_objects);
+    const m = try read(gpa, two_objects, .{});
     defer m.deinit(gpa);
     try testing.expectEqual(2, m.meshes.len);
     try testing.expectEqualStrings("second one", m.nodes[m.parts[1].node].name);
@@ -261,10 +319,10 @@ test "smoothing groups" {
     // Two sides of a roof.
     const points = "v 0 0 1\nv 0 0 -1\nv 1 -1 0\nv -1 -1 0\n";
     const faces = "f 1 3 2\nf 1 2 4\n";
-    const flat = try read(testing.allocator, points ++ faces);
+    const flat = try read(testing.allocator, points ++ faces, .{});
     defer flat.deinit(testing.allocator);
     try testing.expectEqual(6, flat.meshes[0].vertices.len);
-    const smooth = try read(testing.allocator, points ++ "s 1\n" ++ faces);
+    const smooth = try read(testing.allocator, points ++ "s 1\n" ++ faces, .{});
     defer smooth.deinit(testing.allocator);
     try testing.expectEqual(4, smooth.meshes[0].vertices.len);
     try testing.expect(smooth.meshes[0].vertices[0].normal.distance(.init(0, 1, 0)) < 1e-6);
@@ -272,9 +330,79 @@ test "smoothing groups" {
 
 test "damaged files are refused" {
     for ([_][]const u8{ "v 1 2", "v 1 2 x", "v nan 0 0", "f 1 2 3", "v 0 0 0\nf 1 1", "v 0 0 0\nf 0 1 1", "v 0 0 0\nf 1/1 1 1", "vn 1 0", "s x" }) |text| {
-        try testing.expectError(error.InvalidModel, read(testing.allocator, text));
+        try testing.expectError(error.InvalidModel, read(testing.allocator, text, .{}));
     }
-    const empty = try read(testing.allocator, "");
+    const empty = try read(testing.allocator, "", .{});
     defer empty.deinit(testing.allocator);
     try testing.expectEqual(0, empty.parts.len);
+}
+
+const test_library =
+    \\newmtl shiny red
+    \\Kd 0.8 0.1 0
+    \\Ks 0.5 0.5 0.5
+    \\Ns 98
+    \\map_Kd -s 2 2 -clamp on textures/pic one.png
+    \\map_d textures/pic one.png
+    \\newmtl glass
+    \\d 0.25
+    \\Ke 0 2 0
+    \\newmtl metal
+    \\Pm 1
+    \\Pr 0.3
+    \\norm -bm 0.5 textures\pic one.png
+;
+const with_materials =
+    \\mtllib a.mtl
+    \\v 0 0 0
+    \\v 1 0 0
+    \\v 1 1 0
+    \\usemtl shiny red
+    \\f 1 2 3
+    \\usemtl glass
+    \\f 1 2 3
+    \\usemtl shiny red
+    \\f 1 2 3
+    \\usemtl metal
+    \\f 1 2 3
+;
+const material_files: Files.Memory = .{ .entries = &.{
+    .{ .name = "a.mtl", .bytes = test_library },
+    .{ .name = "textures/pic one.png", .bytes = @embedFile("testdata/png/rgb8.png") },
+} };
+
+fn readMaterials(gpa: Allocator) !void {
+    const m = try read(gpa, with_materials, .{ .files = material_files.files(), .missing = .fail });
+    defer m.deinit(gpa);
+    try testing.expectEqual(1, m.nodes.len);
+    try testing.expectEqual(3, m.parts.len);
+    try testing.expectEqual(2, m.parts[0].mesh.triangles.len);
+    try testing.expectEqual(Vec3.init(0.8, 0.1, 0), m.parts[0].color);
+    const red = m.parts[0].material.?;
+    try testing.expectEqual(.physical, red.shading);
+    try testing.expectApproxEqAbs(0.376, red.roughness, 0.001);
+    try testing.expectEqual(.clamp, red.color_texture.?.wrap_u);
+    try testing.expect(red.color_texture.?.levels > 1);
+    try testing.expect(red.alpha == .cutout);
+    const glass = m.parts[1].material.?;
+    try testing.expect(glass.alpha == .blend and glass.opacity == 0.25 and glass.shading == .matt and glass.emissive.y == 2);
+    const metal = m.parts[2].material.?;
+    try testing.expect(metal.metallic == 1 and metal.roughness == 0.3 and metal.normal_scale == 0.5);
+    try testing.expectEqual(.linear, metal.normal_texture.?.encoding);
+    // One image, used in two ways.
+    try testing.expectEqual(2, m.textures.len);
+    for (m.materials) |each| try each.validate();
+}
+
+test "materials and their textures" {
+    try testing.checkAllAllocationFailures(testing.allocator, readMaterials, .{});
+}
+
+test "missing files are ignored unless the caller objects" {
+    const m = try read(testing.allocator, with_materials, .{});
+    defer m.deinit(testing.allocator);
+    try testing.expectEqual(null, m.parts[0].material);
+    try testing.expectError(error.FileNotFound, read(testing.allocator, with_materials, .{ .missing = .fail }));
+    const only_library: Files.Memory = .{ .entries = material_files.entries[0..1] };
+    try testing.expectError(error.FileNotFound, read(testing.allocator, with_materials, .{ .files = only_library.files(), .missing = .fail }));
 }
