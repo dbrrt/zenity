@@ -25,6 +25,9 @@ struct Frame {
     point_lights: array<PointLight, 32>,
 }
 
+// max_light in finish.zig.
+const MAX_LIGHT = 65000.0;
+
 struct Shadow {
     matrix: mat4x4f,
     texel: f32,
@@ -198,7 +201,7 @@ fn bend_normal(normal: vec3f, world: vec3f, uv: vec2f) -> vec3f {
 
 fn finish(color: vec3f, alpha: f32, world: vec3f) -> vec4f {
     let x = distance(world, frame.position) * frame.fog_density;
-    return vec4f(mix(frame.fog_color.rgb, color, exp(-x * x)), alpha);
+    return vec4f(min(mix(frame.fog_color.rgb, color, exp(-x * x)), vec3f(MAX_LIGHT)), alpha);
 }
 
 // See Map in shadows.zig.
@@ -291,7 +294,8 @@ fn sky_vertex(@builtin(vertex_index) i: u32) -> SkyOut {
 @fragment
 fn sky_fragment(in: SkyOut) -> @location(0) vec4f {
     let uv = environment_uv(normalize(in.direction));
-    return vec4f(textureSampleLevel(environment, environment_sampler, uv, 0.0).rgb * frame.sky_intensity, 1.0);
+    let color = textureSampleLevel(environment, environment_sampler, uv, 0.0).rgb * frame.sky_intensity;
+    return vec4f(min(color, vec3f(MAX_LIGHT)), 1.0);
 }
 
 struct ShadowOut {

@@ -13,6 +13,7 @@ const Instance = scene_mod.Instance;
 const Framebuffer = @import("Framebuffer.zig");
 const shading = @import("shading.zig");
 const shadows = @import("shadows.zig");
+const finish = @import("finish.zig");
 const Surface = shading.Surface;
 
 pub const RenderError = error{
@@ -20,6 +21,8 @@ pub const RenderError = error{
     InvalidLight,
     /// The brightness or rotation of the surroundings is out of range.
     InvalidEnvironment,
+    /// The exposure is negative or not finite.
+    InvalidFinish,
     /// The density is negative or not finite.
     InvalidFog,
     /// The area or the map has an unusable size.
@@ -66,34 +69,51 @@ pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderErro
 
     const samples: []const [2]i64 = if (scene.antialias) &four_samples else &one_sample;
     const sampled = @as(usize, fb.width) * fb.height * samples.len;
-    const sample_pixels = try gpa.alloc(Framebuffer.Pixel, if (scene.antialias) sampled else 0);
+    const sample_pixels = try gpa.alloc(Framebuffer.Pixel, if (scene.antialias and scene.finish == null) sampled else 0);
     defer gpa.free(sample_pixels);
-    const sample_depth = try gpa.alloc(f32, sample_pixels.len);
+    const sample_depth = try gpa.alloc(f32, if (scene.antialias) sampled else 0);
     defer gpa.free(sample_depth);
+    const light = try gpa.alloc(Vec3, if (scene.finish != null) sampled else 0);
+    defer gpa.free(light);
 
     fb.clear(scene.background);
     @memset(sample_pixels, Framebuffer.encode(scene.background));
     @memset(sample_depth, std.math.inf(f32));
+    @memset(light, scene.background.min(.splat(finish.max_light)));
     const lighting: shading.Lighting = .init(scene, list, maps[0..list.len]);
     const target: Target = .{
         .width = fb.width,
         .height = fb.height,
         .depth = if (scene.antialias) sample_depth else fb.depth,
-        .pixels = if (scene.antialias) sample_pixels else fb.pixels,
+        .colors = if (scene.finish != null)
+            .{ .linear = light }
+        else
+            .{ .encoded = if (scene.antialias) sample_pixels else fb.pixels },
         .samples = samples,
     };
     for (arranged.instances[0..arranged.solid_count]) |instance| drawInstance(target, lighting, view_proj, instance);
     if (scene.surroundings) |s| drawSky(target, s, scene.camera.rays(aspect));
     for (arranged.instances[arranged.solid_count..]) |instance| drawInstance(target, lighting, view_proj, instance);
-    if (scene.antialias) resolve(fb, sample_pixels, sample_depth);
+    if (scene.antialias) {
+        for (fb.depth, 0..) |*d, i| d.* = std.mem.min(f32, sample_depth[i * samples.len ..][0..samples.len]);
+        if (scene.finish == null) resolve(fb.pixels, sample_pixels);
+    }
+    if (scene.finish) |f| {
+        const n = samples.len;
+        for (0..fb.pixels.len) |i| {
+            var sum: Vec3 = .zero;
+            for (light[i * n ..][0..n]) |c| sum = sum.add(c);
+            light[i] = sum.scale(1 / @as(f32, @floatFromInt(n)));
+        }
+        finish.apply(f, light[0..fb.pixels.len], fb.pixels);
+    }
 }
 
-/// Averages the samples of each pixel, and keeps the depth of the nearest.
-fn resolve(fb: *Framebuffer, pixels: []const Framebuffer.Pixel, depth: []const f32) void {
+/// Averages the samples of each pixel.
+fn resolve(pixels: []Framebuffer.Pixel, samples: []const Framebuffer.Pixel) void {
     const n = four_samples.len;
-    for (fb.pixels, fb.depth, 0..) |*pixel, *d, i| {
-        const colors = pixels[i * n ..][0..n];
-        d.* = std.mem.min(f32, depth[i * n ..][0..n]);
+    for (pixels, 0..) |*pixel, i| {
+        const colors = samples[i * n ..][0..n];
         pixel.* = colors[0];
         for (colors[1..]) |c| {
             if (@as(u32, @bitCast(c)) != @as(u32, @bitCast(colors[0]))) break;
@@ -114,9 +134,9 @@ fn drawSky(target: Target, surroundings: scene_mod.Surroundings, rays: [3]Vec3) 
         const sx = (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(target.width)) * 2 - 1;
         const sy = 1 - (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(target.height)) * 2;
         const d = rays[0].scale(sx).add(rays[1].scale(sy)).add(rays[2]);
-        const color = Framebuffer.encode(shading.sky(surroundings, d));
-        for (target.pixels.?[first..][0..n], depth) |*pixel, z| {
-            if (z == std.math.inf(f32)) pixel.* = color;
+        const color = shading.sky(surroundings, d);
+        for (depth, first..) |z, i| {
+            if (z == std.math.inf(f32)) target.colors.?.set(i, color);
         }
     };
 }
@@ -124,21 +144,46 @@ fn drawSky(target: Target, surroundings: scene_mod.Surroundings, rays: [3]Vec3) 
 /// Draws the depth of everything that `shadow`'s light sees into `depth`.
 fn drawShadow(gpa: std.mem.Allocator, scene: Scene, shadow: shadows.Shadow, arranger: *Arranger, depth: []f32) RenderError!void {
     @memset(depth, 1);
-    const target: Target = .{ .width = scene.shadow_map_size, .height = scene.shadow_map_size, .depth = depth, .pixels = null, .samples = &one_sample };
+    const target: Target = .{ .width = scene.shadow_map_size, .height = scene.shadow_map_size, .depth = depth, .colors = null, .samples = &one_sample };
     const view = shadow.camera.view(1) catch return error.InvalidShadow;
     const casters = try arranger.arrange(gpa, view, MeshBounds{}, scene.instances);
     for (casters.instances[0..casters.solid_count]) |instance| drawInstance(target, null, shadow.projection.matrix, instance);
 }
 
-/// What to draw to. Without `pixels`, only depth is drawn, for shadows.
+/// What to draw to. Without `colors`, only depth is drawn, for shadows.
 const Target = struct {
     width: u32,
     height: u32,
     depth: []f32,
-    pixels: ?[]Framebuffer.Pixel,
+    colors: ?Colors,
     /// Where coverage and depth are tested in each pixel. Each has its own depth and colour, one
     /// after another.
     samples: []const [2]i64,
+};
+
+const Colors = union(enum) {
+    /// As they are shown.
+    encoded: []Framebuffer.Pixel,
+    linear: []Vec3,
+
+    fn get(c: Colors, i: usize) Vec3 {
+        return switch (c) {
+            .encoded => |pixels| Framebuffer.decode(pixels[i]),
+            .linear => |light| light[i],
+        };
+    }
+
+    fn set(c: Colors, i: usize, color: Vec3) void {
+        switch (c) {
+            .encoded => |pixels| pixels[i] = Framebuffer.encode(color),
+            .linear => |light| light[i] = color.min(.splat(finish.max_light)),
+        }
+    }
+
+    /// Cuts off what the image cannot hold. GPUs do this before blending too.
+    fn limit(c: Colors, color: Vec3) Vec3 {
+        return color.min(.splat(if (c == .encoded) 1 else finish.max_light));
+    }
 };
 
 /// In fixed-point units from the top left of a pixel.
@@ -341,7 +386,7 @@ fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
 
     var area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x);
     const front = area > 0;
-    if (area == 0 or !(front or paint.material.double_sided or target.pixels == null)) return;
+    if (area == 0 or !(front or paint.material.double_sided or target.colors == null)) return;
     if (!front) {
         std.mem.swap(ClipVertex, &v[1], &v[2]);
         std.mem.swap(Point, &p[1], &p[2]);
@@ -441,7 +486,7 @@ fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
                 .along_u = along[0],
                 .along_v = along[1],
             };
-            const pixels = target.pixels orelse {
+            const colors = target.colors orelse {
                 if (shading.alphaAt(paint.material, surface, footprint) != null) target.depth[first] = depths[0];
                 continue :columns;
             };
@@ -449,12 +494,10 @@ fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
             for (visible[0..target.samples.len], depths[0..target.samples.len], first..) |seen, depth, i| {
                 if (!seen) continue;
                 if (paint.material.alpha == .blend) {
-                    const behind = Framebuffer.decode(pixels[i]);
-                    // What is brighter than white is cut off before blending, as GPUs do.
-                    pixels[i] = Framebuffer.encode(behind.lerp(color.xyz().min(.one), color.w));
+                    colors.set(i, colors.get(i).lerp(colors.limit(color.xyz()), color.w));
                 } else {
                     target.depth[i] = depth;
-                    pixels[i] = Framebuffer.encode(color.xyz());
+                    colors.set(i, color.xyz());
                 }
             }
         }
@@ -1185,6 +1228,26 @@ test "blended colours are cut off at white first" {
     var fb = try renderTest(3, .{ .camera = front_camera, .instances = &.{.{ .mesh = &square, .color = .zero, .material = &glass }} });
     defer fb.deinit(testing.allocator);
     try expectPixel(fb, 1, 1, .init(0.5, 0, 0));
+}
+
+test "light brighter than white is kept until the finish" {
+    const lamp: scene_mod.Material = .{ .shading = .unlit, .emissive = .init(3, 1, 0) };
+    const glass: scene_mod.Material = .{ .shading = .unlit, .alpha = .blend, .opacity = 0.5 };
+    for ([_]bool{ false, true }) |antialias| {
+        var fb = try renderTest(9, .{
+            .camera = front_camera,
+            .background = .init(0, 0, 2),
+            .antialias = antialias,
+            .finish = .{ .exposure = 0.5, .tone_mapping = .none },
+            .instances = &.{
+                .{ .mesh = &square, .color = .init(1, 0, 0), .material = &lamp },
+                .{ .mesh = &square, .color = .zero, .material = &glass, .transform = .{ .translation = .init(0, 0, 0.1) } },
+            },
+        });
+        defer fb.deinit(testing.allocator);
+        try expectPixel(fb, 0, 0, blue);
+        try expectPixel(fb, 4, 4, .init(1, 0.25, 0));
+    }
 }
 
 test "empty scenes and collapsed objects leave the background" {

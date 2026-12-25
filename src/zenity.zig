@@ -26,6 +26,7 @@ pub const Material = scene.Material;
 pub const Texture = @import("Texture.zig");
 pub const Environment = @import("Environment.zig");
 pub const Surroundings = scene.Surroundings;
+pub const Finish = @import("finish.zig").Finish;
 pub const Transform = scene.Transform;
 pub const Instance = scene.Instance;
 pub const Camera = scene.Camera;
@@ -77,6 +78,7 @@ test {
     _ = @import("arrange.zig");
     _ = Texture;
     _ = Environment;
+    _ = @import("finish.zig");
     _ = Graph;
     _ = shapes;
     _ = mesh_tools;

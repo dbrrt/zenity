@@ -8,6 +8,7 @@ const Quat = math.Quat;
 const geometry = @import("geometry.zig");
 const Texture = @import("Texture.zig");
 const Environment = @import("Environment.zig");
+const Finish = @import("finish.zig").Finish;
 
 /// Tightly packed so that a vertex slice can be uploaded to a GPU as it is.
 pub const Vertex = extern struct {
@@ -358,6 +359,9 @@ pub const Scene = struct {
     /// Covers the background. Without perspective, only the colour straight ahead is seen.
     surroundings: ?Surroundings = null,
     fog: ?Fog = null,
+    /// How to turn light into a picture. Without it, light is shown as it is, and whatever is
+    /// brighter than white is cut off.
+    finish: ?Finish = null,
     /// Smooths the edges of objects by looking at four places in each pixel. Holes in `cutout`
     /// materials keep their hard edges.
     antialias: bool = false,
@@ -369,7 +373,8 @@ pub const Scene = struct {
     instances: []const Instance = &.{},
 
     /// Checks everything except the camera and the instances.
-    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidEnvironment, InvalidFog, InvalidLight, InvalidShadow, TooManyLights }!void {
+    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidEnvironment, InvalidFinish, InvalidFog, InvalidLight, InvalidShadow, TooManyLights }!void {
+        if (scene.finish) |f| try f.validate();
         if (scene.surroundings) |s| {
             if (!(s.intensity >= 0 and std.math.isFinite(s.intensity) and std.math.isFinite(s.rotation))) return error.InvalidEnvironment;
         }

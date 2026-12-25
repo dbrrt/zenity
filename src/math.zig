@@ -10,6 +10,10 @@ pub const Vec3 = extern struct {
     pub const zero: Vec3 = .init(0, 0, 0);
     pub const one: Vec3 = .init(1, 1, 1);
 
+    pub fn splat(v: f32) Vec3 {
+        return .init(v, v, v);
+    }
+
     pub fn init(x: f32, y: f32, z: f32) Vec3 {
         return .{ .x = x, .y = y, .z = z };
     }

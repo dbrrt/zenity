@@ -202,6 +202,17 @@ pub const vertex_buffers = [_]VertexBuffer{
 const Transform = scene_mod.Transform;
 const transform_offset = @offsetOf(Instance, "transform");
 
+/// `Finish` in finish.wgsl.
+pub const FinishUniforms = extern struct {
+    exposure: f32,
+    tone_mapping: u32,
+    padding: [2]u32 = @splat(0),
+
+    pub fn init(f: @import("finish.zig").Finish) FinishUniforms {
+        return .{ .exposure = f.exposure, .tone_mapping = @intFromEnum(f.tone_mapping) };
+    }
+};
+
 const testing = std.testing;
 
 test "uniform layout matches WGSL alignment" {

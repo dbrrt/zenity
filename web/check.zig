@@ -254,6 +254,20 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
             .{ .mesh = &cube, .material = &glass, .transform = .{ .translation = .init(-0.4, 0.5, 1.5), .rotation = tilt } },
         }),
     } },
+    .{ .name = "neutral finish", .scene = .{
+        .camera = camera,
+        .surroundings = .{ .map = &surroundings, .rotation = 2, .intensity = 2 },
+        .finish = .{},
+        .antialias = true,
+        .instances = &(physical_spheres ++ [_]Instance{.{ .mesh = &cube, .material = &glass, .transform = .{ .translation = .init(-0.4, 0.5, 1.5) } }}),
+    } },
+    .{ .name = "filmic finish", .scene = .{
+        .camera = camera,
+        .light = .{ .direction = .init(0.7, -1, -0.3), .color = .init(4, 4, 3) },
+        .background = .init(0.5, 1, 3),
+        .finish = .{ .exposure = 0.6, .tone_mapping = .filmic },
+        .instances = &room,
+    } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,

@@ -10,6 +10,7 @@ const Aabb = geometry.Aabb;
 const Arranger = @import("arrange.zig").Arranger;
 const View = @import("arrange.zig").View;
 const shadows = @import("shadows.zig");
+const Finish = @import("finish.zig").Finish;
 const scene_mod = @import("scene.zig");
 const Instance = scene_mod.Instance;
 const Mesh = scene_mod.Mesh;
@@ -21,6 +22,7 @@ const Scene = scene_mod.Scene;
 pub const RenderError = error{
     InvalidCamera,
     InvalidLight,
+    InvalidFinish,
     InvalidFog,
     InvalidShadow,
     TooManyLights,
@@ -77,6 +79,14 @@ pub const Renderer = struct {
     depth: Target = .{},
     /// Holds the samples of an antialiased image.
     color: Target = .{},
+    /// Holds the light of a scene that has a finish.
+    light: Target = .{},
+    finish_shader: Handle,
+    finish_layout: Handle,
+    finish_uniforms: Handle,
+    /// Reads `light`.
+    finish_group: Handle = .none,
+    finish_pipeline: Handle = .none,
     instances: Handle = .none,
     instance_capacity: usize = 0,
     arranger: Arranger = .{},
@@ -102,6 +112,8 @@ pub const Renderer = struct {
         pass: enum { main, shadow, shadow_cutout, sky } = .main,
         /// Per pixel.
         samples: u32 = 1,
+        /// Whether to write linear light instead of what is shown.
+        linear: bool = false,
     };
 
     const SamplerKey = struct {
@@ -194,12 +206,27 @@ pub const Renderer = struct {
             .frame_layout = group_layout,
             .bind_group = .none,
             .shadow_maps = .{},
+            .finish_shader = try js.create(gpa, "createShaderModule", .{ .code = @as([]const u8, @embedFile("web/finish.wgsl")) }),
+            .finish_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
+                .{ .binding = 0, .visibility = js.stage.fragment, .buffer = .{ .type = "uniform" } },
+                .{ .binding = 1, .visibility = js.stage.fragment, .texture = .{ .sampleType = "float" } },
+            } }),
+            .finish_uniforms = try js.create(gpa, "createBuffer", .{
+                .size = @sizeOf(gpu.FinishUniforms),
+                .usage = js.buffer_usage.uniform | js.buffer_usage.copy_dst,
+            }),
             .shadow_layout = shadow_layout,
             .shadow_pipeline_layout = try js.create(gpa, "createPipelineLayout", .{
                 .bindGroupLayouts = .{ shadow_layout, material_layout },
             }),
         };
         try r.resizeShadowMaps(1, 1);
+        r.finish_pipeline = try js.create(gpa, "createRenderPipeline", .{
+            .layout = try js.create(gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{r.finish_layout} }),
+            .vertex = .{ .module = r.finish_shader, .entryPoint = "cover" },
+            .fragment = .{ .module = r.finish_shader, .entryPoint = "finish", .targets = .{.{ .format = colorFormat() }} },
+            .primitive = .{ .topology = "triangle-list" },
+        });
         return r;
     }
 
@@ -385,12 +412,14 @@ pub const Renderer = struct {
     }
 
     fn pipelineKey(r: Renderer, mirrored: bool, material: Material) PipelineKey {
-        return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = material.alpha == .blend, .samples = r.depth.samples };
+        return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = material.alpha == .blend, .samples = r.depth.samples, .linear = r.light.texture != .none };
     }
 
     fn skyPipelineKey(r: Renderer) PipelineKey {
-        return .{ .pass = .sky, .samples = r.depth.samples };
+        return .{ .pass = .sky, .samples = r.depth.samples, .linear = r.light.texture != .none };
     }
+
+    const light_format = "rgba16float";
 
     fn colorFormat() []const u8 {
         return if (js.canvasIsBgra()) "bgra8unorm-srgb" else "rgba8unorm-srgb";
@@ -408,7 +437,7 @@ pub const Renderer = struct {
             entry.value_ptr.* = try js.create(r.gpa, "createRenderPipeline", .{
                 .layout = r.pipeline_layout,
                 .vertex = .{ .module = r.shader, .entryPoint = "sky_vertex" },
-                .fragment = .{ .module = r.shader, .entryPoint = "sky_fragment", .targets = .{.{ .format = colorFormat() }} },
+                .fragment = .{ .module = r.shader, .entryPoint = "sky_fragment", .targets = .{.{ .format = if (key.linear) light_format else colorFormat() }} },
                 .primitive = .{ .topology = "triangle-list" },
                 .depthStencil = .{ .format = depth_format, .depthWriteEnabled = false, .depthCompare = "less-equal" },
                 .multisample = .{ .count = key.samples },
@@ -436,7 +465,7 @@ pub const Renderer = struct {
             .layout = r.pipeline_layout,
             .vertex = .{ .module = r.shader, .entryPoint = "vertex", .buffers = gpu.vertex_buffers },
             .fragment = .{ .module = r.shader, .entryPoint = "fragment", .targets = .{.{
-                .format = colorFormat(),
+                .format = if (key.linear) light_format else colorFormat(),
                 .blend = if (key.blend) @as(?Blend, over) else null,
             }} },
             .primitive = .{
@@ -573,7 +602,7 @@ pub const Renderer = struct {
             cast[i] = found.instances[0..found.solid_count];
         }
 
-        try r.resize(frame.width, frame.height, if (scene.antialias) 4 else 1);
+        try r.resize(frame.width, frame.height, if (scene.antialias) 4 else 1, scene.finish != null);
         if (list.len > 0) try r.resizeShadowMaps(scene.shadow_map_size, list.len);
 
         if (scene.surroundings) |s| {
@@ -633,8 +662,9 @@ pub const Renderer = struct {
         }
         r.stats = .{};
 
-        const target = js.canvasView();
-        defer js.release(target);
+        const canvas = js.canvasView();
+        defer js.release(canvas);
+        const target = if (scene.finish != null) r.light.view else canvas;
         const background = scene.background;
         try js.beginPass(r.gpa, .{
             .colorAttachments = .{.{
@@ -671,15 +701,41 @@ pub const Renderer = struct {
             while (blend or runs.next_index < arranged.solid_count) r.drawVisible(runs.next() orelse break);
         }
         js.endPass();
+        if (scene.finish) |f| try r.finish(f, canvas);
         js.submit();
     }
 
+    /// Draws the picture from `light`.
+    fn finish(r: *Renderer, f: Finish, canvas: Handle) Allocator.Error!void {
+        js.writeBuffer(r.finish_uniforms, 0, std.mem.asBytes(&gpu.FinishUniforms.init(f)));
+        try js.beginPass(r.gpa, .{ .colorAttachments = .{.{ .view = canvas, .loadOp = "clear", .storeOp = "store" }} });
+        js.setPipeline(r.finish_pipeline);
+        js.setBindGroup(0, r.finish_group);
+        js.draw(3, 1, 0);
+        js.endPass();
+    }
+
     /// Makes the images that are drawn to besides the canvas.
-    fn resize(r: *Renderer, width: u32, height: u32, samples: u32) Allocator.Error!void {
-        if (r.depth.width == width and r.depth.height == height and r.depth.samples == samples) return;
+    fn resize(r: *Renderer, width: u32, height: u32, samples: u32, linear: bool) Allocator.Error!void {
+        if (r.depth.width == width and r.depth.height == height and r.depth.samples == samples and
+            (r.light.texture != .none) == linear) return;
         const depth = try createTarget(r.gpa, width, height, samples, depth_format);
         errdefer depth.release();
-        const color: Target = if (samples > 1) try createTarget(r.gpa, width, height, samples, colorFormat()) else .{};
+        const format = if (linear) light_format else colorFormat();
+        const color: Target = if (samples > 1) try createTarget(r.gpa, width, height, samples, format) else .{};
+        errdefer color.release();
+        const light: Target = if (linear) try createTarget(r.gpa, width, height, 1, light_format) else .{};
+        errdefer light.release();
+        if (linear) {
+            const group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.finish_layout, .entries = .{
+                .{ .binding = 0, .resource = .{ .buffer = r.finish_uniforms } },
+                .{ .binding = 1, .resource = light.view },
+            } });
+            if (r.finish_group != .none) js.release(r.finish_group);
+            r.finish_group = group;
+        }
+        r.light.release();
+        r.light = light;
         r.depth.release();
         r.color.release();
         r.depth = depth;
@@ -691,7 +747,7 @@ pub const Renderer = struct {
             .size = .{ width, height },
             .sampleCount = samples,
             .format = format,
-            .usage = js.texture_usage.render_attachment,
+            .usage = @as(u32, js.texture_usage.render_attachment) | @as(u32, if (samples == 1) js.texture_usage.texture_binding else 0),
         });
         errdefer js.release(texture);
         return .{

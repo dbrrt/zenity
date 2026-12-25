@@ -43,7 +43,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 031 | Reflections of panoramic images | yes |
 | **Image quality and drawing aids** | | |
 | 032 | Antialiasing | yes |
-| 033 | High dynamic range, exposure and tone mapping | |
+| 033 | High dynamic range, exposure and tone mapping | yes |
 | 034 | Bloom | |
 | 035 | Colour grading and vignette | |
 | 036 | Toon shading | |
