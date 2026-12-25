@@ -25,7 +25,7 @@ pub const DecodeError = error{
 /// Recognises the format by the first bytes. The caller owns the result.
 pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Image {
     if (std.mem.startsWith(u8, bytes, "\x89PNG")) return @import("png.zig").decode(gpa, bytes);
-    if (std.mem.startsWith(u8, bytes, "\xff\xd8")) return error.UnsupportedImage;
+    if (std.mem.startsWith(u8, bytes, "\xff\xd8")) return @import("jpeg.zig").decode(gpa, bytes);
     return error.InvalidImage;
 }
 

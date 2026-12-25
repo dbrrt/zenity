@@ -44,6 +44,7 @@ pub const mesh_tools = @import("mesh_tools.zig");
 pub const Framebuffer = @import("Framebuffer.zig");
 pub const Image = @import("Image.zig");
 pub const png = @import("png.zig");
+pub const jpeg = @import("jpeg.zig");
 pub const Files = @import("Files.zig");
 pub const Model = @import("Model.zig");
 pub const obj = @import("obj.zig");
@@ -86,6 +87,7 @@ test {
     _ = Environment;
     _ = LineList;
     _ = Model;
+    _ = jpeg;
     _ = Files;
     _ = obj;
     _ = gltf;
