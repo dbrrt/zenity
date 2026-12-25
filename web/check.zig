@@ -71,6 +71,11 @@ const bumpy_texture: zenity.Texture = .{ .width = 16, .height = 8, .encoding = .
     break :blk result;
 } };
 const bumpy_material: zenity.Material = .{ .normal_texture = &bumpy_texture, .normal_scale = 0.8, .double_sided = true, .shading = .physical, .roughness = 0.6 };
+const room = [_]Instance{
+    .{ .mesh = &plane, .transform = .{ .scale = .init(6, 1, 6) } },
+    .{ .mesh = &cube, .transform = .{ .translation = .init(-1.5, 0.5, 0) } },
+    .{ .mesh = &sphere, .color = .init(0.8, 0.8, 0.8), .material = &.{ .shading = .physical, .roughness = 0.4 }, .transform = .{ .translation = .init(0.5, 0.5, 0) } },
+};
 const physical_spheres = [_]Instance{
     .{ .mesh = &sphere, .color = .init(0.9, 0.6, 0.2), .material = &.{ .shading = .physical, .metallic = 1, .roughness = 0.3 }, .transform = .{ .translation = .init(-1.2, 1.1, 0) } },
     .{ .mesh = &sphere, .color = .init(0.8, 0.1, 0.1), .material = &.{ .shading = .physical, .roughness = 0.4 }, .transform = .{ .translation = .init(0, 1.1, 0) } },
@@ -179,6 +184,10 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .mesh = &plane, .material = &bumpy_material, .transform = .{ .scale = .init(4, 1, 4) } },
         .{ .mesh = &plane, .material = &bumpy_material, .transform = .{ .translation = .init(1.8, 0.6, 0.5), .rotation = .fromAxisAngle(.init(1, 0, 0), 2.5) } },
     } } },
+    .{ .name = "point lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &.{
+        .{ .position = .init(-0.6, 0.8, 1), .color = .init(1, 0.2, 0.1) },
+        .{ .position = .init(1.8, 1.5, 0.5), .color = .init(0.2, 0.5, 2), .range = 2.5 },
+    } } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,
@@ -234,6 +243,7 @@ const refused = [_]struct { err: anyerror, scene: zenity.Scene }{
     } } },
     .{ .err = error.InvalidCamera, .scene = .{ .camera = .{ .position = .zero } } },
     .{ .err = error.InvalidLight, .scene = .{ .camera = camera, .light = .{ .direction = .zero } } },
+    .{ .err = error.TooManyLights, .scene = .{ .camera = camera, .point_lights = &@as([33]zenity.PointLight, @splat(.{ .position = .zero })) } },
     .{ .err = error.InvalidColor, .scene = .{ .camera = camera, .instances = &.{.{ .mesh = &cube, .color = .init(-1, 0, 0) }} } },
     .{ .err = error.InvalidTransform, .scene = .{ .camera = camera, .instances = &.{.{
         .mesh = &cube,

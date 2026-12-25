@@ -17,6 +17,8 @@ const Surface = shading.Surface;
 pub const RenderError = error{
     InvalidCamera,
     InvalidLight,
+    /// More than `Scene.max_point_lights`.
+    TooManyLights,
     /// A colour is negative or not finite.
     InvalidColor,
     /// A transform is not finite, or its rotation is zero.
@@ -802,6 +804,31 @@ test "normal maps bend light in image directions, also when mirrored" {
     }
 }
 
+test "point lights fade with distance and end at their range" {
+    const cases = [_]struct { f32, f32, f32 }{
+        .{ 1, std.math.inf(f32), 1 },
+        .{ 2, std.math.inf(f32), 0.25 },
+        .{ 2, 4, 0.25 * (1 - 1.0 / 16.0) },
+        .{ 2, 2, 0 },
+        // Behind the surface.
+        .{ -1, 4, 0 },
+    };
+    for (cases) |case| {
+        var fb = try renderTest(9, .{
+            .camera = front_camera,
+            .ambient = .zero,
+            // Two halves make a whole.
+            .point_lights = &.{
+                .{ .position = .init(0, 0, case[0]), .range = case[1], .color = .init(0.5, 0.5, 0.5) },
+                .{ .position = .init(0, 0, case[0]), .range = case[1], .color = .init(0.5, 0.5, 0.5) },
+            },
+            .instances = &.{.{ .mesh = &square }},
+        });
+        defer fb.deinit(testing.allocator);
+        try expectPixel(fb, 4, 4, Vec3.one.scale(case[2]));
+    }
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },
@@ -817,7 +844,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     const inf = std.math.inf(f32);
     const ok: Scene = .{ .camera = front_camera, .background = red };
 
-    var cases: [18]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
+    var cases: [20]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
     cases[0][0].camera.target = ok.camera.position;
     cases[1][0].camera.up = .init(0, 0, 2);
     cases[2][0].camera.near = 0;
@@ -852,6 +879,11 @@ test "invalid scenes are refused and leave the image unchanged" {
 
     cases[17] = .{ ok, error.InvalidMaterial };
     cases[17][0].instances = &.{.{ .mesh = &square, .material = &.{ .emissive = .init(0, nan, 0) } }};
+
+    cases[18] = .{ ok, error.InvalidLight };
+    cases[18][0].point_lights = &.{.{ .position = .zero, .range = nan }};
+    cases[19] = .{ ok, error.TooManyLights };
+    cases[19][0].point_lights = &@as([Scene.max_point_lights + 1]scene_mod.PointLight, @splat(.{ .position = .zero }));
 
     var fb: Framebuffer = try .init(testing.allocator, 4, 4);
     defer fb.deinit(testing.allocator);

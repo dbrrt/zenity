@@ -16,15 +16,34 @@ pub const Uniforms = extern struct {
     ambient: math.Vec4,
     to_light: math.Vec4,
     light: math.Vec4,
+    point_light_count: u32,
+    padding: [3]u32 = @splat(0),
+    point_lights: [Scene.max_point_lights]PointLight,
 
+    /// Matches `PointLight` in shader.wgsl.
+    pub const PointLight = extern struct {
+        position: math.Vec3,
+        inverse_range: f32,
+        color: math.Vec4,
+    };
+
+    /// `scene` must have passed `validateLighting`.
     pub fn init(scene: Scene, aspect: f32) error{InvalidCamera}!Uniforms {
         const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
+        var point_lights = std.mem.zeroes([Scene.max_point_lights]PointLight);
+        for (point_lights[0..scene.point_lights.len], scene.point_lights) |*to, from| to.* = .{
+            .position = from.position,
+            .inverse_range = 1 / from.range,
+            .color = pad(from.color),
+        };
         return .{
             .view_proj = try scene.camera.viewProjection(aspect),
             .eye = scene.camera.eye(),
             .ambient = pad(scene.ambient),
             .to_light = pad(light.direction.normalize().scale(-1)),
             .light = pad(light.color),
+            .point_light_count = @intCast(scene.point_lights.len),
+            .point_lights = point_lights,
         };
     }
 
@@ -133,7 +152,7 @@ const transform_offset = @offsetOf(Instance, "transform");
 const testing = std.testing;
 
 test "uniform layout matches WGSL alignment" {
-    try testing.expectEqual(128, @sizeOf(Uniforms));
+    try testing.expectEqual(144, @offsetOf(Uniforms, "point_lights"));
     try testing.expectEqual(80, @offsetOf(Uniforms, "ambient"));
 }
 

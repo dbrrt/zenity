@@ -18,6 +18,7 @@ const Scene = scene_mod.Scene;
 pub const RenderError = error{
     InvalidCamera,
     InvalidLight,
+    TooManyLights,
     InvalidColor,
     InvalidTransform,
     /// An instance uses a mesh that was not passed to `addMesh`.
@@ -345,8 +346,8 @@ pub const Renderer = struct {
     /// instances in batches are not sorted by distance.
     pub fn renderWithBatches(r: *Renderer, scene: Scene, batches: []const Batch, frame: Frame) RenderError!void {
         const aspect = @as(f32, @floatFromInt(frame.width)) / @as(f32, @floatFromInt(frame.height));
-        const uniforms: gpu.Uniforms = try .init(scene, aspect);
         try scene.validateLighting();
+        const uniforms: gpu.Uniforms = try .init(scene, aspect);
         try r.validateInstances(scene.instances);
         for (batches) |batch| {
             for (batch.runs) |b| {

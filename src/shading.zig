@@ -63,14 +63,16 @@ pub const Lighting = struct {
     /// Points towards the light.
     to_light: Vec3,
     light: Vec3,
+    point_lights: []const scene_mod.PointLight,
 
     pub fn init(scene: scene_mod.Scene) Lighting {
-        const light = scene.light orelse return .{ .eye = scene.camera.eye(), .ambient = scene.ambient, .to_light = .zero, .light = .zero };
+        const light = scene.light orelse return .{ .eye = scene.camera.eye(), .ambient = scene.ambient, .to_light = .zero, .light = .zero, .point_lights = scene.point_lights };
         return .{
             .eye = scene.camera.eye(),
             .ambient = scene.ambient,
             .to_light = light.direction.normalize().scale(-1),
             .light = light.color,
+            .point_lights = scene.point_lights,
         };
     }
 };
@@ -105,7 +107,19 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
 
     var light = brdf.ambient().mul(lighting.ambient);
     light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light));
+    for (lighting.point_lights) |l| {
+        const offset = l.position.sub(s.position);
+        const to_light = offset.normalize();
+        light = light.add(brdf.reflect(to_light).mul(l.color).scale(falloff(l, offset.length())));
+    }
     return withAlpha(light.add(emissive), alpha);
+}
+
+fn falloff(l: scene_mod.PointLight, distance: f32) f32 {
+    const d2 = @max(distance * distance, 1e-4);
+    const part = d2 / (l.range * l.range);
+    const window = std.math.clamp(1 - part * part, 0, 1);
+    return window / d2;
 }
 
 /// How a point reflects light towards the eye.

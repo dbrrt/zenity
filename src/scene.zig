@@ -252,16 +252,35 @@ pub const DirectionalLight = struct {
     color: Vec3 = .one,
 };
 
+/// Shines from a point in every direction.
+pub const PointLight = struct {
+    position: Vec3,
+    /// How bright a white matt surface at distance 1 is. It falls with the square of the distance.
+    color: Vec3 = .one,
+    /// Where the light has faded to nothing.
+    range: f32 = std.math.inf(f32),
+
+    pub fn validate(l: PointLight) error{ InvalidColor, InvalidLight }!void {
+        if (!l.position.isFinite() or !(l.range > 0)) return error.InvalidLight;
+        try validateColor(l.color);
+    }
+};
+
 pub const Scene = struct {
+    pub const max_point_lights = 32;
+
     camera: Camera,
     light: ?DirectionalLight = null,
+    point_lights: []const PointLight = &.{},
     /// Light that reaches every surface. The default with no `light` shows plain colours.
     ambient: Vec3 = .one,
     background: Vec3 = .zero,
     instances: []const Instance = &.{},
 
     /// Checks everything except the camera and the instances.
-    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidLight }!void {
+    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidLight, TooManyLights }!void {
+        if (scene.point_lights.len > max_point_lights) return error.TooManyLights;
+        for (scene.point_lights) |l| try l.validate();
         try validateColor(scene.ambient);
         try validateColor(scene.background);
         const light = scene.light orelse return;

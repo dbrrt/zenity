@@ -6,6 +6,14 @@ struct Frame {
     ambient: vec4f,
     to_light: vec4f,
     light: vec4f,
+    point_light_count: u32,
+    point_lights: array<PointLight, 32>,
+}
+
+struct PointLight {
+    position: vec3f,
+    inverse_range: f32,
+    color: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -203,5 +211,13 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     let brdf = make_brdf(color, metallic, roughness, normal, to_eye);
     var light = reflect_ambient(brdf) * frame.ambient.xyz;
     light += reflect_light(brdf, frame.to_light.xyz) * frame.light.xyz;
+    for (var i = 0u; i < frame.point_light_count; i++) {
+        let l = frame.point_lights[i];
+        let offset = l.position - in.world;
+        let d2 = max(dot(offset, offset), 1e-4);
+        let part = d2 * l.inverse_range * l.inverse_range;
+        let window = saturate(1.0 - part * part);
+        light += reflect_light(brdf, offset / max(length(offset), 1e-30)) * l.color.rgb * (window / d2);
+    }
     return vec4f(light + emissive, alpha);
 }
