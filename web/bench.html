@@ -1,0 +1,198 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>zenity: benchmark against three.js</title>
+<pre id="out"></pre>
+<script type="importmap">
+  { "imports": { "three": "/three/build/three.module.js", "three/webgpu": "/three/build/three.webgpu.js" } }
+</script>
+<script type="module">
+  import { load } from "./zenity.js";
+  import { report } from "./report.js";
+  import * as GL from "three";
+  import * as GPU from "three/webgpu";
+
+  // three.js is set up in its favour: no sorting or culling (everything is in view), shared
+  // materials, and no matrix updates for objects that do not move.
+  const [WIDTH, HEIGHT] = [1280, 720];
+  const ROUNDS = 7;
+  const BATCH_MS = 150;
+  const CASES = [[1000, true], [10000, true], [100000, true], [100000, false]];
+
+  // Must be the same GPU for every engine.
+  const powerPreference = "low-power";
+
+  const makeCanvas = () => Object.assign(document.createElement("canvas"), { width: WIDTH, height: HEIGHT });
+
+  async function zenity(count, moving, batched) {
+    const canvas = makeCanvas();
+    const app = await load(canvas, "bench.wasm", { powerPreference });
+    if (app.adapter.info.isFallbackAdapter) throw new Error("No hardware GPU: timings would be meaningless.");
+    if (!app.exports.bench_configure(count, moving, batched)) throw new Error("out of memory");
+    return {
+      name: batched ? "zenity batch" : "zenity", canvas, adapter: app.adapter,
+      frame: (time) => app.frame(time),
+      finish: () => app.device.queue.onSubmittedWorkDone(),
+      dispose: () => app.device.destroy(),
+    };
+  }
+
+  async function three(T, instanced, count, moving) {
+    const webgpu = T === GPU;
+    const canvas = makeCanvas();
+    const options = { canvas, antialias: false, powerPreference };
+    const renderer = webgpu ? new T.WebGPURenderer(options) : new T.WebGLRenderer(options);
+    if (webgpu) {
+      await renderer.init();
+      if (!renderer.backend.isWebGPUBackend) throw new Error("three.js fell back to WebGL");
+    }
+    renderer.setSize(WIDTH, HEIGHT, false);
+    renderer.sortObjects = false;
+
+    let side = 1;
+    while (side ** 3 < count) side++;
+    const scene = new T.Scene();
+    scene.background = new T.Color(0.02, 0.02, 0.04);
+    const camera = new T.PerspectiveCamera(60, WIDTH / HEIGHT, 0.1, side * 10);
+    camera.position.set(side * 0.8, side * 1.2, side * 2.6);
+    camera.lookAt(0, 0, 0);
+    // three.js divides diffuse light by pi.
+    const sun = new T.DirectionalLight(0xffffff, Math.PI);
+    sun.position.set(0.5, 1, 0.7);
+    scene.add(sun, new T.AmbientLight(new T.Color(0.15, 0.15, 0.15), Math.PI));
+
+    const geometry = new T.BoxGeometry(1, 1, 1);
+    const color = (i) => new T.Color(0.2 + 0.1 * (i % 8), 0.5, 0.9 - 0.1 * (i % 8));
+    const axis = new T.Vector3(0, 1, 0);
+    const offset = (side - 1) / 2;
+    const place = (v, i) => v.set(
+      (i % side - offset) * 2,
+      (Math.floor(i / side) % side - offset) * 2,
+      (Math.floor(i / (side * side)) - offset) * 2,
+    );
+
+    let turn;
+    if (instanced) {
+      const mesh = new T.InstancedMesh(geometry, new T.MeshLambertMaterial(), count);
+      mesh.instanceMatrix.setUsage(moving ? T.DynamicDrawUsage : T.StaticDrawUsage);
+      mesh.frustumCulled = false;
+      for (let i = 0; i < count; i++) mesh.setColorAt(i, color(i));
+      const position = new T.Vector3(), rotation = new T.Quaternion(), scale = new T.Vector3(1, 1, 1);
+      const matrix = new T.Matrix4();
+      turn = (time) => {
+        for (let i = 0; i < count; i++) {
+          rotation.setFromAxisAngle(axis, time + i * 0.01);
+          mesh.setMatrixAt(i, matrix.compose(place(position, i), rotation, scale));
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+      };
+      scene.add(mesh);
+    } else {
+      const materials = Array.from({ length: 8 }, (_, i) => new T.MeshLambertMaterial({ color: color(i) }));
+      const meshes = Array.from({ length: count }, (_, i) => {
+        const mesh = new T.Mesh(geometry, materials[i % 8]);
+        place(mesh.position, i);
+        mesh.frustumCulled = false;
+        return mesh;
+      });
+      for (const mesh of meshes) scene.add(mesh);
+      turn = (time) => {
+        for (let i = 0; i < count; i++) meshes[i].quaternion.setFromAxisAngle(axis, time + i * 0.01);
+      };
+    }
+    turn(1);
+    if (!moving) {
+      scene.updateMatrixWorld(true);
+      camera.updateMatrixWorld(true);
+      scene.matrixWorldAutoUpdate = false;
+    }
+
+    const gl = webgpu ? null : renderer.getContext();
+    return {
+      name: `three.js ${webgpu ? "WebGPU" : "WebGL"} ${instanced ? "InstancedMesh" : "Mesh"}`, canvas,
+      frame: (time) => {
+        if (moving) turn(time);
+        renderer.render(scene, camera);
+      },
+      // Reading a pixel back is the only reliable way to wait for WebGL.
+      finish: webgpu
+        ? () => renderer.backend.device.queue.onSubmittedWorkDone()
+        : () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)),
+      dispose: () => renderer.dispose(),
+    };
+  }
+
+  /** Draws a batch and returns milliseconds per frame: on the page's thread, and until the GPU is done. */
+  async function batch(engine, frames, clock) {
+    let cpu = 0;
+    const start = performance.now();
+    for (let i = 0; i < frames; i++) {
+      const before = performance.now();
+      engine.frame(clock.time += 0.016);
+      cpu += performance.now() - before;
+    }
+    await engine.finish();
+    return { cpu: cpu / frames, total: (performance.now() - start) / frames };
+  }
+
+  const median = (values) => values.toSorted((a, b) => a - b)[values.length >> 1];
+
+  function snapshot(engine) {
+    engine.frame(1);
+    const copy = new OffscreenCanvas(WIDTH, HEIGHT).getContext("2d");
+    copy.drawImage(engine.canvas, 0, 0);
+    return copy.getImageData(0, 0, WIDTH, HEIGHT).data;
+  }
+
+  /** Percentage of pixels with any channel more than 8 levels apart. */
+  function difference(a, b) {
+    let count = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])) > 8) count++;
+    }
+    return (100 * count) / (a.length / 4);
+  }
+
+  await report(async (print) => {
+    let ok = true;
+    print(`three.js r${GL.REVISION}, ${WIDTH}x${HEIGHT}, ${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0]}`);
+    for (const [count, moving] of CASES) {
+      const engines = [await zenity(count, moving, false)];
+      if (!moving) engines.push(await zenity(count, moving, true));
+      if (count === CASES[0][0]) {
+        const { vendor, architecture } = engines[0].adapter.info;
+        print(`GPU: ${vendor} ${architecture}`);
+      }
+      for (const T of [GL, GPU]) for (const instanced of [false, true]) engines.push(await three(T, instanced, count, moving));
+      print(`\n${count} cubes, ${moving ? "all moving" : "none moving"} (median ms per frame)`);
+      print(`${"".padEnd(32)}${"page thread".padStart(12)}${"total".padStart(9)}${"min-max".padStart(16)}${"image diff".padStart(12)}`);
+
+      const reference = snapshot(engines[0]);
+      const clock = { time: 1 };
+      for (const engine of engines) {
+        engine.diff = difference(reference, snapshot(engine));
+        await batch(engine, 1, clock);
+        const { total } = await batch(engine, 2, clock);
+        engine.frames = Math.min(40, Math.max(1, Math.round(BATCH_MS / total)));
+        // Very slow engines are far from the rest, so fewer samples settle them.
+        engine.every = total > BATCH_MS ? 3 : 1;
+        engine.samples = [];
+      }
+      // Interleaved, starting with a different engine each round, so drift affects all alike.
+      for (let round = 0; round < ROUNDS; round++) {
+        for (let i = 0; i < engines.length; i++) {
+          const engine = engines[(i + round) % engines.length];
+          if (round % engine.every === 0) engine.samples.push(await batch(engine, engine.frames, clock));
+        }
+      }
+      for (const { name, samples, diff } of engines) {
+        const totals = samples.map((s) => s.total);
+        const range = `${Math.min(...totals).toFixed(2)}-${Math.max(...totals).toFixed(2)}`;
+        print(`${name.padEnd(32)}${median(samples.map((s) => s.cpu)).toFixed(3).padStart(12)}${median(totals).toFixed(2).padStart(9)}${range.padStart(16)}${`${diff.toFixed(2)}%`.padStart(12)}`);
+        if (diff > 2) ok = false;
+      }
+      for (const engine of engines) engine.dispose();
+    }
+    if (!ok) print("\nImages differ too much for the timings to be comparable.");
+    return ok;
+  });
+</script>

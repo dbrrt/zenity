@@ -1,0 +1,166 @@
+//! Draws reference scenes with both renderers so that check.html can compare them.
+
+const std = @import("std");
+const zenity = @import("zenity");
+const Instance = zenity.Instance;
+const Quat = zenity.Quat;
+
+comptime {
+    zenity.web.exportApp(App);
+}
+
+const width = 320;
+const height = 240;
+
+const cube = zenity.meshes.cube;
+const plane = zenity.meshes.plane;
+/// Never added to the renderer. Differs from `cube` because equal constants can share an address.
+const unknown: zenity.Mesh = .{ .vertices = cube.vertices, .triangles = cube.triangles[0..1] };
+
+const camera: zenity.Camera = .{ .position = .init(2, 2.5, 5), .target = .init(0, 0.5, 0) };
+const light: zenity.DirectionalLight = .{ .direction = .init(-0.5, -1, -0.7), .color = .init(0.95, 0.9, 0.8) };
+const ambient: zenity.Vec3 = .init(0.12, 0.14, 0.18);
+const background: zenity.Vec3 = .init(0.25, 0.42, 0.65);
+const tilt: Quat = .fromAxisAngle(.init(1, 0.5, -1), 0.9);
+
+const scenes = [_]struct { name: []const u8, scene: zenity.Scene }{
+    .{ .name = "empty", .scene = .{ .camera = camera, .background = background } },
+    .{ .name = "unlit", .scene = .{ .camera = camera, .instances = &.{.{ .mesh = &cube, .color = .init(0.5, 0.2, 0.9) }} } },
+    .{ .name = "mixed meshes", .scene = .{
+        .camera = camera,
+        .light = light,
+        .ambient = ambient,
+        .background = background,
+        .instances = &.{
+            .{ .mesh = &cube, .color = .init(0.8, 0.12, 0.08), .transform = .{ .translation = .init(-1.5, 0.5, 0) } },
+            .{ .mesh = &plane, .color = .init(0.35, 0.37, 0.4), .transform = .{ .scale = .init(12, 1, 12) } },
+            .{ .mesh = &cube, .color = .init(0.08, 0.2, 0.75), .transform = .{ .translation = .init(1.5, 1, 0), .rotation = tilt } },
+        },
+    } },
+    .{ .name = "mirrored and uneven scale", .scene = .{
+        .camera = camera,
+        .light = light,
+        .ambient = ambient,
+        .background = background,
+        .instances = &.{
+            .{ .mesh = &cube, .transform = .{ .translation = .init(-1.5, 0.5, 0), .rotation = tilt, .scale = .init(-1, 2, 0.5) } },
+            .{ .mesh = &cube, .transform = .{ .translation = .init(0, 0.5, 0), .rotation = tilt, .scale = .init(0.4, -1.5, -1) } },
+            .{ .mesh = &cube, .transform = .{ .translation = .init(1.5, 0.5, 0), .rotation = tilt, .scale = .init(-1, -1, -1.7) } },
+            .{ .mesh = &cube, .transform = .{ .scale = .zero } },
+        },
+    } },
+    .{ .name = "near plane", .scene = .{
+        .camera = .{ .position = .init(0, 0.6, 0), .target = .init(0, 0.4, -1), .near = 0.5 },
+        .light = light,
+        .ambient = ambient,
+        .background = background,
+        .instances = &.{
+            .{ .mesh = &plane, .color = .init(0.4, 0.8, 0.4), .transform = .{ .scale = .init(50, 1, 50) } },
+            .{ .mesh = &cube, .transform = .{ .translation = .init(0.4, 0.5, -0.8), .rotation = tilt } },
+        },
+    } },
+    .{ .name = "many", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &many } },
+};
+
+const many = blk: {
+    @setEvalBranchQuota(10000);
+    var out: [512]Instance = undefined;
+    for (&out, 0..) |*instance, i| {
+        const x: f32 = @floatFromInt(i % 8);
+        const y: f32 = @floatFromInt(i / 8 % 8);
+        const z: f32 = @floatFromInt(i / 64);
+        instance.* = .{
+            .mesh = &cube,
+            .color = .init(x / 7, y / 7, z / 7),
+            .transform = .{
+                .translation = .init(x * 0.6 - 2.1, y * 0.6 - 1.6, z * 0.6 - 2.1),
+                .rotation = .{ .x = x, .y = y, .z = z, .w = 5 },
+                .scale = .init(0.4, 0.4, 0.4),
+            },
+        };
+    }
+    break :blk out;
+};
+
+/// Scenes the renderer must refuse.
+const refused = [_]struct { err: anyerror, scene: zenity.Scene }{
+    .{ .err = error.UnknownMesh, .scene = .{ .camera = camera, .instances = &.{.{ .mesh = &unknown }} } },
+    .{ .err = error.InvalidCamera, .scene = .{ .camera = .{ .position = .zero } } },
+    .{ .err = error.InvalidLight, .scene = .{ .camera = camera, .light = .{ .direction = .zero } } },
+    .{ .err = error.InvalidColor, .scene = .{ .camera = camera, .instances = &.{.{ .mesh = &cube, .color = .init(-1, 0, 0) }} } },
+    .{ .err = error.InvalidTransform, .scene = .{ .camera = camera, .instances = &.{.{
+        .mesh = &cube,
+        .transform = .{ .translation = .init(std.math.nan(f32), 0, 0) },
+    }} } },
+};
+
+var current: usize = 0;
+/// Whether the scene's instances go through a batch.
+var batched = false;
+var pixels: [width * height][4]u8 = undefined;
+var reference: zenity.Framebuffer = undefined;
+
+const App = struct {
+    pub fn init(_: *App, gpa: std.mem.Allocator, renderer: *zenity.web.Renderer) !void {
+        // Adding, removing and adding again must leave a usable mesh.
+        try renderer.addMesh(&cube);
+        renderer.removeMesh(&cube);
+        try renderer.addMesh(&plane);
+        try renderer.addMesh(&cube);
+        if (renderer.addMesh(&cube)) |_| return error.DuplicateAccepted else |err| {
+            if (err != error.MeshAlreadyAdded) return err;
+        }
+        reference = try .init(gpa, width, height);
+    }
+
+    pub fn frame(_: *App, renderer: *zenity.web.Renderer, f: zenity.web.Frame) !void {
+        var scene = scenes[current].scene;
+        if (batched) {
+            var batch = try renderer.createBatch(scene.instances);
+            defer renderer.destroyBatch(&batch);
+            scene.instances = &.{};
+            try renderer.renderWithBatches(scene, &.{batch}, f);
+        } else try renderer.render(scene, f);
+
+        for (refused) |case| {
+            if (renderer.render(case.scene, f)) |_| return error.InvalidSceneAccepted else |err| {
+                if (err != case.err) return error.WrongError;
+            }
+        }
+    }
+};
+
+export fn check_count() usize {
+    return scenes.len;
+}
+
+export fn check_select(index: usize, batch: bool) void {
+    current = index;
+    batched = batch;
+}
+
+export fn check_name() [*]const u8 {
+    return scenes[current].name.ptr;
+}
+
+export fn check_name_len() usize {
+    return scenes[current].name.len;
+}
+
+/// Where the page puts the canvas contents before calling `check_compare`.
+export fn check_pixels() [*]u8 {
+    return @ptrCast(&pixels);
+}
+
+/// Number of pixels that differ from the CPU renderer by more than 2 levels, or -1 on failure.
+export fn check_compare() i32 {
+    zenity.render(&reference, scenes[current].scene) catch return -1;
+    var count: i32 = 0;
+    for (reference.pixels, pixels) |a, b| {
+        for (a, b) |x, y| if (@max(x, y) - @min(x, y) > 2) {
+            count += 1;
+            break;
+        };
+    }
+    return count;
+}

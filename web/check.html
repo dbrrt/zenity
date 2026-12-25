@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>zenity: GPU and CPU comparison</title>
+<canvas id="canvas" width="320" height="240"></canvas>
+<pre id="out"></pre>
+<script type="module">
+  import { load, run } from "./zenity.js";
+  import { report } from "./report.js";
+  const limit = 0.005;
+
+  /** Runs the demo while its canvas changes size, and checks that each frame fills it. */
+  async function checkResize(print) {
+    const canvas = document.createElement("canvas");
+    document.body.append(canvas);
+    const setSize = (w, h) => Object.assign(canvas.style, { width: `${w}px`, height: `${h}px` });
+    setSize(300, 200);
+    const app = await load(canvas, "demo.wasm", { powerPreference: "low-power" });
+    run(app);
+    let ok = true;
+    for (const [w, h] of [[300, 200], [150, 400], [500, 120]]) {
+      setSize(w, h);
+      // run() asked for its next frame first, so by the second callback here it has drawn.
+      for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+      const [width, height] = [w, h].map((v) => Math.round(v * devicePixelRatio));
+      const copy = new OffscreenCanvas(width, height).getContext("2d");
+      copy.drawImage(canvas, 0, 0);
+      const { data } = copy.getImageData(0, 0, width, height);
+      // The demo has no black, so an undrawn pixel is transparent or black.
+      let blank = 0;
+      for (let i = 0; i < data.length; i += 4) if (data[i] + data[i + 1] + data[i + 2] === 0) blank++;
+      const pass = canvas.width === width && canvas.height === height && blank === 0;
+      ok &&= pass;
+      print(`${pass ? "ok  " : "FAIL"} resize to ${w}x${h}: canvas ${canvas.width}x${canvas.height}, ${blank} blank pixels`);
+    }
+    if (app.error) throw app.error;
+    return ok;
+  }
+
+  await report(async (print) => {
+    const canvas = document.getElementById("canvas");
+    const app = await load(canvas, "check.wasm", { powerPreference: "low-power" });
+    const { vendor, architecture } = app.adapter.info;
+    print(`adapter: ${vendor} ${architecture}`);
+    const wasm = app.exports;
+    const copy = new OffscreenCanvas(320, 240).getContext("2d", { willReadFrequently: true });
+    let ok = true;
+    for (let i = 0; i < 2 * wasm.check_count(); i++) {
+      const batched = i % 2 === 1;
+      wasm.check_select(i >> 1, batched);
+      app.frame(0);
+      copy.drawImage(canvas, 0, 0);
+      const { data } = copy.getImageData(0, 0, 320, 240);
+      new Uint8Array(wasm.memory.buffer, wasm.check_pixels(), data.length).set(data);
+      const different = wasm.check_compare();
+      const name = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.check_name(), wasm.check_name_len()));
+      const pass = different >= 0 && different <= limit * 320 * 240;
+      ok &&= pass;
+      print(`${pass ? "ok  " : "FAIL"} ${name}${batched ? " (batch)" : ""}: ${different} of ${320 * 240} pixels differ`);
+    }
+    await app.device.queue.onSubmittedWorkDone();
+    if (app.error) throw app.error;
+    return (await checkResize(print)) && ok;
+  });
+</script>

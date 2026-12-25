@@ -1,0 +1,214 @@
+//! Scene description. Everything here borrows from the caller and owns no memory.
+
+const std = @import("std");
+const math = @import("math.zig");
+const Vec3 = math.Vec3;
+const Mat4 = math.Mat4;
+const Quat = math.Quat;
+
+/// Tightly packed so that a vertex slice can be uploaded to a GPU as it is.
+pub const Vertex = extern struct {
+    position: Vec3,
+    normal: Vec3,
+};
+
+pub const Mesh = struct {
+    vertices: []const Vertex,
+    /// Vertex indices, counter-clockwise when seen from the front.
+    triangles: []const [3]u32,
+
+    pub fn validate(mesh: Mesh) error{InvalidMesh}!void {
+        for (mesh.triangles) |triangle| {
+            for (triangle) |i| if (i >= mesh.vertices.len) return error.InvalidMesh;
+        }
+        for (mesh.vertices) |v| {
+            if (!v.position.isFinite() or !v.normal.isFinite()) return error.InvalidMesh;
+        }
+    }
+};
+
+/// Applied in the order scale, rotation, translation.
+pub const Transform = extern struct {
+    translation: Vec3 = .zero,
+    rotation: Quat = .identity,
+    scale: Vec3 = .one,
+
+    pub fn matrix(t: Transform) Mat4 {
+        const x = t.rotation.rotate(.init(t.scale.x, 0, 0));
+        const y = t.rotation.rotate(.init(0, t.scale.y, 0));
+        const z = t.rotation.rotate(.init(0, 0, t.scale.z));
+        const p = t.translation;
+        return .{ .cols = .{
+            .init(x.x, x.y, x.z, 0),
+            .init(y.x, y.y, y.z, 0),
+            .init(z.x, z.y, z.z, 0),
+            .init(p.x, p.y, p.z, 1),
+        } };
+    }
+};
+
+/// Has a fixed layout so that an instance slice can be uploaded to a GPU as it is.
+pub const Instance = extern struct {
+    mesh: *const Mesh,
+    transform: Transform = .{},
+    color: Vec3 = .one,
+
+    pub fn validate(instance: Instance) error{ InvalidColor, InvalidTransform }!void {
+        // Runs for every instance on every frame, hence the vectors. Only finite values
+        // give zero when multiplied by zero.
+        const t: @Vector(10, f32) = @bitCast(@as([10]f32, @bitCast(instance.transform)));
+        const zeros: @Vector(10, f32) = @splat(0);
+        const q = instance.transform.rotation.lengthSquared();
+        const rotation_ok = q >= std.math.floatMin(f32) and q <= std.math.floatMax(f32);
+        if (!rotation_ok or !@reduce(.And, t * zeros == zeros)) return error.InvalidTransform;
+        try validateColor(instance.color);
+    }
+};
+
+pub fn validateColor(c: Vec3) error{InvalidColor}!void {
+    if (!c.isFinite() or c.x < 0 or c.y < 0 or c.z < 0) return error.InvalidColor;
+}
+
+pub const Camera = struct {
+    position: Vec3,
+    target: Vec3 = .zero,
+    up: Vec3 = .init(0, 1, 0),
+    /// Vertical field of view in radians.
+    fov_y: f32 = std.math.degreesToRadians(60),
+    near: f32 = 0.1,
+    far: f32 = 100,
+
+    pub fn viewProjection(c: Camera, aspect: f32) error{InvalidCamera}!Mat4 {
+        // Written so that NaN fails every comparison.
+        const range_ok = c.fov_y > 0 and c.fov_y < std.math.pi and
+            c.near > 0 and c.near < c.far and std.math.isFinite(c.far);
+        if (!range_ok) return error.InvalidCamera;
+        const forward = c.target.sub(c.position);
+        if (!forward.isFinite() or !c.up.isFinite()) return error.InvalidCamera;
+        // Also catches a zero `forward` or `up`.
+        if (forward.normalize().cross(c.up.normalize()).maxAbs() < 1e-6) return error.InvalidCamera;
+
+        const view: Mat4 = .lookAt(c.position, c.target, c.up);
+        const m = Mat4.perspective(c.fov_y, aspect, c.near, c.far).mul(view);
+        return if (m.isFinite()) m else error.InvalidCamera;
+    }
+};
+
+pub const DirectionalLight = struct {
+    /// The direction the light travels in.
+    direction: Vec3,
+    color: Vec3 = .one,
+};
+
+pub const Scene = struct {
+    camera: Camera,
+    light: ?DirectionalLight = null,
+    /// Light that reaches every surface. The default with no `light` shows plain colours.
+    ambient: Vec3 = .one,
+    background: Vec3 = .zero,
+    instances: []const Instance = &.{},
+
+    /// Checks everything except the camera and the instances.
+    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidLight }!void {
+        try validateColor(scene.ambient);
+        try validateColor(scene.background);
+        const light = scene.light orelse return;
+        if (!light.direction.isFinite() or light.direction.maxAbs() == 0) return error.InvalidLight;
+        try validateColor(light.color);
+    }
+};
+
+pub const meshes = struct {
+    /// Cube with sides of length 1, centred on the origin.
+    pub const cube: Mesh = .{ .vertices = &cube_vertices, .triangles = &cube_triangles };
+
+    /// Square with sides of length 1 in the XZ plane, facing +Y.
+    pub const plane: Mesh = .{
+        .vertices = &.{
+            .{ .position = .init(-0.5, 0, 0.5), .normal = .init(0, 1, 0) },
+            .{ .position = .init(0.5, 0, 0.5), .normal = .init(0, 1, 0) },
+            .{ .position = .init(0.5, 0, -0.5), .normal = .init(0, 1, 0) },
+            .{ .position = .init(-0.5, 0, -0.5), .normal = .init(0, 1, 0) },
+        },
+        .triangles = &.{ .{ 0, 1, 2 }, .{ 0, 2, 3 } },
+    };
+
+    const cube_vertices = blk: {
+        // Each face is a normal n and a tangent u; v = n x u completes the basis.
+        const faces = [6][2]Vec3{
+            .{ .init(1, 0, 0), .init(0, 1, 0) },
+            .{ .init(-1, 0, 0), .init(0, 1, 0) },
+            .{ .init(0, 1, 0), .init(0, 0, 1) },
+            .{ .init(0, -1, 0), .init(0, 0, 1) },
+            .{ .init(0, 0, 1), .init(1, 0, 0) },
+            .{ .init(0, 0, -1), .init(1, 0, 0) },
+        };
+        var out: [24]Vertex = undefined;
+        for (faces, 0..) |face, i| {
+            const n = face[0];
+            const u = face[1];
+            const v = n.cross(u);
+            const corners = [4]Vec3{
+                n.sub(u).sub(v), n.add(u).sub(v), n.add(u).add(v), n.sub(u).add(v),
+            };
+            for (corners, 0..) |p, j| out[i * 4 + j] = .{ .position = p.scale(0.5), .normal = n };
+        }
+        break :blk out;
+    };
+
+    const cube_triangles = blk: {
+        var out: [12][3]u32 = undefined;
+        for (0..6) |i| {
+            const base = i * 4;
+            out[i * 2] = .{ base, base + 1, base + 2 };
+            out[i * 2 + 1] = .{ base, base + 2, base + 3 };
+        }
+        break :blk out;
+    };
+};
+
+test "built-in meshes wind counter-clockwise around their normals" {
+    for ([_]Mesh{ meshes.cube, meshes.plane }) |mesh| {
+        for (mesh.triangles) |t| {
+            const a = mesh.vertices[t[0]];
+            const b = mesh.vertices[t[1]].position.sub(a.position);
+            const c = mesh.vertices[t[2]].position.sub(a.position);
+            try std.testing.expect(b.cross(c).dot(a.normal) > 0);
+        }
+    }
+}
+
+test "transform scales, then rotates, then translates" {
+    const t: Transform = .{
+        .translation = .init(10, 0, 0),
+        .rotation = .fromAxisAngle(.init(0, 0, 1), std.math.pi / 2.0),
+        .scale = .init(2, 1, 1),
+    };
+    const p = t.matrix().mulVec(.init(1, 0, 0, 1));
+    try std.testing.expectApproxEqAbs(10, p.x, 1e-5);
+    try std.testing.expectApproxEqAbs(2, p.y, 1e-5);
+}
+
+test "instance validation" {
+    const nan = std.math.nan(f32);
+    const inf = std.math.inf(f32);
+    const mesh = meshes.cube;
+    try (Instance{ .mesh = &mesh }).validate();
+    // Every float of the transform is checked.
+    for (0..10) |i| for ([_]f32{ nan, inf, -inf }) |bad| {
+        var values: [10]f32 = @bitCast(Transform{});
+        values[i] = bad;
+        const instance: Instance = .{ .mesh = &mesh, .transform = @bitCast(values) };
+        try std.testing.expectError(error.InvalidTransform, instance.validate());
+    };
+    const no_rotation: Quat = .{ .x = 0, .y = 0, .z = 0, .w = 0 };
+    try std.testing.expectError(error.InvalidTransform, (Instance{ .mesh = &mesh, .transform = .{ .rotation = no_rotation } }).validate());
+    for ([_]f32{ nan, inf, -1 }) |bad| {
+        const instance: Instance = .{ .mesh = &mesh, .color = .init(0, bad, 0) };
+        try std.testing.expectError(error.InvalidColor, instance.validate());
+    }
+}
+
+test "vertex layout is tightly packed" {
+    try std.testing.expectEqual(24, @sizeOf(Vertex));
+}

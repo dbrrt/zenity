@@ -1,0 +1,58 @@
+//! Zenity: a 3D engine in pure Zig.
+//!
+//! Conventions: right-handed, Y up, cameras look along -Z, depth is 0 (near) to 1 (far),
+//! matrices are column-major and multiply column vectors, front faces are counter-clockwise,
+//! and colours are linear RGB until they are written to a framebuffer.
+
+const builtin = @import("builtin");
+
+pub const math = @import("math.zig");
+pub const Vec3 = math.Vec3;
+pub const Vec4 = math.Vec4;
+pub const Mat4 = math.Mat4;
+pub const Quat = math.Quat;
+
+const scene = @import("scene.zig");
+pub const Vertex = scene.Vertex;
+pub const Mesh = scene.Mesh;
+pub const Transform = scene.Transform;
+pub const Instance = scene.Instance;
+pub const Camera = scene.Camera;
+pub const DirectionalLight = scene.DirectionalLight;
+pub const Scene = scene.Scene;
+pub const meshes = scene.meshes;
+
+pub const Framebuffer = @import("Framebuffer.zig");
+pub const png = @import("png.zig");
+
+const raster = @import("raster.zig");
+pub const render = raster.render;
+pub const RenderError = raster.RenderError;
+
+/// Browser output. Available only when compiling for WebAssembly.
+pub const web = if (builtin.cpu.arch.isWasm()) @import("web.zig") else @compileError("zenity.web needs a WebAssembly target");
+const gpu = @import("gpu.zig");
+
+comptime {
+    // Analysis is lazy, so name what must keep compiling where there is no operating system.
+    if (builtin.os.tag == .freestanding) {
+        _ = &render;
+        _ = &Framebuffer.init;
+        _ = &Framebuffer.deinit;
+        _ = &png.write;
+        _ = &web.Renderer.render;
+        _ = &web.Renderer.addMesh;
+        _ = &web.Renderer.removeMesh;
+        _ = &web.Renderer.createBatch;
+        _ = &web.Renderer.destroyBatch;
+    }
+}
+
+test {
+    _ = math;
+    _ = scene;
+    _ = Framebuffer;
+    _ = png;
+    _ = raster;
+    _ = gpu;
+}

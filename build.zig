@@ -1,0 +1,119 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const mod = b.addModule("zenity", .{
+        .root_source_file = b.path("src/zenity.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const demo = b.addExecutable(.{
+        .name = "zenity-demo",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/demo.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zenity", .module = mod }},
+        }),
+    });
+    b.installArtifact(demo);
+
+    const run_demo = b.addRunArtifact(demo);
+    if (b.args) |args| run_demo.addArgs(args);
+    b.step("demo", "Render the demo scene: zig build demo -- out.png").dependOn(&run_demo.step);
+
+    const test_step = b.step("test", "Run tests and check that the core compiles for the web");
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
+    test_step.dependOn(&demo.step);
+
+    const wasm = b.addObject(.{
+        .name = "zenity-wasm-check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/zenity.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+            .optimize = optimize,
+        }),
+    });
+    test_step.dependOn(&wasm.step);
+
+    addWeb(b, optimize, test_step);
+}
+
+/// Steps for the browser target.
+fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) void {
+    const browser = b.option([]const u8, "browser", "Chrome command for web-check and web-bench") orelse "google-chrome";
+    const port = b.option(u16, "port", "Port for serve (default: 8080)") orelse 8080;
+    const three = b.option([]const u8, "three", "three.js package directory, for web-bench only");
+
+    const target = b.resolveTargetQuery(.{
+        .cpu_arch = .wasm32,
+        .os_tag = .freestanding,
+        .cpu_features_add = std.Target.wasm.featureSet(&.{ .simd128, .bulk_memory }),
+    });
+    const files = b.addWriteFiles();
+    _ = files.addCopyFile(b.path("src/web/zenity.js"), "zenity.js");
+    for ([_][]const u8{ "index.html", "check.html", "bench.html", "report.js" }) |name| {
+        _ = files.addCopyFile(b.path(b.fmt("web/{s}", .{name})), name);
+    }
+    for ([_][]const u8{ "demo", "check", "bench" }) |name| {
+        const mod = b.createModule(.{
+            .root_source_file = b.path("src/zenity.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        const exe = b.addExecutable(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("web/{s}.zig", .{name})),
+                .strip = optimize != .Debug,
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "zenity", .module = mod }},
+            }),
+        });
+        exe.entry = .disabled;
+        exe.rdynamic = true;
+        _ = files.addCopyFile(exe.getEmittedBin(), b.fmt("{s}.wasm", .{name}));
+        test_step.dependOn(&exe.step);
+    }
+    const install = b.addInstallDirectory(.{
+        .source_dir = files.getDirectory(),
+        .install_dir = .prefix,
+        .install_subdir = "web",
+    });
+    b.step("web", "Build the browser demo into zig-out/web").dependOn(&install.step);
+
+    const server = b.addExecutable(.{
+        .name = "serve",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tools/serve.zig"), .target = b.graph.host }),
+    });
+    test_step.dependOn(&server.step);
+
+    const serve = addServer(b, server, files);
+    serve.addArgs(&.{ "--port", b.fmt("{d}", .{port}) });
+    b.step("serve", "Serve the browser demo on localhost").dependOn(&serve.step);
+
+    const check = addServer(b, server, files);
+    check.addArgs(&.{ "--run", "check.html", "--browser", browser });
+    b.step("web-check", "Compare browser and CPU output in Chrome (needs a browser)").dependOn(&check.step);
+
+    const bench_step = b.step("web-bench", "Benchmark against three.js (needs -Dthree and a GPU)");
+    if (three) |path| {
+        const bench = addServer(b, server, files);
+        bench.addArgs(&.{ "--run", "bench.html", "--browser", browser, "--three", path });
+        bench_step.dependOn(&bench.step);
+    } else {
+        bench_step.dependOn(&b.addFail("web-bench needs -Dthree=<three.js package directory>; see docs/benchmark.md").step);
+    }
+}
+
+fn addServer(b: *std.Build, server: *std.Build.Step.Compile, files: *std.Build.Step.WriteFile) *std.Build.Step.Run {
+    const run = b.addRunArtifact(server);
+    run.setCwd(b.path("."));
+    run.addDirectoryArg(files.getDirectory());
+    run.stdio = .inherit;
+    return run;
+}
