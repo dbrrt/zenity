@@ -22,6 +22,7 @@ pub const RenderError = error{
     InvalidTransform,
     /// An instance uses a mesh that was not passed to `addMesh`.
     UnknownMesh,
+    InvalidMaterial,
     InvalidTexture,
     /// A material uses a texture that was not passed to `addTexture`.
     UnknownTexture,

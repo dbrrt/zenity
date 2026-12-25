@@ -23,6 +23,8 @@ pub const RenderError = error{
     InvalidTransform,
     /// A triangle refers to a missing vertex, or a vertex is not finite.
     InvalidMesh,
+    /// A material has a value outside its range.
+    InvalidMaterial,
     /// A texture's size is zero, too large, or does not match its pixels.
     InvalidTexture,
     /// A vertex is too far away to compute with.
@@ -669,6 +671,26 @@ test "vertex colours blend across a triangle and multiply with the tint" {
     for ([_]f32{ 0.125, 0.375, 0.625, 0.875 }, 2..) |t, y| try expectPixel(fb, 4, @intCast(y), .init(t, 0, (1 - t) * 0.5));
 }
 
+test "unlit materials ignore light, and emission adds to it" {
+    const glow: Texture = .{ .width = 1, .height = 1, .pixels = &.{.{ 0, 255, 0, 255 }} };
+    const cases = [_]struct { scene_mod.Material, Vec3 }{
+        .{ .{}, .init(0.1, 0, 0) },
+        .{ .{ .shading = .unlit }, red },
+        .{ .{ .emissive = .init(0.2, 0.3, 0.4) }, .init(0.3, 0.3, 0.4) },
+        .{ .{ .emissive = .init(0.2, 0.3, 0.4), .emissive_texture = &glow }, .init(0.1, 0.3, 0) },
+        .{ .{ .shading = .unlit, .emissive = .init(0, 0, 0.4) }, .init(1, 0, 0.4) },
+    };
+    for (cases) |case| {
+        var fb = try renderTest(8, .{
+            .camera = front_camera,
+            .ambient = .init(0.1, 0.1, 0.1),
+            .instances = &.{.{ .mesh = &square, .color = red, .material = &case[0] }},
+        });
+        defer fb.deinit(testing.allocator);
+        try expectPixel(fb, 4, 4, case[1]);
+    }
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },
@@ -684,7 +706,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     const inf = std.math.inf(f32);
     const ok: Scene = .{ .camera = front_camera, .background = red };
 
-    var cases: [17]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
+    var cases: [18]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
     cases[0][0].camera.target = ok.camera.position;
     cases[1][0].camera.up = .init(0, 0, 2);
     cases[2][0].camera.near = 0;
@@ -716,6 +738,9 @@ test "invalid scenes are refused and leave the image unchanged" {
     cases[16][0].instances = &.{.{ .mesh = &square, .material = &.{
         .color_texture = &.{ .width = 2, .height = 2, .pixels = &.{} },
     } }};
+
+    cases[17] = .{ ok, error.InvalidMaterial };
+    cases[17][0].instances = &.{.{ .mesh = &square, .material = &.{ .emissive = .init(0, nan, 0) } }};
 
     var fb: Framebuffer = try .init(testing.allocator, 4, 4);
     defer fb.deinit(testing.allocator);

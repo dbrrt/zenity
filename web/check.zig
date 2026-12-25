@@ -118,6 +118,11 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
     .{ .name = "vertex colours", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &.{
         .{ .mesh = &colored_plane, .color = .init(1, 0.8, 0.6), .transform = .{ .scale = .init(4, 1, 4) } },
     } } },
+    .{ .name = "unlit and emissive", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &.{
+        .{ .mesh = &cube, .color = .init(0.5, 0.2, 0.1), .material = &.{ .shading = .unlit }, .transform = .{ .translation = .init(-1.5, 0, 0) } },
+        .{ .mesh = &cube, .color = .init(0.5, 0.2, 0.1), .material = &.{ .emissive = .init(0, 0.1, 0.4) } },
+        .{ .mesh = &cube, .material = &.{ .emissive = .init(0.8, 0.8, 0.8), .emissive_texture = &linear_texture }, .transform = .{ .translation = .init(1.5, 0, 0) } },
+    } } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,

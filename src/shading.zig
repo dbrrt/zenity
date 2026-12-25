@@ -38,8 +38,11 @@ pub const Lighting = struct {
 pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, footprint: Footprint) Vec3 {
     var color = tint.mul(s.color.xyz());
     if (material.color_texture) |t| color = color.mul(sample(t.*, s, footprint).xyz());
+    var emissive = material.emissive;
+    if (material.emissive_texture) |t| emissive = emissive.mul(sample(t.*, s, footprint).xyz());
+    if (material.shading == .unlit) return color.add(emissive);
     const amount = @max(0, s.normal.normalize().dot(lighting.to_light));
-    return color.mul(lighting.ambient.add(lighting.light.scale(amount)));
+    return color.mul(lighting.ambient.add(lighting.light.scale(amount))).add(emissive);
 }
 
 fn sample(t: Texture, s: Surface, footprint: Footprint) math.Vec4 {

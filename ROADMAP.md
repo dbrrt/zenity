@@ -26,7 +26,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 014 | Mipmaps | yes |
 | 015 | PNG decoding | yes |
 | 016 | Vertex colours | yes |
-| 017 | Unlit and emissive materials | |
+| 017 | Unlit and emissive materials | yes |
 | 018 | Double-sided and cutout materials | |
 | 019 | Transparency | |
 | 020 | Physically based metallic-roughness shading | |

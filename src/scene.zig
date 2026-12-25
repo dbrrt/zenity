@@ -20,11 +20,28 @@ pub const Vertex = extern struct {
 
 /// How a surface looks. Borrows its textures.
 pub const Material = struct {
+    shading: Shading = .matt,
     /// Multiplied with the colour of the instance.
     color_texture: ?*const Texture = null,
 
-    pub fn validate(m: Material) error{InvalidTexture}!void {
-        if (m.color_texture) |t| try t.validate();
+    /// Light that the surface gives off. It does not light other objects.
+    emissive: Vec3 = .zero,
+    /// Multiplied with `emissive`.
+    emissive_texture: ?*const Texture = null,
+
+    pub const Shading = enum(u32) {
+        /// Scatters light evenly, like paper.
+        matt,
+        /// Ignores lights and shows its colour as it is.
+        unlit,
+    };
+
+    /// The names of the fields that hold textures.
+    pub const texture_fields = [_][]const u8{ "color_texture", "emissive_texture" };
+
+    pub fn validate(m: Material) error{ InvalidMaterial, InvalidTexture }!void {
+        validateColor(m.emissive) catch return error.InvalidMaterial;
+        inline for (texture_fields) |name| if (@field(m, name)) |t| try t.validate();
     }
 };
 

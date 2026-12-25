@@ -36,18 +36,21 @@ pub const Uniforms = extern struct {
 
 /// Matches `Material` in shader.wgsl.
 pub const MaterialUniforms = extern struct {
+    emissive: math.Vec3,
+    /// One bit for each of `slots` that is set.
     textures: u32,
+    shading: Material.Shading,
     padding: [3]u32 = @splat(0),
 
-    /// Bits of `textures`, and the order of the texture bindings.
-    pub const slots = [_][]const u8{"color_texture"};
+    /// The order of the texture bindings.
+    pub const slots = Material.texture_fields;
 
     pub fn init(material: Material) MaterialUniforms {
         var textures: u32 = 0;
         inline for (slots, 0..) |name, i| {
             if (@field(material, name) != null) textures |= 1 << i;
         }
-        return .{ .textures = textures };
+        return .{ .emissive = material.emissive, .textures = textures, .shading = material.shading };
     }
 };
 
@@ -139,6 +142,11 @@ const testing = std.testing;
 test "uniform layout matches WGSL alignment" {
     try testing.expectEqual(112, @sizeOf(Uniforms));
     try testing.expectEqual(64, @offsetOf(Uniforms, "ambient"));
+}
+
+test "material layout matches WGSL alignment" {
+    try testing.expectEqual(0, @sizeOf(MaterialUniforms) % 16);
+    try testing.expectEqual(12, @offsetOf(MaterialUniforms, "textures"));
 }
 
 test "runs split on mesh, material and handedness and cover every instance" {

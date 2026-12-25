@@ -10,14 +10,20 @@ struct Frame {
 
 // Matches MaterialUniforms in gpu.zig.
 struct Material {
+    emissive: vec3f,
     // Which textures are set; the others are blank.
     textures: u32,
+    shading: u32,
 }
 const COLOR_TEXTURE = 1u;
+const EMISSIVE_TEXTURE = 2u;
+const UNLIT = 1u;
 
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var color_texture: texture_2d<f32>;
+@group(1) @binding(3) var emissive_sampler: sampler;
+@group(1) @binding(4) var emissive_texture: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) position: vec3f,
@@ -65,7 +71,14 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
     if ((material.textures & COLOR_TEXTURE) != 0u) {
         color *= textureSample(color_texture, color_sampler, in.uv).rgb;
     }
+    var emissive = material.emissive;
+    if ((material.textures & EMISSIVE_TEXTURE) != 0u) {
+        emissive *= textureSample(emissive_texture, emissive_sampler, in.uv).rgb;
+    }
+    if (material.shading == UNLIT) {
+        return vec4f(color + emissive, 1.0);
+    }
     let normal = in.normal / max(length(in.normal), 1e-30);
     let amount = max(0.0, dot(normal, frame.to_light.xyz));
-    return vec4f(color * (frame.ambient.xyz + frame.light.xyz * amount), 1.0);
+    return vec4f(color * (frame.ambient.xyz + frame.light.xyz * amount) + emissive, 1.0);
 }
