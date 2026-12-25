@@ -58,7 +58,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 044 | glTF materials and textures | yes |
 | 045 | JPEG decoding | yes |
 | 046 | glTF scenes, cameras and lights | yes |
-| 047 | STL models | |
+| 047 | STL models | yes |
 | 048 | PLY models | |
 | 049 | GLB export | |
 | 050 | Radiance HDR images | |
