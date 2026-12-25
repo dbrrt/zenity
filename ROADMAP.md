@@ -70,7 +70,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 055 | Morph targets | yes |
 | 056 | Blending between clips | yes |
 | 057 | Easing and tweens | yes |
-| 058 | Inverse kinematics | |
+| 058 | Inverse kinematics | yes |
 | **Interaction** | | |
 | 059 | Keyboard and mouse in the browser | |
 | 060 | Touch and gamepads | |
