@@ -1008,6 +1008,20 @@ pub fn exportApp(comptime App: type) void {
             input.handle(.{ .wheel = .{ dx, dy } });
         }
 
+        fn touch(id: u32, phase: u32, x: f32, y: f32) callconv(.c) void {
+            input.handle(.{ .touch = .{ .id = id, .phase = switch (phase) {
+                0 => .down,
+                1 => .move,
+                else => .up,
+            }, .position = .{ x, y } } });
+        }
+
+        /// Browsers have down as positive.
+        fn gamepad(index: u32, connected: bool, buttons: u32, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32) callconv(.c) void {
+            const state: Input.PadState = .{ .buttons = buttons, .left = .{ lx, -ly }, .right = .{ rx, -ry }, .left_trigger = lt, .right_trigger = rt };
+            input.handle(.{ .gamepad = .{ .index = index, .state = if (connected) state else null } });
+        }
+
         fn focusLost() callconv(.c) void {
             input.handle(.focus_lost);
         }
@@ -1024,5 +1038,7 @@ pub fn exportApp(comptime App: type) void {
     @export(&entry.button, .{ .name = "zenity_button" });
     @export(&entry.pointer, .{ .name = "zenity_pointer" });
     @export(&entry.wheel, .{ .name = "zenity_wheel" });
+    @export(&entry.touch, .{ .name = "zenity_touch" });
+    @export(&entry.gamepad, .{ .name = "zenity_gamepad" });
     @export(&entry.focusLost, .{ .name = "zenity_focus_lost" });
 }

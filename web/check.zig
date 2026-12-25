@@ -447,14 +447,18 @@ export fn check_input(step: u32) u32 {
             input.keys_pressed.contains(.ShiftLeft) and input.keys_released.contains(.ShiftLeft),
             std.mem.eql(u21, input.text(), &.{ 'w', 'é' }),
             std.meta.eql(input.pointer, .{ 40, 60 }),
-            std.meta.eql(input.movement, .{ 6, -4 }),
+            std.meta.eql(input.movement, .{ 12, -8 }),
             input.buttons.contains(.right) and input.buttons.count() == 1,
             std.meta.eql(input.wheel, .{ 0, 32 }),
+            input.touches().len == 1 and std.meta.eql(input.touches()[0].position, .{ 40, 60 }),
+            input.gamepads[1].connected and input.gamepads[1].buttons.contains(.north) and input.gamepads[1].buttons.count() == 1,
+            std.meta.eql(input.gamepads[1].left, .{ 0, 0 }) and input.gamepads[1].right[1] < -0.99 and input.gamepads[1].right_trigger == 0.5,
         },
         else => &.{
             input.keys.count() == 0 and input.keys_released.contains(.KeyW),
             input.buttons.count() == 0 and input.buttons_released.contains(.right),
             input.text().len == 0 and input.wheel[1] == 0,
+            input.touches().len == 1 and input.touches()[0].ended,
         },
     };
     for (expectations, 1..) |met, i| if (!met) return @intCast(i);

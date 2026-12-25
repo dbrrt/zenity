@@ -53,6 +53,10 @@
       () => send(MouseEvent, "mousedown", { button: 2, ...at }),
       () => send(WheelEvent, "wheel", { deltaY: 2, deltaMode: 1 }),
     ];
+    const finger = { pointerType: "touch", pointerId: 5, ...at };
+    const pad = { connected: true, mapping: "standard", axes: [0.05, 0, 0, 1], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === 3, value: i === 7 ? 0.5 : 0 })) };
+    Object.defineProperty(navigator, "getGamepads", { configurable: true, value: () => [null, pad] });
+    first.push(() => send(PointerEvent, "pointerdown", finger));
     const second = [() => canvas.dispatchEvent(new Event("blur"))];
     let ok = true;
     [first, second].forEach((events, step) => {
@@ -62,6 +66,7 @@
       ok &&= wrong === 0;
       print(`${wrong === 0 ? "ok  " : "FAIL"} input ${step + 1}${wrong ? `: expectation ${wrong} is not met` : ""}`);
     });
+    delete navigator.getGamepads;
     canvas.removeAttribute("style");
     return ok;
   }
