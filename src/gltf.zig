@@ -14,6 +14,7 @@ const animation = @import("animation.zig");
 const skinning = @import("skinning.zig");
 const Influence = skinning.Influence;
 const Skin = skinning.Skin;
+const Shape = @import("morphing.zig").Shape;
 const Model = @import("Model.zig");
 const Files = @import("Files.zig");
 const TextureCache = @import("TextureCache.zig");
@@ -186,12 +187,13 @@ const Document = struct {
         indices: struct { bufferView: u32, byteOffset: u64 = 0, componentType: u32 },
         values: struct { bufferView: u32, byteOffset: u64 = 0 },
     };
-    const MeshGroup = struct { primitives: []const Primitive };
+    const MeshGroup = struct { primitives: []const Primitive, weights: []const f32 = &.{} };
     const Primitive = struct {
         attributes: Attributes,
         indices: ?u32 = null,
         material: ?u32 = null,
         mode: u32 = 4,
+        targets: []const struct { POSITION: ?u32 = null, NORMAL: ?u32 = null } = &.{},
     };
     const Attributes = struct {
         POSITION: ?u32 = null,
@@ -207,6 +209,7 @@ const Document = struct {
         children: []const u32 = &.{},
         mesh: ?u32 = null,
         skin: ?u32 = null,
+        weights: ?[]const f32 = null,
         camera: ?u32 = null,
         extensions: struct { KHR_lights_punctual: ?struct { light: u32 } = null } = .{},
         matrix: ?[16]f32 = null,
@@ -451,7 +454,7 @@ const Reader = struct {
         return out;
     }
 
-    const Geometry = struct { mesh: Mesh, influences: []const Influence };
+    const Geometry = struct { mesh: Mesh, influences: []const Influence, shapes: []const Shape };
 
     /// Null for points, lines and primitives without positions.
     fn readPrimitive(r: *Reader, p: Document.Primitive) Error!?Geometry {
@@ -503,11 +506,30 @@ const Reader = struct {
         };
         const mesh: Mesh = .{ .vertices = vertices, .triangles = triangles };
         const influences = try r.readInfluences(p.attributes, vertices.len);
-        if (p.attributes.NORMAL != null) return .{ .mesh = mesh, .influences = influences };
+        const shapes = try r.gpa.alloc(Shape, p.targets.len);
+        for (shapes, p.targets) |*shape, target| {
+            const none = try r.gpa.alloc(Vec3, if (target.POSITION == null) vertices.len else 0);
+            @memset(none, .zero);
+            shape.* = .{ .positions = if (target.POSITION) |a| try r.readVectors(a, vertices.len) else none };
+            if (target.NORMAL) |a| shape.normals = try r.readVectors(a, vertices.len);
+        }
+        if (p.attributes.NORMAL != null) return .{ .mesh = mesh, .influences = influences, .shapes = shapes };
+        for (shapes) |*s| {
+            s.positions = try r.separateCorners(Vec3, s.positions, triangles);
+            // The mesh has no normals of its own that these could change.
+            s.normals = &.{};
+        }
         return .{
             .mesh = try mesh_tools.flatNormals(r.gpa, mesh),
             .influences = if (influences.len > 0) try r.separateCorners(Influence, influences, triangles) else influences,
+            .shapes = shapes,
         };
+    }
+
+    fn readVectors(r: *Reader, accessor: u32, count: usize) Error![]const Vec3 {
+        const numbers = try r.readFloats(3, accessor, @splat(0));
+        if (numbers.len != count) return error.InvalidModel;
+        return r.gpa.dupe(Vec3, @ptrCast(numbers));
     }
 
     /// Gives every triangle its own three items, as `flatNormals` does.
@@ -578,12 +600,19 @@ const Reader = struct {
         return track;
     }
 
-    fn readClips(r: *Reader, places: []const ?u32) Error![]const animation.Clip {
+    fn readWeights(r: *Reader, times: []const f32, output: u32, interpolation: animation.Interpolation, count: usize) Error!animation.WeightTrack {
+        const values = try r.gpa.dupe(f32, @ptrCast(try r.readFloats(1, output, @splat(0))));
+        const track: animation.WeightTrack = .{ .times = times, .values = values, .count = count, .interpolation = interpolation };
+        track.validate() catch return error.InvalidModel;
+        return track;
+    }
+
+    fn readClips(r: *Reader, places: []const ?u32, nodes: []const Model.Node) Error![]const animation.Clip {
         const out = try r.gpa.alloc(animation.Clip, r.doc.animations.len);
         for (out, r.doc.animations) |*clip, from| {
             var channels: std.ArrayList(animation.Clip.Channel) = .empty;
             for (from.channels) |c| {
-                const Path = enum { translation, rotation, scale };
+                const Path = enum { translation, rotation, scale, weights };
                 const path = std.meta.stringToEnum(Path, c.target.path) orelse continue;
                 const target = try get(places, c.target.node orelse continue) orelse continue;
                 const sampler = try get(from.samplers, c.sampler);
@@ -596,6 +625,7 @@ const Reader = struct {
                 try channels.append(r.gpa, .{ .target = target, .track = switch (path) {
                     .translation => .{ .translation = try r.readTrack(Vec3, times, sampler.output, interpolation) },
                     .rotation => .{ .rotation = try r.readTrack(math.Quat, times, sampler.output, interpolation) },
+                    .weights => .{ .weights = try r.readWeights(times, sampler.output, interpolation, nodes[target].weights.len) },
                     .scale => .{ .scale = try r.readTrack(Vec3, times, sampler.output, interpolation) },
                 } });
             }
@@ -619,6 +649,7 @@ const Reader = struct {
         var meshes: std.ArrayList(Mesh) = .empty;
         var mesh_materials: std.ArrayList(?u32) = .empty;
         var influences: std.ArrayList([]const Influence) = .empty;
+        var shapes: std.ArrayList([]const Shape) = .empty;
         // The primitives of glTF mesh i are those from `starts[i]` to `starts[i + 1]`.
         const starts = try r.temp.alloc(usize, r.doc.meshes.len + 1);
         starts[0] = 0;
@@ -627,6 +658,7 @@ const Reader = struct {
                 const geometry = try r.readPrimitive(p) orelse continue;
                 try meshes.append(r.gpa, geometry.mesh);
                 try influences.append(r.temp, geometry.influences);
+                try shapes.append(r.temp, geometry.shapes);
                 try mesh_materials.append(r.temp, p.material);
             }
             starts[i] = meshes.items.len;
@@ -651,7 +683,9 @@ const Reader = struct {
             }
             const m = node.mesh orelse continue;
             if (m >= r.doc.meshes.len) return error.InvalidModel;
-            for (meshes.items[starts[m]..starts[m + 1]], mesh_materials.items[starts[m]..starts[m + 1]], influences.items[starts[m]..starts[m + 1]]) |*mesh, material, moved_by| {
+            to.weights = try r.readRestWeights(node, r.doc.meshes[m]);
+            for (meshes.items[starts[m]..starts[m + 1]], mesh_materials.items[starts[m]..starts[m + 1]], influences.items[starts[m]..starts[m + 1]], shapes.items[starts[m]..starts[m + 1]]) |*mesh, material, moved_by, targets| {
+                if (targets.len != to.weights.len) return error.InvalidModel;
                 const skin = if (moved_by.len > 0) node.skin else null;
                 if (skin) |s| {
                     const joints = (try get(skins, s)).joints.len;
@@ -664,10 +698,11 @@ const Reader = struct {
                     .color = if (material) |index| loaded[index].color else .one,
                     .skin = skin,
                     .influences = if (skin != null) moved_by else &.{},
+                    .shapes = targets,
                 });
             }
         }
-        return .{ .arena = undefined, .meshes = meshes.items, .nodes = nodes, .parts = parts.items, .materials = materials, .textures = try textures.textures(), .cameras = cameras.items, .lights = lights.items, .skins = skins, .clips = try r.readClips(places) };
+        return .{ .arena = undefined, .meshes = meshes.items, .nodes = nodes, .parts = parts.items, .materials = materials, .textures = try textures.textures(), .cameras = cameras.items, .lights = lights.items, .skins = skins, .clips = try r.readClips(places, nodes) };
     }
 
     fn readCamera(c: Document.Camera) Error!scene_mod.Camera {
@@ -702,6 +737,18 @@ const Reader = struct {
             .directional => if (!out.color.isFinite() or @min(out.color.x, out.color.y, out.color.z) < 0) return error.InvalidModel,
             .point => |p| p.validate() catch return error.InvalidModel,
         }
+        return out;
+    }
+
+    fn readRestWeights(r: *Reader, node: Document.Node, group: Document.MeshGroup) Error![]const f32 {
+        // Every primitive of a mesh has the same number of targets.
+        const count = if (group.primitives.len > 0) group.primitives[0].targets.len else 0;
+        const given = node.weights orelse group.weights;
+        const out = try r.gpa.alloc(f32, count);
+        @memset(out, 0);
+        const used = @min(count, given.len);
+        @memcpy(out[0..used], given[0..used]);
+        for (out) |w| if (!std.math.isFinite(w)) return error.InvalidModel;
         return out;
     }
 
@@ -998,7 +1045,7 @@ fn readAnimated(gpa: Allocator) !void {
     try clip.validate(m.nodes.len);
     var actor: @import("Actor.zig") = try .init(gpa, &m);
     defer actor.deinit(gpa);
-    clip.sample(0.5, actor.pose);
+    actor.sample(clip, 0.5);
     actor.update();
     // Only the last corner follows the second joint. Its share was 2, which counts as 1.
     try testing.expectEqual(Vec3.init(1.5, 2, 0), actor.meshes[0].vertices[2].position);
@@ -1011,4 +1058,32 @@ test "animations and skins" {
     const fewer = try std.mem.replaceOwned(u8, testing.allocator, animated_json, "[1, 2]", "[1]");
     defer testing.allocator.free(fewer);
     try testing.expectError(error.InvalidModel, read(testing.allocator, fewer, .{ .files = files.files() }));
+}
+
+test "morph targets and their animation" {
+    const gpa = testing.allocator;
+    const buffer = comptime std.mem.sliceAsBytes(&[_]f32{ 0, 0, 0, 1, 0, 0, 0, 1, 0 }) ++
+        std.mem.sliceAsBytes(&[_]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 2 }) ++ std.mem.sliceAsBytes(&[_]f32{ 0, 2, 0.5, 1 });
+    const json =
+        \\{ "asset": {"version": "2.0"}, "nodes": [{"mesh": 0}],
+        \\  "meshes": [{"weights": [0.25], "primitives": [{"attributes": {"POSITION": 0}, "targets": [{"POSITION": 1}]}]}],
+        \\  "animations": [{"samplers": [{"input": 2, "output": 3}], "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}]}],
+        \\  "accessors": [
+        \\    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+        \\    {"bufferView": 0, "byteOffset": 36, "componentType": 5126, "count": 3, "type": "VEC3"},
+        \\    {"bufferView": 0, "byteOffset": 72, "componentType": 5126, "count": 2, "type": "SCALAR"},
+        \\    {"bufferView": 0, "byteOffset": 80, "componentType": 5126, "count": 2, "type": "SCALAR"}],
+        \\  "bufferViews": [{"buffer": 0, "byteLength": 88}], "buffers": [{"byteLength": 88, "uri": "a.bin"}] }
+    ;
+    const files: Files.Memory = .{ .entries = &.{.{ .name = "a.bin", .bytes = buffer }} };
+    const m = try read(gpa, json, .{ .files = files.files() });
+    defer m.deinit(gpa);
+    var actor: @import("Actor.zig") = try .init(gpa, &m);
+    defer actor.deinit(gpa);
+    try testing.expectEqual(0.5, actor.meshes[0].vertices[2].position.z);
+    actor.sample(m.clips[0], 1);
+    actor.update();
+    try testing.expectEqual(1.5, actor.meshes[0].vertices[2].position.z);
+    actor.rest();
+    try testing.expectEqual(0.25, actor.weights[0][0]);
 }

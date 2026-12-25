@@ -15,6 +15,7 @@ const Graph = @import("Graph.zig");
 const geometry = @import("geometry.zig");
 const animation = @import("animation.zig");
 const skinning = @import("skinning.zig");
+const morphing = @import("morphing.zig");
 
 const Model = @This();
 
@@ -37,6 +38,8 @@ pub const Node = struct {
     parent: ?u32 = null,
     /// Relative to the parent.
     transform: Transform = .{},
+    /// How much of each morph target its meshes show at rest.
+    weights: []const f32 = &.{},
 };
 
 pub const Part = struct {
@@ -47,14 +50,17 @@ pub const Part = struct {
     /// Points into `materials`.
     material: ?*const Material = null,
     color: Vec3 = .one,
-    /// Index into `skins`, for meshes that bend. Only an `Actor` shows them correctly.
+    /// Index into `skins`, for meshes that bend. Only an `Actor` shows
+    /// these and morph targets.
     skin: ?u32 = null,
     /// What moves each vertex, if there is a skin.
     influences: []const skinning.Influence = &.{},
+    /// Morph targets, as many as the node has weights.
+    shapes: []const morphing.Shape = &.{},
 
     /// Whether the mesh changes shape.
     pub fn deforms(p: Part) bool {
-        return p.skin != null;
+        return p.skin != null or p.shapes.len > 0;
     }
 };
 

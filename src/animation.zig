@@ -84,6 +84,48 @@ pub fn Track(comptime T: type) type {
     };
 }
 
+/// Several numbers that change together, one for each morph target. Borrows its slices.
+pub const WeightTrack = struct {
+    times: []const f32,
+    /// All numbers for the first time, then for the next. If `cubic`, each time has all changes on
+    /// arrival, then all numbers, then all changes when leaving.
+    values: []const f32,
+    /// How many numbers there are at a time.
+    count: usize,
+    interpolation: Interpolation = .linear,
+
+    pub fn validate(t: WeightTrack) error{InvalidAnimation}!void {
+        const per_time: usize = if (t.interpolation == .cubic) 3 else 1;
+        if (t.values.len != t.times.len * per_time * t.count) return error.InvalidAnimation;
+        // The times follow the same rules as everywhere.
+        const times: Track(f32) = .{ .times = t.times, .values = t.times };
+        try times.validate();
+    }
+
+    pub fn end(t: WeightTrack) f32 {
+        return t.times[t.times.len - 1];
+    }
+
+    pub fn sample(t: WeightTrack, time: f32, out: []f32) void {
+        const n = t.count;
+        for (out[0..n], 0..) |*o, i| {
+            // The two times around `time`, as a track of its own.
+            const after = std.sort.upperBound(f32, t.times, time, Track(f32).order);
+            const first = @min(after -| 1, t.times.len -| 2);
+            const count = @min(2, t.times.len);
+            const per_time: usize = if (t.interpolation == .cubic) 3 else 1;
+            var values: [6]f32 = undefined;
+            for (values[0 .. count * per_time], 0..) |*v, k| v.* = t.values[(first * per_time + k) * n + i];
+            const single: Track(f32) = .{
+                .times = t.times[first..][0..count],
+                .values = values[0 .. count * per_time],
+                .interpolation = t.interpolation,
+            };
+            o.* = single.sample(time);
+        }
+    }
+};
+
 /// Tracks that belong together, such as those of a walk. Borrows its channels.
 pub const Clip = struct {
     name: []const u8 = "",
@@ -96,6 +138,7 @@ pub const Clip = struct {
             translation: Track(Vec3),
             rotation: Track(Quat),
             scale: Track(Vec3),
+            weights: WeightTrack,
         },
     };
 
@@ -118,6 +161,14 @@ pub const Clip = struct {
         return out;
     }
 
+    /// Sets the weights of morph targets. `weights` has a list for each target, which must be as long
+    /// as the track expects.
+    pub fn sampleWeights(c: Clip, time: f32, weights: []const []f32) void {
+        for (c.channels) |channel| {
+            if (channel.track == .weights) channel.track.weights.sample(time, weights[channel.target]);
+        }
+    }
+
     /// Sets the parts of `pose` that the clip has tracks for. Start from the transforms at rest.
     pub fn sample(c: Clip, time: f32, pose: []Transform) void {
         for (c.channels) |channel| {
@@ -126,6 +177,7 @@ pub const Clip = struct {
                 .translation => |track| t.translation = track.sample(time),
                 .rotation => |track| t.rotation = track.sample(time),
                 .scale => |track| t.scale = track.sample(time),
+                .weights => {},
             }
         }
     }
@@ -240,4 +292,20 @@ test "players loop, stop and run backwards" {
     p = .{ .duration = 0 };
     p.advance(1);
     try testing.expectEqual(0, p.time);
+}
+
+test "weights change together" {
+    const times = [_]f32{ 0, 1, 2 };
+    const t: WeightTrack = .{ .times = &times, .count = 2, .values = &.{ 0, 1, 1, 1, 0, 3 } };
+    try t.validate();
+    var out: [2]f32 = undefined;
+    for ([_][3]f32{ .{ -1, 0, 1 }, .{ 0.5, 0.5, 1 }, .{ 1.5, 0.5, 2 }, .{ 2, 0, 3 }, .{ 5, 0, 3 } }) |case| {
+        t.sample(case[0], &out);
+        try testing.expectEqual(case[1..3].*, out);
+    }
+    const cubic: WeightTrack = .{ .times = &.{ 0, 1 }, .count = 1, .values = &.{ 0, 0, 2, 2, 2, 0 }, .interpolation = .cubic };
+    try cubic.validate();
+    cubic.sample(0.25, out[0..1]);
+    try testing.expectApproxEqAbs(0.5, out[0], 1e-6);
+    try testing.expectError(error.InvalidAnimation, (WeightTrack{ .times = &times, .count = 1, .values = &.{ 0, 1 } }).validate());
 }

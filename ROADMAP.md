@@ -67,7 +67,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 052 | Clips that animate a scene graph | yes |
 | 053 | Skinned meshes | yes |
 | 054 | glTF animations and skins | yes |
-| 055 | Morph targets | |
+| 055 | Morph targets | yes |
 | 056 | Blending between clips | |
 | 057 | Easing and tweens | |
 | 058 | Inverse kinematics | |

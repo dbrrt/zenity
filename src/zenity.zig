@@ -51,6 +51,7 @@ pub const obj = @import("obj.zig");
 pub const animation = @import("animation.zig");
 pub const skinning = @import("skinning.zig");
 pub const Actor = @import("Actor.zig");
+pub const morphing = @import("morphing.zig");
 pub const hdr = @import("hdr.zig");
 pub const stl = @import("stl.zig");
 pub const ply = @import("ply.zig");
@@ -99,6 +100,7 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = morphing;
     _ = Actor;
     _ = skinning;
     _ = animation;

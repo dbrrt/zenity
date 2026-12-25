@@ -1,7 +1,7 @@
 //! A copy of a model that moves on its own: it has a pose, and meshes that follow it. Many actors
 //! can share one model.
 //!
-//! Change `pose`, for example with `Clip.sample`, call `update`, then `collect` the instances.
+//! Change `pose` and `weights`, for example with `sample`, call `update`, then `collect` the instances.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -13,6 +13,7 @@ const Vertex = scene.Vertex;
 const Mesh = scene.Mesh;
 const Model = @import("Model.zig");
 const skinning = @import("skinning.zig");
+const morphing = @import("morphing.zig");
 
 const Actor = @This();
 
@@ -21,6 +22,8 @@ arena: std.heap.ArenaAllocator.State,
 model: *const Model,
 /// Where each node of the model is, relative to its parent.
 pose: []Transform,
+/// For each node, how much of each morph target its meshes show.
+weights: []const []f32,
 /// Where each node is relative to the actor, as of the last `update`.
 nodes: []Mat4,
 /// The meshes that change shape. In a browser, add each to the renderer once, and call
@@ -48,8 +51,10 @@ pub fn init(gpa: Allocator, model: *const Model) Allocator.Error!Actor {
     const joints = try a.alloc(Mat4, most_joints);
     const pose = try a.alloc(Transform, model.nodes.len);
     const nodes = try a.alloc(Mat4, model.nodes.len);
+    const weights = try a.alloc([]f32, model.nodes.len);
+    for (weights, model.nodes) |*w, n| w.* = try a.alloc(f32, n.weights.len);
     // The arena's state must be taken after the last allocation.
-    var out: Actor = .{ .arena = arena.state, .model = model, .pose = pose, .nodes = nodes, .meshes = meshes, .moving = moving.items, .joints = joints };
+    var out: Actor = .{ .arena = arena.state, .model = model, .pose = pose, .weights = weights, .nodes = nodes, .meshes = meshes, .moving = moving.items, .joints = joints };
     out.rest();
     out.update();
     return out;
@@ -61,7 +66,16 @@ pub fn deinit(a: Actor, gpa: Allocator) void {
 
 /// Puts every node where the model has it. Do this before sampling a clip that does not move all.
 pub fn rest(a: *Actor) void {
-    for (a.pose, a.model.nodes) |*p, n| p.* = n.transform;
+    for (a.pose, a.weights, a.model.nodes) |*p, w, n| {
+        p.* = n.transform;
+        @memcpy(w, n.weights);
+    }
+}
+
+/// Moves everything that the clip has tracks for. Follow with `update`.
+pub fn sample(a: *Actor, clip: @import("animation.zig").Clip, time: f32) void {
+    clip.sample(time, a.pose);
+    clip.sampleWeights(time, a.weights);
 }
 
 /// Makes everything follow the pose.
@@ -72,11 +86,16 @@ pub fn update(a: *Actor) void {
     }
     for (a.moving) |m| {
         const part = a.model.parts[m.part];
+        var from = part.mesh.vertices;
+        if (part.shapes.len > 0) {
+            morphing.deform(from, part.shapes, a.weights[part.node], m.vertices);
+            from = m.vertices;
+        }
         if (part.skin) |s| {
             const skin = a.model.skins[s];
             const joints = a.joints[0..skin.joints.len];
             skin.matrices(a.nodes, joints);
-            skinning.deform(part.mesh.vertices, part.influences, joints, m.vertices);
+            skinning.deform(from, part.influences, joints, m.vertices);
         }
     }
 }
