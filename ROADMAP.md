@@ -63,7 +63,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 049 | GLB export | yes |
 | 050 | Radiance HDR images | yes |
 | **Animation** | | |
-| 051 | Keyframe tracks | |
+| 051 | Keyframe tracks | yes |
 | 052 | Clips that animate a scene graph | |
 | 053 | Skinned meshes | |
 | 054 | glTF animations and skins | |
