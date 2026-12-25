@@ -49,6 +49,7 @@ pub const Files = @import("Files.zig");
 pub const Model = @import("Model.zig");
 pub const obj = @import("obj.zig");
 pub const animation = @import("animation.zig");
+pub const skinning = @import("skinning.zig");
 pub const hdr = @import("hdr.zig");
 pub const stl = @import("stl.zig");
 pub const ply = @import("ply.zig");
@@ -76,6 +77,7 @@ comptime {
         _ = &web.Renderer.removeMesh;
         _ = &web.Renderer.addTexture;
         _ = &web.Renderer.removeTexture;
+        _ = &web.Renderer.updateMesh;
         _ = &web.Renderer.addEnvironment;
         _ = &web.Renderer.removeEnvironment;
         _ = &web.Renderer.createBatch;
@@ -96,6 +98,7 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = skinning;
     _ = animation;
     _ = hdr;
     _ = glb;

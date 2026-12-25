@@ -65,7 +65,7 @@ A wave may change the API of an earlier one until version 1.0.
 | **Animation** | | |
 | 051 | Keyframe tracks | yes |
 | 052 | Clips that animate a scene graph | yes |
-| 053 | Skinned meshes | |
+| 053 | Skinned meshes | yes |
 | 054 | glTF animations and skins | |
 | 055 | Morph targets | |
 | 056 | Blending between clips | |

@@ -103,7 +103,7 @@ pub const Renderer = struct {
 
     pub const Stats = struct { instances: usize = 0, draw_calls: usize = 0 };
 
-    const GpuMesh = struct { vertices: Handle, indices: Handle, index_count: u32, bounds: geometry.Sphere };
+    const GpuMesh = struct { vertices: Handle, indices: Handle, vertex_count: usize, index_count: u32, bounds: geometry.Sphere };
 
     const GpuTexture = struct { texture: Handle, view: Handle };
 
@@ -347,7 +347,8 @@ pub const Renderer = struct {
     const depth_format = "depth32float";
 
     /// Copies a mesh to the GPU so that instances can use it. The mesh is identified by its
-    /// address, which must stay valid until `removeMesh`. Later changes to it have no effect.
+    /// address, which must stay valid until `removeMesh`. Later changes to it have no effect until
+    /// `updateMesh`.
     pub fn addMesh(r: *Renderer, mesh: *const Mesh) (error{ InvalidMesh, MeshAlreadyAdded } || Allocator.Error)!void {
         try mesh.validate();
         if (r.meshes.contains(mesh)) return error.MeshAlreadyAdded;
@@ -357,9 +358,20 @@ pub const Renderer = struct {
         r.meshes.putAssumeCapacity(mesh, .{
             .vertices = vertices,
             .indices = try r.upload(js.buffer_usage.index, std.mem.sliceAsBytes(mesh.triangles)),
+            .vertex_count = mesh.vertices.len,
             .index_count = @intCast(mesh.triangles.len * 3),
             .bounds = mesh.bounds(),
         });
+    }
+
+    /// Copies the vertices of an added mesh again after they changed. Their number, and the
+    /// triangles, must be the same as before. Batches keep the bounds they were made with.
+    pub fn updateMesh(r: *Renderer, mesh: *const Mesh) error{ InvalidMesh, UnknownMesh }!void {
+        const known = r.meshes.getPtr(mesh) orelse return error.UnknownMesh;
+        if (mesh.vertices.len != known.vertex_count or mesh.triangles.len * 3 != known.index_count) return error.InvalidMesh;
+        try mesh.validate();
+        js.writeBuffer(known.vertices, 0, std.mem.sliceAsBytes(mesh.vertices));
+        known.bounds = mesh.bounds();
     }
 
     /// Releases a mesh's GPU memory. Does nothing if it was not added.

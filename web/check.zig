@@ -60,6 +60,8 @@ const cut_material: zenity.Material = .{ .color_texture = &cut_texture, .double_
 const glass: zenity.Material = .{ .alpha = .blend, .opacity = 0.4 };
 const cut_glass: zenity.Material = .{ .color_texture = &cut_texture, .alpha = .blend };
 
+/// Bent by `App.init` after the renderer has a straight copy.
+var bent: zenity.Mesh = undefined;
 /// Filled in by `App.init`.
 var sphere: zenity.Mesh = undefined;
 const roughness_texture: zenity.Texture = .{ .width = 16, .height = 8, .pixels = &pattern_pixels, .encoding = .linear };
@@ -292,6 +294,9 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .from = .init(-1, 2, 0), .to = .init(-1, 2, 0), .width = 9 },
         .{ .from = .init(1, 0, 2), .to = .init(1, 2, 2), .width = 1 },
     } } },
+    .{ .name = "skinned", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &.{
+        .{ .mesh = &bent, .color = .init(0.4, 0.8, 0.5), .transform = .{ .translation = .init(0, -0.5, 0) } },
+    } } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,
@@ -372,6 +377,18 @@ const App = struct {
         try renderer.addMesh(&wide_plane);
         sphere = try zenity.shapes.sphere(gpa, .{});
         try renderer.addMesh(&sphere);
+        const straight = try zenity.mesh_tools.transformed(gpa, sphere, .{ .scale = .init(0.8, 3, 0.8) });
+        const vertices = try gpa.dupe(zenity.Vertex, straight.vertices);
+        bent = .{ .vertices = vertices, .triangles = straight.triangles };
+        try renderer.addMesh(&bent);
+        const influences = try gpa.alloc(zenity.skinning.Influence, vertices.len);
+        for (influences, vertices) |*i, v| {
+            const share = std.math.clamp(v.position.y + 0.5, 0, 1);
+            i.* = .{ .joints = .{ 0, 1, 0, 0 }, .weights = .{ 1 - share, share, 0, 0 } };
+        }
+        const bend: zenity.Transform = .{ .rotation = .fromAxisAngle(.init(0, 0, 1), 1) };
+        zenity.skinning.deform(straight.vertices, influences, &.{ .identity, bend.matrix() }, vertices);
+        try renderer.updateMesh(&bent);
         var colors: [64 * 32]zenity.Vec3 = undefined;
         for (&colors, 0..) |*c, i| {
             const x: f32 = @floatFromInt(i % 64);
