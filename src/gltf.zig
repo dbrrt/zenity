@@ -10,6 +10,10 @@ const Mesh = scene_mod.Mesh;
 const Transform = scene_mod.Transform;
 const mesh_tools = @import("mesh_tools.zig");
 const Texture = @import("Texture.zig");
+const animation = @import("animation.zig");
+const skinning = @import("skinning.zig");
+const Influence = skinning.Influence;
+const Skin = skinning.Skin;
 const Model = @import("Model.zig");
 const Files = @import("Files.zig");
 const TextureCache = @import("TextureCache.zig");
@@ -101,6 +105,8 @@ const Document = struct {
     textures: []const struct { sampler: ?u32 = null, source: ?u32 = null } = &.{},
     images: []const struct { uri: ?[]const u8 = null, bufferView: ?u32 = null } = &.{},
     samplers: []const Sampler = &.{},
+    animations: []const Animation = &.{},
+    skins: []const struct { inverseBindMatrices: ?u32 = null, joints: []const u32 } = &.{},
 
     const Camera = struct {
         perspective: ?struct { yfov: f32, znear: f32, zfar: ?f32 = null } = null,
@@ -154,6 +160,16 @@ const Document = struct {
     };
     const Sampler = struct { magFilter: u32 = 9729, wrapS: u32 = 10497, wrapT: u32 = 10497 };
 
+    const Animation = struct {
+        name: []const u8 = "",
+        channels: []const struct { sampler: u32, target: struct { node: ?u32 = null, path: []const u8 } },
+        samplers: []const struct {
+            input: u32,
+            output: u32,
+            interpolation: enum { LINEAR, STEP, CUBICSPLINE } = .LINEAR,
+        },
+    };
+
     const Buffer = struct { byteLength: u64, uri: ?[]const u8 = null };
     const BufferView = struct { buffer: u32, byteOffset: u64 = 0, byteLength: u64, byteStride: ?u32 = null };
     const Accessor = struct {
@@ -183,11 +199,14 @@ const Document = struct {
         TEXCOORD_0: ?u32 = null,
         TEXCOORD_1: ?u32 = null,
         COLOR_0: ?u32 = null,
+        JOINTS_0: ?u32 = null,
+        WEIGHTS_0: ?u32 = null,
     };
     const Node = struct {
         name: []const u8 = "",
         children: []const u32 = &.{},
         mesh: ?u32 = null,
+        skin: ?u32 = null,
         camera: ?u32 = null,
         extensions: struct { KHR_lights_punctual: ?struct { light: u32 } = null } = .{},
         matrix: ?[16]f32 = null,
@@ -432,8 +451,10 @@ const Reader = struct {
         return out;
     }
 
+    const Geometry = struct { mesh: Mesh, influences: []const Influence };
+
     /// Null for points, lines and primitives without positions.
-    fn readPrimitive(r: *Reader, p: Document.Primitive) Error!?Mesh {
+    fn readPrimitive(r: *Reader, p: Document.Primitive) Error!?Geometry {
         if (p.mode > 6) return error.InvalidModel;
         const position_accessor = p.attributes.POSITION orelse return null;
         if (p.mode < 4) return null;
@@ -481,7 +502,106 @@ const Reader = struct {
             else => .{ indices[i + 1], indices[i + 2], indices[0] },
         };
         const mesh: Mesh = .{ .vertices = vertices, .triangles = triangles };
-        return if (p.attributes.NORMAL == null) try mesh_tools.flatNormals(r.gpa, mesh) else mesh;
+        const influences = try r.readInfluences(p.attributes, vertices.len);
+        if (p.attributes.NORMAL != null) return .{ .mesh = mesh, .influences = influences };
+        return .{
+            .mesh = try mesh_tools.flatNormals(r.gpa, mesh),
+            .influences = if (influences.len > 0) try r.separateCorners(Influence, influences, triangles) else influences,
+        };
+    }
+
+    /// Gives every triangle its own three items, as `flatNormals` does.
+    fn separateCorners(r: *Reader, comptime T: type, items: []const T, triangles: []const [3]u32) Error![]const T {
+        const out = try r.gpa.alloc(T, triangles.len * 3);
+        for (triangles, 0..) |t, i| for (t, 0..) |corner, c| {
+            out[i * 3 + c] = items[corner];
+        };
+        return out;
+    }
+
+    fn readInfluences(r: *Reader, attributes: Document.Attributes, count: usize) Error![]const Influence {
+        const joints = try r.readFloats(4, attributes.JOINTS_0 orelse return &.{}, @splat(0));
+        const weights = try r.readFloats(4, attributes.WEIGHTS_0 orelse return &.{}, @splat(0));
+        if (joints.len != count or weights.len != count) return error.InvalidModel;
+        const out = try r.gpa.alloc(Influence, count);
+        for (out, joints, weights) |*o, j, w| {
+            const shares: @Vector(4, f32) = w;
+            const total = @reduce(.Add, shares);
+            o.* = .{};
+            // Without any, the first joint moves it.
+            if (total > 0) o.weights = shares / @as(@Vector(4, f32), @splat(total));
+            for (&o.joints, j) |*to, from| {
+                if (!(from >= 0 and from <= std.math.maxInt(u16))) return error.InvalidModel;
+                to.* = @intFromFloat(from);
+            }
+        }
+        return out;
+    }
+
+    /// `places` tells where in the model each node of the file is.
+    fn readSkins(r: *Reader, places: []const ?u32) Error![]const Skin {
+        const out = try r.gpa.alloc(Skin, r.doc.skins.len);
+        for (out, r.doc.skins) |*to, from| {
+            const joints = try r.gpa.alloc(u32, from.joints.len);
+            for (joints, from.joints) |*j, node| j.* = try get(places, node) orelse {
+                // Belongs to a scene that is not read. Nothing that is read may use it.
+                to.* = .{ .joints = &.{}, .inverse_bind = &.{} };
+                break;
+            } else {
+                const inverse = try r.gpa.alloc(math.Mat4, joints.len);
+                @memset(inverse, .identity);
+                if (from.inverseBindMatrices) |a| {
+                    const matrices = try r.readFloats(16, a, @splat(0));
+                    if (matrices.len < inverse.len) return error.InvalidModel;
+                    for (inverse, matrices[0..inverse.len]) |*i, m| i.* = @bitCast(m);
+                }
+                to.* = .{ .joints = joints, .inverse_bind = inverse };
+            }
+        }
+        return out;
+    }
+
+    fn readTrack(r: *Reader, comptime T: type, times: []const f32, output: u32, interpolation: animation.Interpolation) Error!animation.Track(T) {
+        const n = @divExact(@sizeOf(T), 4);
+        const numbers = try r.readFloats(n, output, @splat(0));
+        const values = try r.gpa.alloc(T, numbers.len);
+        for (values, numbers, 0..) |*v, number, i| {
+            v.* = @bitCast(number);
+            const is_tangent = interpolation == .cubic and i % 3 != 1;
+            if (T == math.Quat and !is_tangent) {
+                if (v.dot(v.*) < 1e-12) return error.InvalidModel;
+                v.* = v.normalize();
+            }
+        }
+        const track: animation.Track(T) = .{ .times = times, .values = values, .interpolation = interpolation };
+        track.validate() catch return error.InvalidModel;
+        return track;
+    }
+
+    fn readClips(r: *Reader, places: []const ?u32) Error![]const animation.Clip {
+        const out = try r.gpa.alloc(animation.Clip, r.doc.animations.len);
+        for (out, r.doc.animations) |*clip, from| {
+            var channels: std.ArrayList(animation.Clip.Channel) = .empty;
+            for (from.channels) |c| {
+                const Path = enum { translation, rotation, scale };
+                const path = std.meta.stringToEnum(Path, c.target.path) orelse continue;
+                const target = try get(places, c.target.node orelse continue) orelse continue;
+                const sampler = try get(from.samplers, c.sampler);
+                const interpolation: animation.Interpolation = switch (sampler.interpolation) {
+                    .LINEAR => .linear,
+                    .STEP => .step,
+                    .CUBICSPLINE => .cubic,
+                };
+                const times = try r.gpa.dupe(f32, @ptrCast(try r.readFloats(1, sampler.input, @splat(0))));
+                try channels.append(r.gpa, .{ .target = target, .track = switch (path) {
+                    .translation => .{ .translation = try r.readTrack(Vec3, times, sampler.output, interpolation) },
+                    .rotation => .{ .rotation = try r.readTrack(math.Quat, times, sampler.output, interpolation) },
+                    .scale => .{ .scale = try r.readTrack(Vec3, times, sampler.output, interpolation) },
+                } });
+            }
+            clip.* = .{ .name = try r.gpa.dupe(u8, from.name), .channels = channels.items };
+        }
+        return out;
     }
 
     fn readModel(r: *Reader) Error!Model {
@@ -498,12 +618,15 @@ const Reader = struct {
 
         var meshes: std.ArrayList(Mesh) = .empty;
         var mesh_materials: std.ArrayList(?u32) = .empty;
+        var influences: std.ArrayList([]const Influence) = .empty;
         // The primitives of glTF mesh i are those from `starts[i]` to `starts[i + 1]`.
         const starts = try r.temp.alloc(usize, r.doc.meshes.len + 1);
         starts[0] = 0;
         for (r.doc.meshes, 1..) |group, i| {
             for (group.primitives) |p| {
-                try meshes.append(r.gpa, try r.readPrimitive(p) orelse continue);
+                const geometry = try r.readPrimitive(p) orelse continue;
+                try meshes.append(r.gpa, geometry.mesh);
+                try influences.append(r.temp, geometry.influences);
                 try mesh_materials.append(r.temp, p.material);
             }
             starts[i] = meshes.items.len;
@@ -511,6 +634,10 @@ const Reader = struct {
 
         const order = try r.nodeOrder();
         const nodes = try r.gpa.alloc(Model.Node, order.len);
+        const places = try r.temp.alloc(?u32, r.doc.nodes.len);
+        @memset(places, null);
+        for (order, 0..) |item, i| places[item.node] = @intCast(i);
+        const skins = try r.readSkins(places);
         var parts: std.ArrayList(Model.Part) = .empty;
         var cameras: std.ArrayList(Model.Camera) = .empty;
         var lights: std.ArrayList(Model.Light) = .empty;
@@ -524,14 +651,23 @@ const Reader = struct {
             }
             const m = node.mesh orelse continue;
             if (m >= r.doc.meshes.len) return error.InvalidModel;
-            for (meshes.items[starts[m]..starts[m + 1]], mesh_materials.items[starts[m]..starts[m + 1]]) |*mesh, material| try parts.append(r.gpa, .{
-                .node = @intCast(i),
-                .mesh = mesh,
-                .material = &materials[material orelse loaded.len],
-                .color = if (material) |index| loaded[index].color else .one,
-            });
+            for (meshes.items[starts[m]..starts[m + 1]], mesh_materials.items[starts[m]..starts[m + 1]], influences.items[starts[m]..starts[m + 1]]) |*mesh, material, moved_by| {
+                const skin = if (moved_by.len > 0) node.skin else null;
+                if (skin) |s| {
+                    const joints = (try get(skins, s)).joints.len;
+                    for (moved_by) |influence| for (influence.joints) |j| if (j >= joints) return error.InvalidModel;
+                }
+                try parts.append(r.gpa, .{
+                    .node = @intCast(i),
+                    .mesh = mesh,
+                    .material = &materials[material orelse loaded.len],
+                    .color = if (material) |index| loaded[index].color else .one,
+                    .skin = skin,
+                    .influences = if (skin != null) moved_by else &.{},
+                });
+            }
         }
-        return .{ .arena = undefined, .meshes = meshes.items, .nodes = nodes, .parts = parts.items, .materials = materials, .textures = try textures.textures(), .cameras = cameras.items, .lights = lights.items };
+        return .{ .arena = undefined, .meshes = meshes.items, .nodes = nodes, .parts = parts.items, .materials = materials, .textures = try textures.textures(), .cameras = cameras.items, .lights = lights.items, .skins = skins, .clips = try r.readClips(places) };
     }
 
     fn readCamera(c: Document.Camera) Error!scene_mod.Camera {
@@ -831,4 +967,48 @@ test "scenes, cameras and lights" {
     defer other.deinit(gpa);
     try testing.expectEqual(6, other.cameras[0].lens.orthographic_height);
     try testing.expectError(error.InvalidModel, read(gpa, json, .{ .scene = 2 }));
+}
+
+const animated_buffer = std.mem.sliceAsBytes(&[_]f32{ 0, 0, 0, 1, 0, 0, 0, 2, 0 }) ++
+    std.mem.sliceAsBytes(&[_]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0 }) ++
+    std.mem.sliceAsBytes(&[_]f32{ 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0 }) ++
+    std.mem.sliceAsBytes(&[_]f32{ 0, 1 }) ++ std.mem.sliceAsBytes(&[_]f32{ 0, 0, 0, 3, 0, 0 });
+const animated_json =
+    \\{ "asset": {"version": "2.0"}, "nodes": [{"mesh": 0, "skin": 0}, {"children": [2]}, {}],
+    \\  "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}}]}],
+    \\  "skins": [{"joints": [1, 2]}],
+    \\  "animations": [{"name": "slide", "samplers": [{"input": 3, "output": 4}],
+    \\    "channels": [{"sampler": 0, "target": {"node": 2, "path": "translation"}}, {"sampler": 0, "target": {"path": "scale"}}]}],
+    \\  "accessors": [
+    \\    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+    \\    {"bufferView": 0, "byteOffset": 36, "componentType": 5121, "count": 3, "type": "VEC4"},
+    \\    {"bufferView": 0, "byteOffset": 48, "componentType": 5126, "count": 3, "type": "VEC4"},
+    \\    {"bufferView": 0, "byteOffset": 96, "componentType": 5126, "count": 2, "type": "SCALAR"},
+    \\    {"bufferView": 0, "byteOffset": 104, "componentType": 5126, "count": 2, "type": "VEC3"}],
+    \\  "bufferViews": [{"buffer": 0, "byteLength": 128}],
+    \\  "buffers": [{"byteLength": 128, "uri": "a.bin"}] }
+;
+
+fn readAnimated(gpa: Allocator) !void {
+    const files: Files.Memory = .{ .entries = &.{.{ .name = "a.bin", .bytes = animated_buffer }} };
+    const m = try read(gpa, animated_json, .{ .files = files.files() });
+    defer m.deinit(gpa);
+    const clip = m.findClip("slide").?;
+    try testing.expectEqual(1, clip.channels.len);
+    try clip.validate(m.nodes.len);
+    var actor: @import("Actor.zig") = try .init(gpa, &m);
+    defer actor.deinit(gpa);
+    clip.sample(0.5, actor.pose);
+    actor.update();
+    // Only the last corner follows the second joint. Its share was 2, which counts as 1.
+    try testing.expectEqual(Vec3.init(1.5, 2, 0), actor.meshes[0].vertices[2].position);
+    try testing.expectEqual(Vec3.init(1, 0, 0), actor.meshes[0].vertices[1].position);
+}
+
+test "animations and skins" {
+    try testing.checkAllAllocationFailures(testing.allocator, readAnimated, .{});
+    const files: Files.Memory = .{ .entries = &.{.{ .name = "a.bin", .bytes = animated_buffer }} };
+    const fewer = try std.mem.replaceOwned(u8, testing.allocator, animated_json, "[1, 2]", "[1]");
+    defer testing.allocator.free(fewer);
+    try testing.expectError(error.InvalidModel, read(testing.allocator, fewer, .{ .files = files.files() }));
 }

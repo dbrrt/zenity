@@ -13,6 +13,8 @@ const Transform = scene.Transform;
 const Texture = @import("Texture.zig");
 const Graph = @import("Graph.zig");
 const geometry = @import("geometry.zig");
+const animation = @import("animation.zig");
+const skinning = @import("skinning.zig");
 
 const Model = @This();
 
@@ -25,6 +27,9 @@ nodes: []const Node = &.{},
 parts: []const Part = &.{},
 cameras: []const Camera = &.{},
 lights: []const Light = &.{},
+/// Targets are indices into `nodes`.
+clips: []const animation.Clip = &.{},
+skins: []const skinning.Skin = &.{},
 
 pub const Node = struct {
     name: []const u8 = "",
@@ -42,6 +47,15 @@ pub const Part = struct {
     /// Points into `materials`.
     material: ?*const Material = null,
     color: Vec3 = .one,
+    /// Index into `skins`, for meshes that bend. Only an `Actor` shows them correctly.
+    skin: ?u32 = null,
+    /// What moves each vertex, if there is a skin.
+    influences: []const skinning.Influence = &.{},
+
+    /// Whether the mesh changes shape.
+    pub fn deforms(p: Part) bool {
+        return p.skin != null;
+    }
 };
 
 /// Looks along -Z of its node, with +Y up.
@@ -169,6 +183,12 @@ pub const Placed = struct {
         return if (out.isEmpty()) null else out;
     }
 };
+
+/// The first clip with this name.
+pub fn findClip(m: Model, name: []const u8) ?animation.Clip {
+    for (m.clips) |c| if (std.mem.eql(u8, c.name, name)) return c;
+    return null;
+}
 
 /// Everything in the model, moved by `transform`. The caller frees the result, which borrows the
 /// model. Use `addTo` to move nodes on their own.
