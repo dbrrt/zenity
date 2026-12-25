@@ -934,6 +934,7 @@ fn shadowScene(instances: []const Instance) Scene {
         .ambient = .init(0.1, 0.1, 0.1),
         .light = .{ .direction = .init(1, -1, 0), .color = .init(0.9, 0.9, 0.9), .shadow = .{ .size = 12 } },
         .shadow_map_size = 256,
+        .shadow_softness = 0,
         .instances = instances,
     };
 }

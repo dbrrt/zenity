@@ -333,6 +333,9 @@ pub const Scene = struct {
     fog: ?Fog = null,
     /// Width and height in pixels of the image behind each shadow.
     shadow_map_size: u32 = 1024,
+    /// How far shadow edges blend to either side, in pixels of that image. At most 4, and 0 for
+    /// hard edges.
+    shadow_softness: f32 = 1,
     instances: []const Instance = &.{},
 
     /// Checks everything except the camera and the instances.
@@ -347,6 +350,7 @@ pub const Scene = struct {
             if (!(f.density >= 0 and std.math.isFinite(f.density))) return error.InvalidFog;
         }
         if (scene.shadow_map_size == 0 or scene.shadow_map_size > max_shadow_map_size) return error.InvalidShadow;
+        if (!(scene.shadow_softness >= 0 and scene.shadow_softness <= 4)) return error.InvalidShadow;
         const light = scene.light orelse return;
         if (light.shadow) |s| {
             if (!s.center.isFinite() or !(s.size > 0 and std.math.isFinite(s.size))) return error.InvalidShadow;

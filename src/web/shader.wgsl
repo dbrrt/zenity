@@ -19,6 +19,7 @@ struct Frame {
 struct Shadow {
     matrix: mat4x4f,
     texel: f32,
+    softness: f32,
 }
 
 struct PointLight {
@@ -206,13 +207,25 @@ fn shadow_compare(index: u32, pixel: vec2f, depth: f32) -> f32 {
 fn shadow_visibility(index: u32, position: vec3f, normal: vec3f) -> f32 {
     let s = frame.shadows[index];
     let w = (s.matrix * vec4f(position, 1.0)).w;
-    let c = s.matrix * vec4f(position + normal * (1.5 * s.texel * w), 1.0);
+    let c = s.matrix * vec4f(position + normal * ((1.5 + s.softness) * s.texel * w), 1.0);
     if (c.w <= 0.0) {
         return 1.0;
     }
     let size = f32(textureDimensions(shadow_maps).x);
     let p = vec2f(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * size;
-    return shadow_compare(index, floor(p), c.z / c.w);
+    let depth = c.z / c.w;
+    let r = s.softness;
+    if (r == 0.0) {
+        return shadow_compare(index, floor(p), depth);
+    }
+    var sum = 0.0;
+    for (var y = floor(p.y - r); y < p.y + r; y += 1.0) {
+        for (var x = floor(p.x - r); x < p.x + r; x += 1.0) {
+            let covered = min(vec2f(x, y) + 1.0, p + r) - max(vec2f(x, y), p - r);
+            sum += covered.x * covered.y * shadow_compare(index, vec2f(x, y), depth);
+        }
+    }
+    return sum / (4.0 * r * r);
 }
 
 struct ShadowOut {

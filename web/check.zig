@@ -210,6 +210,14 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
             }),
         },
     },
+    .{ .name = "soft shadow", .scene = .{
+        .camera = camera,
+        .light = .{ .direction = .init(0.7, -1, -0.3), .shadow = .{ .center = .init(0, 0.5, 0), .size = 6 } },
+        .ambient = ambient,
+        .shadow_map_size = 256,
+        .shadow_softness = 2.5,
+        .instances = &room,
+    } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,

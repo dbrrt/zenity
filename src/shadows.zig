@@ -16,7 +16,9 @@ pub const Projection = extern struct {
     matrix: math.Mat4,
     /// The size of a map pixel in the scene, at a distance of 1 if there is perspective.
     texel: f32,
-    padding: [3]u32 = @splat(0),
+    /// `Scene.shadow_softness`.
+    softness: f32,
+    padding: [2]u32 = @splat(0),
 };
 
 pub const Shadow = struct {
@@ -52,6 +54,7 @@ pub const List = struct {
             .projection = .{
                 .matrix = camera.viewProjection(1) catch return error.InvalidShadow,
                 .texel = view_size / @as(f32, @floatFromInt(scene.shadow_map_size)),
+                .softness = scene.shadow_softness,
             },
         };
         list.len += 1;
@@ -74,13 +77,27 @@ pub const Map = struct {
         const p = m.projection;
         const w = p.matrix.mulVec(.init(position.x, position.y, position.z, 1)).w;
         // Moving off the surface keeps it from shadowing itself where the map is coarse.
-        const moved = position.add(normal.scale(1.5 * p.texel * w));
+        const moved = position.add(normal.scale((1.5 + p.softness) * p.texel * w));
         const c = p.matrix.mulVec(.init(moved.x, moved.y, moved.z, 1));
         if (c.w <= 0) return 1;
         const size: f32 = @floatFromInt(m.size);
         const x = (c.x / c.w * 0.5 + 0.5) * size;
         const y = (0.5 - c.y / c.w * 0.5) * size;
-        return m.compare(@floor(x), @floor(y), c.z / c.w);
+        const depth = c.z / c.w;
+        const r = p.softness;
+        if (r == 0) return m.compare(@floor(x), @floor(y), depth);
+        // The mean over a square, in which partly covered pixels count for the covered part.
+        var sum: f32 = 0;
+        var j = @floor(y - r);
+        while (j < y + r) : (j += 1) {
+            const height = @min(j + 1, y + r) - @max(j, y - r);
+            var i = @floor(x - r);
+            while (i < x + r) : (i += 1) {
+                const width = @min(i + 1, x + r) - @max(i, x - r);
+                sum += width * height * m.compare(i, j, depth);
+            }
+        }
+        return sum / (4 * r * r);
     }
 
     /// 1 if nothing in this map pixel is nearer to the light. Outside the map there is no shadow.
@@ -96,6 +113,7 @@ test "a map pixel is lit up to its depth, and outside the map all is lit" {
     const scene: Scene = .{
         .camera = .{ .position = .init(0, 0, 1) },
         .shadow_map_size = 2,
+        .shadow_softness = 0,
         .light = .{ .direction = .init(0, -1, 0), .shadow = .{ .size = 2 } },
     };
     const list: List = try .init(scene);
@@ -110,4 +128,24 @@ test "a map pixel is lit up to its depth, and outside the map all is lit" {
         try std.testing.expectEqual(1, map.visibility(p.scale(5), up));
     }
     try std.testing.expectEqual(1, dark);
+}
+
+test "soft edges change evenly across their width" {
+    const scene: Scene = .{
+        .camera = .{ .position = .init(0, 0, 1) },
+        .shadow_map_size = 16,
+        .shadow_softness = 2,
+        .light = .{ .direction = .init(0, -1, 0), .shadow = .{ .size = 16 } },
+    };
+    const list: List = try .init(scene);
+    // Dark in the left half of the map.
+    var depth: [256]f32 = undefined;
+    for (&depth, 0..) |*d, i| d.* = if (i % 16 < 8) 0 else 1;
+    const map: Map = .{ .projection = list.items[0].projection, .size = 16, .depth = &depth };
+    // The map's own directions in the scene.
+    const right = map.projection.matrix.transpose().cols[0].xyz().normalize();
+    for (0..33) |i| {
+        const x = (@as(f32, @floatFromInt(i)) - 16) / 4;
+        try std.testing.expectApproxEqAbs(std.math.clamp(x / 4 + 0.5, 0, 1), map.visibility(right.scale(x), .zero), 1e-4);
+    }
 }

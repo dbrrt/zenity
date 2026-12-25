@@ -36,7 +36,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 024 | Sky and ground ambient light | yes |
 | 025 | Fog | yes |
 | 026 | Shadows from directional lights | yes |
-| 027 | Soft shadow edges | |
+| 027 | Soft shadow edges | yes |
 | 028 | Shadows from spot lights | |
 | 029 | Sky backgrounds from panoramic images | |
 | 030 | Ambient light from panoramic images | |
