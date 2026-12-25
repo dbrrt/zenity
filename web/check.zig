@@ -57,6 +57,9 @@ const cut_texture: zenity.Texture = .{ .width = 16, .height = 8, .filter = .near
 } };
 const cut_material: zenity.Material = .{ .color_texture = &cut_texture, .double_sided = true, .alpha = .{ .cutout = 0.5 } };
 
+const glass: zenity.Material = .{ .alpha = .blend, .opacity = 0.4 };
+const cut_glass: zenity.Material = .{ .color_texture = &cut_texture, .alpha = .blend };
+
 /// Filled in by `App.init`.
 var small_texture: zenity.Texture = undefined;
 const small_material: zenity.Material = .{ .color_texture = &small_texture };
@@ -74,8 +77,8 @@ const wide_plane: zenity.Mesh = .{
 
 /// `tolerance` is the difference that counts, out of 255. It is higher where GPUs may choose their
 /// precision, as in how far to blend between the sizes of a texture. `drawn` is how many instances
-/// are in view.
-const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize = null, tolerance: u8 = 2 }{
+/// are in view. `batch` is off where a batch is meant to differ.
+const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize = null, tolerance: u8 = 2, batch: bool = true }{
     .{ .name = "empty", .scene = .{ .camera = camera, .background = background } },
     .{ .name = "unlit", .scene = .{ .camera = camera, .instances = &.{.{ .mesh = &cube, .color = .init(0.5, 0.2, 0.9) }} } },
     .{ .name = "mixed meshes", .scene = .{
@@ -136,6 +139,13 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .mesh = &plane, .material = &.{ .double_sided = true }, .transform = .{ .translation = .init(-1.5, 1.5, 0), .rotation = tilt, .scale = .init(-1, 1, 1) } },
         .{ .mesh = &cube, .material = &cut_material, .transform = .{ .rotation = tilt } },
         .{ .mesh = &cube, .color = .init(0.1, 0.5, 0.1), .transform = .{ .translation = .init(-0.5, 0, -2) } },
+    } } },
+    .{ .name = "blended", .batch = false, .drawn = 5, .scene = .{ .camera = camera, .light = light, .ambient = ambient, .background = background, .instances = &.{
+        .{ .mesh = &cube, .color = .init(0.9, 0.2, 0.2), .material = &glass, .transform = .{ .translation = .init(0.8, 0.8, 1.5) } },
+        .{ .mesh = &cube, .material = &cut_glass, .transform = .{ .translation = .init(-0.8, 0.8, 1) } },
+        .{ .mesh = &cube, .color = .init(0.2, 0.9, 0.2), .material = &glass, .transform = .{ .translation = .init(0.2, 0.6, -0.5) } },
+        .{ .mesh = &cube, .transform = .{ .translation = .init(-0.5, 0.5, -1.5), .rotation = tilt } },
+        .{ .mesh = &plane, .color = .init(0.3, 0.3, 0.4), .transform = .{ .scale = .init(5, 1, 5) } },
     } } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
@@ -250,9 +260,12 @@ export fn check_count() usize {
     return scenes.len;
 }
 
-export fn check_select(index: usize, batch: bool) void {
+/// Returns whether there is something to compare.
+export fn check_select(index: usize, batch: bool) bool {
+    if (batch and !scenes[index].batch) return false;
     current = index;
     batched = batch;
+    return true;
 }
 
 export fn check_name() [*]const u8 {
@@ -271,7 +284,7 @@ export fn check_pixels() [*]u8 {
 /// Number of pixels that differ from the CPU renderer by more than the scene's tolerance, or -1 on
 /// failure.
 export fn check_compare() i32 {
-    zenity.render(&reference, scenes[current].scene) catch return -1;
+    zenity.render(std.heap.wasm_allocator, &reference, scenes[current].scene) catch return -1;
     var count: i32 = 0;
     largest = 0;
     for (reference.pixels, pixels) |a, b| {

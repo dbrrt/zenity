@@ -15,7 +15,7 @@ struct Material {
     textures: u32,
     shading: u32,
     opacity: f32,
-    // Negative if alpha has no effect.
+    // Negative if alpha has no effect, and zero to blend.
     alpha_cutoff: f32,
 }
 const COLOR_TEXTURE = 1u;
@@ -85,10 +85,13 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     if (alpha < material.alpha_cutoff) {
         discard;
     }
+    if (material.alpha_cutoff != 0.0) {
+        alpha = 1.0;
+    }
     if (material.shading == UNLIT) {
-        return vec4f(color + emissive, 1.0);
+        return vec4f(color + emissive, alpha);
     }
     let normal = in.normal / max(length(in.normal), 1e-30) * select(-1.0, 1.0, front);
     let amount = max(0.0, dot(normal, frame.to_light.xyz));
-    return vec4f(color * (frame.ambient.xyz + frame.light.xyz * amount) + emissive, 1.0);
+    return vec4f(color * (frame.ambient.xyz + frame.light.xyz * amount) + emissive, alpha);
 }

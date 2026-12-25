@@ -55,6 +55,12 @@ pub fn encode(color: Vec3) Pixel {
     return .{ encodeChannel(color.x), encodeChannel(color.y), encodeChannel(color.z), 255 };
 }
 
+/// The linear RGB of a stored pixel.
+pub fn decode(p: Pixel) Vec3 {
+    const table = &@import("Texture.zig").srgb_to_linear;
+    return .init(table[p[0]], table[p[1]], table[p[2]]);
+}
+
 fn encodeChannel(linear: f32) u8 {
     const c = std.math.clamp(linear, 0, 1);
     const s = if (c <= 0.0031308) c * 12.92 else 1.055 * std.math.pow(f32, c, 1.0 / 2.4) - 0.055;

@@ -32,7 +32,7 @@ pub const Material = struct {
     /// Shows the back of triangles too, lit from their own side.
     double_sided: bool = false,
     alpha: Alpha = .solid,
-    /// Multiplied with the alpha of the texture and the vertices. Has no effect if `alpha` is solid.
+    /// Multiplied with the alpha of the texture and the vertices. Has no effect if `alpha` is `solid`.
     opacity: f32 = 1,
 
     pub const Alpha = union(enum) {
@@ -40,6 +40,9 @@ pub const Material = struct {
         solid,
         /// Leaves out pixels with less alpha than this.
         cutout: f32,
+        /// Mixes with what is behind. Objects are drawn from far to near for this, but the parts of
+        /// one object are not sorted, so concave ones may show some of their own back.
+        blend,
     };
 
     pub const Shading = enum(u32) {
@@ -190,6 +193,15 @@ pub const Camera = struct {
     near: f32 = 0.1,
     far: f32 = 100,
 
+    /// What decides which instances are visible and how far they are.
+    pub fn view(c: Camera, aspect: f32) error{InvalidCamera}!@import("arrange.zig").View {
+        return .{
+            .frustum = .fromViewProjection(try c.viewProjection(aspect)),
+            .position = c.position,
+            .forward = c.target.sub(c.position).normalize(),
+        };
+    }
+
     pub fn viewProjection(c: Camera, aspect: f32) error{InvalidCamera}!Mat4 {
         // Written so that NaN fails every comparison.
         const range_ok = c.near < c.far and std.math.isFinite(c.near) and std.math.isFinite(c.far);
@@ -203,12 +215,12 @@ pub const Camera = struct {
         // Also catches a zero `forward` or `up`.
         if (forward.normalize().cross(c.up.normalize()).maxAbs() < 1e-6) return error.InvalidCamera;
 
-        const view: Mat4 = .lookAt(c.position, c.target, c.up);
+        const from_world: Mat4 = .lookAt(c.position, c.target, c.up);
         const projection: Mat4 = if (c.orthographic_height) |height|
             .orthographic(height * aspect, height, c.near, c.far)
         else
             .perspective(c.fov_y, aspect, c.near, c.far);
-        const m = projection.mul(view);
+        const m = projection.mul(from_world);
         return if (m.isFinite()) m else error.InvalidCamera;
     }
 };

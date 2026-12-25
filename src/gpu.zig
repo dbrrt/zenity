@@ -2,9 +2,6 @@
 
 const std = @import("std");
 const math = @import("math.zig");
-const geometry = @import("geometry.zig");
-const Frustum = geometry.Frustum;
-const Sphere = geometry.Sphere;
 const scene_mod = @import("scene.zig");
 const Instance = scene_mod.Instance;
 const Mesh = scene_mod.Mesh;
@@ -59,6 +56,7 @@ pub const MaterialUniforms = extern struct {
             .opacity = material.opacity,
             .alpha_cutoff = switch (material.alpha) {
                 .solid => -1,
+                .blend => 0,
                 .cutout => |limit| limit,
             },
         };
@@ -78,6 +76,8 @@ pub const Run = struct {
 pub const RunIterator = struct {
     instances: []const Instance,
     next_index: u32 = 0,
+    /// Runs end here too, so that what comes after can be drawn differently.
+    split: u32 = std.math.maxInt(u32),
 
     pub fn next(it: *RunIterator) ?Run {
         const first = it.next_index;
@@ -88,7 +88,7 @@ pub const RunIterator = struct {
         var end = first + 1;
         while (end < it.instances.len) : (end += 1) {
             const instance = &it.instances[end];
-            if (instance.mesh != mesh or instance.material != material or isMirrored(instance.*) != mirrored) break;
+            if (instance.mesh != mesh or instance.material != material or isMirrored(instance.*) != mirrored or end == it.split) break;
         }
         it.next_index = end;
         return .{ .mesh = mesh, .material = material, .mirrored = mirrored, .first = first, .count = end - first };
@@ -99,32 +99,6 @@ pub const RunIterator = struct {
         return (s.x < 0) != ((s.y < 0) != (s.z < 0));
     }
 };
-
-/// The instances that can be seen. Returns `instances` itself if that is all of them, and
-/// otherwise copies them to the start of `scratch`, which must be as long. `bounds` has a method
-/// `get(*const Mesh) Sphere`.
-pub fn cull(frustum: Frustum, bounds: anytype, instances: []const Instance, scratch: []Instance) []const Instance {
-    var known: ?*const Mesh = null;
-    var sphere: Sphere = undefined;
-    var count: usize = 0;
-    var copying = false;
-    for (instances, 0..) |*instance, i| {
-        if (instance.mesh != known) {
-            sphere = bounds.get(instance.mesh);
-            known = instance.mesh;
-        }
-        const visible = frustum.overlapsSphere(instance.transform.applySphere(sphere));
-        if (!visible and !copying) {
-            @memcpy(scratch[0..i], instances[0..i]);
-            count = i;
-            copying = true;
-        } else if (visible and copying) {
-            scratch[count] = instance.*;
-            count += 1;
-        }
-    }
-    return if (copying) scratch[0..count] else instances;
-}
 
 /// An entry of WebGPU's GPUVertexBufferLayout.
 pub const Attribute = struct { shaderLocation: u32, format: []const u8, offset: usize };
@@ -173,40 +147,18 @@ test "runs split on mesh, material and handedness and cover every instance" {
         .{ .mesh = &b },
         .{ .mesh = &a },
         .{ .mesh = &a, .material = &material },
-    } };
+        .{ .mesh = &a, .material = &material },
+    }, .split = 6 };
     try testing.expectEqual(Run{ .mesh = &a, .material = null, .mirrored = false, .first = 0, .count = 2 }, it.next().?);
     try testing.expectEqual(Run{ .mesh = &a, .material = null, .mirrored = true, .first = 2, .count = 1 }, it.next().?);
     try testing.expectEqual(Run{ .mesh = &b, .material = null, .mirrored = false, .first = 3, .count = 1 }, it.next().?);
     try testing.expectEqual(Run{ .mesh = &a, .material = null, .mirrored = false, .first = 4, .count = 1 }, it.next().?);
     try testing.expectEqual(Run{ .mesh = &a, .material = &material, .mirrored = false, .first = 5, .count = 1 }, it.next().?);
+    try testing.expectEqual(Run{ .mesh = &a, .material = &material, .mirrored = false, .first = 6, .count = 1 }, it.next().?);
     try testing.expectEqual(null, it.next());
 
     var empty: RunIterator = .{ .instances = &.{} };
     try testing.expectEqual(null, empty.next());
-}
-
-test "culling keeps visible instances in order, and does not copy when all are visible" {
-    const Bounds = struct {
-        pub fn get(_: @This(), mesh: *const Mesh) Sphere {
-            return mesh.bounds();
-        }
-    };
-    const cube = scene_mod.meshes.cube;
-    const camera: scene_mod.Camera = .{ .position = .init(0, 0, 5) };
-    const frustum: Frustum = .fromViewProjection(try camera.viewProjection(1));
-    var all: [6]Instance = undefined;
-    for (&all, 0..) |*instance, i| {
-        // Odd ones are behind the camera.
-        const x: f32 = @floatFromInt(i);
-        instance.* = .{ .mesh = &cube, .transform = .{ .translation = .init(x * 0.1, 0, if (i % 2 == 0) 0 else 50) } };
-    }
-    var scratch: [6]Instance = undefined;
-    const some = cull(frustum, Bounds{}, &all, &scratch);
-    try testing.expectEqual(3, some.len);
-    for (some, 0..) |instance, i| try testing.expectEqual(all[i * 2], instance);
-
-    try testing.expectEqual(all[0..1].ptr, cull(frustum, Bounds{}, all[0..1], &scratch).ptr);
-    try testing.expectEqual(0, cull(frustum, Bounds{}, all[1..2], &scratch).len);
 }
 
 test "vertex attributes are aligned and have distinct locations" {

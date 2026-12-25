@@ -35,8 +35,8 @@ pub const Lighting = struct {
     }
 };
 
-/// Null if the material leaves the point out. `front` is whether its front side is seen.
-pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, footprint: Footprint, front: bool) ?Vec3 {
+/// Linear RGB and alpha. Null if the material leaves the point out. `front` is whether its front side is seen.
+pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, footprint: Footprint, front: bool) ?math.Vec4 {
     var color = tint.mul(s.color.xyz());
     var alpha = material.opacity * s.color.w;
     if (material.color_texture) |t| {
@@ -45,15 +45,20 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
         alpha *= texel.w;
     }
     switch (material.alpha) {
-        .solid => {},
+        .solid => alpha = 1,
+        .blend => {},
         .cutout => |limit| if (alpha < limit) return null,
     }
     var emissive = material.emissive;
     if (material.emissive_texture) |t| emissive = emissive.mul(sample(t.*, s, footprint).xyz());
-    if (material.shading == .unlit) return color.add(emissive);
+    if (material.shading == .unlit) return withAlpha(color.add(emissive), alpha);
     const normal = s.normal.normalize().scale(if (front) 1 else -1);
     const amount = @max(0, normal.dot(lighting.to_light));
-    return color.mul(lighting.ambient.add(lighting.light.scale(amount))).add(emissive);
+    return withAlpha(color.mul(lighting.ambient.add(lighting.light.scale(amount))).add(emissive), alpha);
+}
+
+fn withAlpha(c: Vec3, alpha: f32) math.Vec4 {
+    return .init(c.x, c.y, c.z, alpha);
 }
 
 fn sample(t: Texture, s: Surface, footprint: Footprint) math.Vec4 {

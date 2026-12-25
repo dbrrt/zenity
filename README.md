@@ -64,7 +64,7 @@ batch with `createBatch`.
 ```zig
 var fb: zenity.Framebuffer = try .init(gpa, 1280, 720);
 defer fb.deinit(gpa);
-try zenity.render(&fb, scene); // The same Scene type as in the browser.
+try zenity.render(gpa, &fb, scene); // The same Scene type as in the browser.
 try zenity.png.save(gpa, io, .cwd(), "out.png", fb);
 ```
 

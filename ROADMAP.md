@@ -28,7 +28,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 016 | Vertex colours | yes |
 | 017 | Unlit and emissive materials | yes |
 | 018 | Double-sided and cutout materials | yes |
-| 019 | Transparency | |
+| 019 | Transparency | yes |
 | 020 | Physically based metallic-roughness shading | |
 | 021 | Normal maps | |
 | 022 | Point lights | |

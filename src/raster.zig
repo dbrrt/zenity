@@ -6,7 +6,7 @@ const Vec3 = math.Vec3;
 const Vec4 = math.Vec4;
 const Mat4 = math.Mat4;
 const NormalMatrix = math.NormalMatrix;
-const Frustum = @import("geometry.zig").Frustum;
+const Arranger = @import("arrange.zig").Arranger;
 const scene_mod = @import("scene.zig");
 const Scene = scene_mod.Scene;
 const Instance = scene_mod.Instance;
@@ -29,23 +29,30 @@ pub const RenderError = error{
     InvalidTexture,
     /// A vertex is too far away to compute with.
     OutOfRange,
+    OutOfMemory,
 };
 
-/// Renders `scene` into `fb`, replacing its contents. Allocates nothing.
+/// Renders `scene` into `fb`, replacing its contents. `gpa` is used only for temporary memory.
 /// On error `fb` is unchanged.
-pub fn render(fb: *Framebuffer, scene: Scene) RenderError!void {
+pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderError!void {
     const aspect = @as(f32, @floatFromInt(fb.width)) / @as(f32, @floatFromInt(fb.height));
     const view_proj = try scene.camera.viewProjection(aspect);
     try validate(scene, view_proj);
 
+    var arranger: Arranger = .{};
+    defer arranger.deinit(gpa);
+    const arranged = try arranger.arrange(gpa, try scene.camera.view(aspect), MeshBounds{}, scene.instances);
+
     fb.clear(scene.background);
-    const frustum: Frustum = .fromViewProjection(view_proj);
     const lighting: shading.Lighting = .init(scene);
-    for (scene.instances) |instance| {
-        if (frustum.overlapsSphere(instance.transform.applySphere(instance.mesh.bounds())))
-            drawInstance(fb, lighting, view_proj, instance);
-    }
+    for (arranged.instances) |instance| drawInstance(fb, lighting, view_proj, instance);
 }
+
+const MeshBounds = struct {
+    pub fn get(_: MeshBounds, mesh: *const scene_mod.Mesh) @import("geometry.zig").Sphere {
+        return mesh.bounds();
+    }
+};
 
 /// Far beyond any useful scene, yet small enough that clipping cannot overflow.
 const max_clip_coordinate = 1e18;
@@ -299,8 +306,13 @@ fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
                         .ddy = .{ (uv_dy[0] - surface.uv[0] * uv_dy[2]) * w, (uv_dy[1] - surface.uv[1] * uv_dy[2]) * w },
                     };
                     if (shading.shade(paint.lighting, paint.material, paint.tint, surface, footprint, front)) |color| {
-                        fb.depth[i] = depth;
-                        fb.pixels[i] = Framebuffer.encode(color);
+                        if (paint.material.alpha == .blend) {
+                            const behind = Framebuffer.decode(fb.pixels[i]);
+                            fb.pixels[i] = Framebuffer.encode(behind.lerp(color.xyz(), color.w));
+                        } else {
+                            fb.depth[i] = depth;
+                            fb.pixels[i] = Framebuffer.encode(color.xyz());
+                        }
                     }
                 }
             }
@@ -350,7 +362,7 @@ const square: Mesh = .{
 fn renderTest(size: u32, scene: Scene) !Framebuffer {
     var fb: Framebuffer = try .init(testing.allocator, size, size);
     errdefer fb.deinit(testing.allocator);
-    try render(&fb, scene);
+    try render(testing.allocator, &fb, scene);
     return fb;
 }
 
@@ -735,6 +747,20 @@ test "cutouts leave holes that show what is behind, whichever is drawn first" {
     }
 }
 
+test "blended surfaces mix with what is behind, in any order" {
+    const glass: scene_mod.Material = .{ .alpha = .blend, .opacity = 0.25 };
+    const wall: Instance = .{ .mesh = &square, .color = blue, .transform = .{ .translation = .init(0, 0, -0.5), .scale = .init(4, 4, 1) } };
+    const far: Instance = .{ .mesh = &square, .color = green, .material = &glass };
+    const near: Instance = .{ .mesh = &square, .color = red, .material = &glass, .transform = .{ .translation = .init(0, 0, 0.1) } };
+    for ([_][3]Instance{ .{ wall, far, near }, .{ near, far, wall }, .{ far, wall, near } }) |order| {
+        var fb = try renderTest(8, .{ .camera = front_camera, .instances = &order });
+        defer fb.deinit(testing.allocator);
+        const expected = Framebuffer.encode(.init(0.25, 0.1875, 0.5625));
+        for (fb.pixel(4, 4), expected) |a, e| try testing.expect(@max(a, e) - @min(a, e) <= 1);
+        try expectPixel(fb, 0, 0, blue);
+    }
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },
@@ -790,7 +816,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     defer fb.deinit(testing.allocator);
     fb.clear(blue);
     for (cases) |case| {
-        try testing.expectError(case[1], render(&fb, case[0]));
+        try testing.expectError(case[1], render(testing.allocator, &fb, case[0]));
         for (fb.pixels) |p| try testing.expectEqual(Framebuffer.encode(blue), p);
     }
 }

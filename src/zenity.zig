@@ -68,6 +68,7 @@ test {
     _ = math;
     _ = geometry;
     _ = scene;
+    _ = @import("arrange.zig");
     _ = Texture;
     _ = Graph;
     _ = shapes;

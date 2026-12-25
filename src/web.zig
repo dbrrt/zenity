@@ -7,7 +7,7 @@ const js = @import("web/js.zig");
 const Handle = js.Handle;
 const geometry = @import("geometry.zig");
 const Aabb = geometry.Aabb;
-const Frustum = geometry.Frustum;
+const Arranger = @import("arrange.zig").Arranger;
 const scene_mod = @import("scene.zig");
 const Instance = scene_mod.Instance;
 const Mesh = scene_mod.Mesh;
@@ -57,8 +57,7 @@ pub const Renderer = struct {
     depth: struct { width: u32 = 0, height: u32 = 0, texture: Handle = .none, view: Handle = .none } = .{},
     instances: Handle = .none,
     instance_capacity: usize = 0,
-    /// Holds the visible instances when some are not.
-    visible: std.ArrayList(Instance) = .empty,
+    arranger: Arranger = .{},
     /// What the last frame drew.
     stats: Stats = .{},
 
@@ -72,7 +71,7 @@ pub const Renderer = struct {
     const GpuMaterial = struct { value: Material, uniforms: Handle, group: Handle, last_used: u64 };
 
     /// Settings that need a pipeline of their own.
-    const PipelineKey = struct { mirrored: bool, double_sided: bool };
+    const PipelineKey = struct { mirrored: bool, double_sided: bool, blend: bool };
 
     const SamplerKey = struct {
         filter: Texture.Filter = .linear,
@@ -218,25 +217,32 @@ pub const Renderer = struct {
     }
 
     fn pipelineKey(mirrored: bool, material: Material) PipelineKey {
-        return .{ .mirrored = mirrored, .double_sided = material.double_sided };
+        return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = material.alpha == .blend };
     }
 
     fn preparePipeline(r: *Renderer, key: PipelineKey) Allocator.Error!void {
         const entry = try r.pipelines.getOrPut(r.gpa, key);
         if (entry.found_existing) return;
         errdefer r.pipelines.removeByPtr(entry.key_ptr);
+        const Factors = struct { operation: []const u8 = "add", srcFactor: []const u8, dstFactor: []const u8 };
+        const Blend = struct { color: Factors, alpha: Factors };
+        const over: Blend = .{
+            .color = .{ .srcFactor = "src-alpha", .dstFactor = "one-minus-src-alpha" },
+            .alpha = .{ .srcFactor = "one", .dstFactor = "one-minus-src-alpha" },
+        };
         entry.value_ptr.* = try js.create(r.gpa, "createRenderPipeline", .{
             .layout = r.pipeline_layout,
             .vertex = .{ .module = r.shader, .buffers = gpu.vertex_buffers },
-            .fragment = .{ .module = r.shader, .targets = .{
-                .{ .format = if (js.canvasIsBgra()) "bgra8unorm-srgb" else "rgba8unorm-srgb" },
-            } },
+            .fragment = .{ .module = r.shader, .targets = .{.{
+                .format = if (js.canvasIsBgra()) "bgra8unorm-srgb" else "rgba8unorm-srgb",
+                .blend = if (key.blend) @as(?Blend, over) else null,
+            }} },
             .primitive = .{
                 .topology = "triangle-list",
                 .cullMode = if (key.double_sided) "none" else "back",
                 .frontFace = if (key.mirrored) "cw" else "ccw",
             },
-            .depthStencil = .{ .format = depth_format, .depthWriteEnabled = true, .depthCompare = "less" },
+            .depthStencil = .{ .format = depth_format, .depthWriteEnabled = !key.blend, .depthCompare = "less" },
         });
     }
 
@@ -335,7 +341,8 @@ pub const Renderer = struct {
         return r.renderWithBatches(scene, &.{}, frame);
     }
 
-    /// Like `render`, but draws `batches` first, in addition to the scene's own instances.
+    /// Like `render`, but draws `batches` first, in addition to the scene's own instances. Blended
+    /// instances in batches are not sorted by distance.
     pub fn renderWithBatches(r: *Renderer, scene: Scene, batches: []const Batch, frame: Frame) RenderError!void {
         const aspect = @as(f32, @floatFromInt(frame.width)) / @as(f32, @floatFromInt(frame.height));
         const uniforms: gpu.Uniforms = try .init(scene, aspect);
@@ -348,9 +355,9 @@ pub const Renderer = struct {
             }
         }
 
-        try r.visible.ensureTotalCapacity(r.gpa, scene.instances.len);
-        const frustum: Frustum = .fromViewProjection(uniforms.view_proj);
-        const instances = gpu.cull(frustum, Bounds{ .meshes = &r.meshes }, scene.instances, r.visible.allocatedSlice());
+        const view = try scene.camera.view(aspect);
+        const arranged = try r.arranger.arrange(r.gpa, view, Bounds{ .meshes = &r.meshes }, scene.instances);
+        const instances = arranged.instances;
 
         try r.resize(frame.width, frame.height);
 
@@ -384,13 +391,18 @@ pub const Renderer = struct {
             },
         });
         js.setBindGroup(0, r.bind_group);
-        for (batches) |batch| {
-            js.setVertexBuffer(1, batch.instances);
-            for (batch.runs) |b| if (frustum.overlapsBox(b.bounds)) r.draw(b.run);
+        var runs: gpu.RunIterator = .{ .instances = instances, .split = @intCast(arranged.solid_count) };
+        for ([_]bool{ false, true }) |blend| {
+            for (batches) |batch| {
+                js.setVertexBuffer(1, batch.instances);
+                for (batch.runs) |b| {
+                    const run_blends = if (b.run.material) |m| m.alpha == .blend else false;
+                    if (run_blends == blend and view.frustum.overlapsBox(b.bounds)) r.draw(b.run);
+                }
+            }
+            if (instances.len > 0) js.setVertexBuffer(1, r.instances);
+            while (blend or runs.next_index < arranged.solid_count) r.draw(runs.next() orelse break);
         }
-        if (instances.len > 0) js.setVertexBuffer(1, r.instances);
-        var runs: gpu.RunIterator = .{ .instances = instances };
-        while (runs.next()) |run| r.draw(run);
         js.endPass();
         js.submit();
     }

@@ -177,7 +177,7 @@ fn unorm(v: u8) f32 {
     return @as(f32, @floatFromInt(v)) / 255;
 }
 
-const srgb_to_linear: [256]f32 = blk: {
+pub const srgb_to_linear: [256]f32 = blk: {
     @setEvalBranchQuota(100_000);
     var out: [256]f32 = undefined;
     for (&out, 0..) |*o, i| {

@@ -46,7 +46,7 @@
     let ok = true;
     for (let i = 0; i < 2 * wasm.check_count(); i++) {
       const batched = i % 2 === 1;
-      wasm.check_select(i >> 1, batched);
+      if (!wasm.check_select(i >> 1, batched)) continue;
       app.frame(0);
       copy.drawImage(canvas, 0, 0);
       const { data } = copy.getImageData(0, 0, 320, 240);
