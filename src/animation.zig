@@ -190,6 +190,72 @@ pub fn applyPose(graph: *Graph, ids: []const Graph.Id, pose: []const Transform) 
     };
 }
 
+/// Fills `out` with the poses `a` at `share` 0, `b` at 1, and a mix between. `out` may be `a` or `b`.
+/// `mask`, if given, multiplies the share for each node, for example to move only the arms.
+pub fn blend(a: []const Transform, b: []const Transform, share: f32, mask: ?[]const f32, out: []Transform) void {
+    for (a, b, out, 0..) |from, to, *o, i| o.* = from.lerp(to, if (mask) |m| share * m[i] else share);
+}
+
+/// Fills `out` with what turns the pose `from` into `to`, for `addOnTop`.
+pub fn difference(from: []const Transform, to: []const Transform, out: []Transform) void {
+    for (from, to, out) |a, b, *o| o.* = .{
+        .translation = b.translation.sub(a.translation),
+        .rotation = a.rotation.normalize().conjugate().mul(b.rotation),
+        // Joints that are flattened to nothing stay as they are.
+        .scale = .init(ratio(b.scale.x, a.scale.x), ratio(b.scale.y, a.scale.y), ratio(b.scale.z, a.scale.z)),
+    };
+}
+
+fn ratio(a: f32, b: f32) f32 {
+    return if (b == 0) 1 else a / b;
+}
+
+/// Adds a share of a `difference` to `pose`.
+pub fn addOnTop(pose: []Transform, added: []const Transform, share: f32) void {
+    for (pose, added) |*p, d| p.* = .{
+        .translation = p.translation.add(d.translation.scale(share)),
+        .rotation = p.rotation.mul(math.Quat.identity.slerp(d.rotation, share)),
+        .scale = p.scale.mul(Vec3.one.lerp(d.scale, share)),
+    };
+}
+
+/// Plays one clip at a time, and fades smoothly from one to the next.
+pub const Mixer = struct {
+    current: ?Playing = null,
+    /// What is fading out.
+    last: ?Playing = null,
+    fade_time: f32 = 0,
+    fade_length: f32 = 0,
+
+    pub const Playing = struct { clip: Clip, player: Player };
+
+    /// Starts a clip, which takes `fade` seconds to replace the one before.
+    pub fn play(m: *Mixer, clip: Clip, options: struct { loop: bool = true, speed: f32 = 1, fade: f32 = 0.2 }) void {
+        m.last = if (options.fade > 0) m.current else null;
+        m.current = .{ .clip = clip, .player = .{ .duration = clip.duration(), .loop = options.loop, .speed = options.speed } };
+        m.fade_time = 0;
+        m.fade_length = options.fade;
+    }
+
+    pub fn advance(m: *Mixer, seconds: f32) void {
+        if (m.current) |*c| c.player.advance(seconds);
+        if (m.last) |*l| l.player.advance(seconds);
+        m.fade_time += seconds;
+        if (m.fade_time >= m.fade_length) m.last = null;
+    }
+
+    /// `rest` is where nodes are that the clips do not move. `scratch` is as long as `out`.
+    pub fn sample(m: Mixer, rest: []const Transform, scratch: []Transform, out: []Transform) void {
+        @memcpy(out, rest);
+        const current = m.current orelse return;
+        const last = m.last orelse return current.clip.sample(current.player.time, out);
+        last.clip.sample(last.player.time, out);
+        @memcpy(scratch, rest);
+        current.clip.sample(current.player.time, scratch);
+        blend(out, scratch, m.fade_time / m.fade_length, null, out);
+    }
+};
+
 /// Keeps track of where in a clip we are.
 pub const Player = struct {
     duration: f32,
@@ -308,4 +374,46 @@ test "weights change together" {
     cubic.sample(0.25, out[0..1]);
     try testing.expectApproxEqAbs(0.5, out[0], 1e-6);
     try testing.expectError(error.InvalidAnimation, (WeightTrack{ .times = &times, .count = 1, .values = &.{ 0, 1 } }).validate());
+}
+
+test "poses blend, and differences go on top" {
+    const z: Vec3 = .init(0, 0, 1);
+    const a = [_]Transform{ .{ .translation = .init(1, 0, 0) }, .{ .rotation = .fromAxisAngle(z, 1), .scale = .splat(2) } };
+    const b = [_]Transform{ .{ .translation = .init(3, 0, 0) }, .{ .rotation = .fromAxisAngle(z, 2), .scale = .splat(4) } };
+    var out: [2]Transform = undefined;
+    blend(&a, &b, 0.5, &.{ 0, 1 }, &out);
+    try testing.expectEqual(1, out[0].translation.x);
+    try testing.expectApproxEqAbs(3, out[1].scale.x, 1e-6);
+    try testing.expectApproxEqAbs(1.5, out[1].rotation.toEuler().z, 1e-5);
+
+    var d: [2]Transform = undefined;
+    difference(&a, &b, &d);
+    out = a;
+    addOnTop(&out, &d, 1);
+    try testing.expectEqual(3, out[0].translation.x);
+    try testing.expectApproxEqAbs(2, out[1].rotation.toEuler().z, 1e-5);
+    try testing.expectApproxEqAbs(4, out[1].scale.x, 1e-6);
+    addOnTop(&out, &d, 0);
+    try testing.expectApproxEqAbs(2, out[1].rotation.toEuler().z, 1e-5);
+}
+
+test "clips fade into each other" {
+    const still: Clip = .{ .channels = &.{.{ .target = 0, .track = .{ .translation = .{ .times = &.{0}, .values = &.{.init(2, 0, 0)} } } }} };
+    const other: Clip = .{ .channels = &.{.{ .target = 0, .track = .{ .translation = .{ .times = &.{0}, .values = &.{.init(4, 0, 0)} } } }} };
+    const rest = [_]Transform{.{}};
+    var scratch: [1]Transform = undefined;
+    var out: [1]Transform = undefined;
+    var m: Mixer = .{};
+    m.sample(&rest, &scratch, &out);
+    try testing.expectEqual(0, out[0].translation.x);
+    m.play(still, .{});
+    m.sample(&rest, &scratch, &out);
+    try testing.expectEqual(2, out[0].translation.x);
+    m.play(other, .{ .fade = 1 });
+    for ([_]f32{ 2.5, 3, 3.5, 4, 4 }) |x| {
+        m.advance(0.25);
+        m.sample(&rest, &scratch, &out);
+        try testing.expectApproxEqAbs(x, out[0].translation.x, 1e-6);
+    }
+    try testing.expectEqual(null, m.last);
 }
