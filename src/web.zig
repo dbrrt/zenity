@@ -23,6 +23,7 @@ const Scene = scene_mod.Scene;
 pub const RenderError = error{
     InvalidCamera,
     InvalidLight,
+    InvalidLine,
     InvalidFinish,
     InvalidFog,
     InvalidShadow,
@@ -92,8 +93,8 @@ pub const Renderer = struct {
     grow_pipeline: Handle = .none,
     edge_sampler: Handle,
     bloom: Bloom = .{},
-    instances: Handle = .none,
-    instance_capacity: usize = 0,
+    instances: GrowingBuffer = .{},
+    lines: GrowingBuffer = .{},
     arranger: Arranger = .{},
     /// Finds what casts each shadow.
     casters: [shadows.max_shadows]Arranger = @splat(.{}),
@@ -114,7 +115,7 @@ pub const Renderer = struct {
         mirrored: bool = false,
         double_sided: bool = false,
         blend: bool = false,
-        pass: enum { main, shadow, shadow_cutout, sky } = .main,
+        pass: enum { main, shadow, shadow_cutout, sky, line } = .main,
         /// Per pixel.
         samples: u32 = 1,
         /// Whether to write linear light instead of what is shown.
@@ -153,6 +154,23 @@ pub const Renderer = struct {
                 l.up.release();
             }
             b.len = 0;
+        }
+    };
+
+    /// Vertex data that is written anew every frame.
+    const GrowingBuffer = struct {
+        handle: Handle = .none,
+        capacity: usize = 0,
+
+        fn reserve(b: *GrowingBuffer, gpa: Allocator, size: usize) Allocator.Error!void {
+            if (size <= b.capacity) return;
+            const capacity = @max(size, b.capacity * 2);
+            const handle = try js.create(gpa, "createBuffer", .{
+                .size = capacity,
+                .usage = js.buffer_usage.vertex | js.buffer_usage.copy_dst,
+            });
+            if (b.handle != .none) js.release(b.handle);
+            b.* = .{ .handle = handle, .capacity = capacity };
         }
     };
 
@@ -459,8 +477,9 @@ pub const Renderer = struct {
         return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = material.alpha == .blend, .samples = r.depth.samples, .linear = r.light.texture != .none };
     }
 
-    fn skyPipelineKey(r: Renderer) PipelineKey {
-        return .{ .pass = .sky, .samples = r.depth.samples, .linear = r.light.texture != .none };
+    /// For drawing something that is not an instance.
+    fn specialPipelineKey(r: Renderer, pass: @FieldType(PipelineKey, "pass")) PipelineKey {
+        return .{ .pass = pass, .samples = r.depth.samples, .linear = r.light.texture != .none };
     }
 
     const light_format = "rgba16float";
@@ -484,6 +503,17 @@ pub const Renderer = struct {
                 .fragment = .{ .module = r.shader, .entryPoint = "sky_fragment", .targets = .{.{ .format = if (key.linear) light_format else colorFormat() }} },
                 .primitive = .{ .topology = "triangle-list" },
                 .depthStencil = .{ .format = depth_format, .depthWriteEnabled = false, .depthCompare = "less-equal" },
+                .multisample = .{ .count = key.samples },
+            });
+            return;
+        }
+        if (key.pass == .line) {
+            entry.value_ptr.* = try js.create(r.gpa, "createRenderPipeline", .{
+                .layout = r.pipeline_layout,
+                .vertex = .{ .module = r.shader, .entryPoint = "line_vertex", .buffers = gpu.line_buffers },
+                .fragment = .{ .module = r.shader, .entryPoint = "line_fragment", .targets = .{.{ .format = if (key.linear) light_format else colorFormat() }} },
+                .primitive = .{ .topology = "triangle-list" },
+                .depthStencil = .{ .format = depth_format, .depthWriteEnabled = true, .depthCompare = "less" },
                 .multisample = .{ .count = key.samples },
             });
             return;
@@ -624,7 +654,8 @@ pub const Renderer = struct {
         const aspect = @as(f32, @floatFromInt(frame.width)) / @as(f32, @floatFromInt(frame.height));
         try scene.validateLighting();
         const list: shadows.List = try .init(scene);
-        const uniforms: gpu.Uniforms = try .init(scene, aspect, list);
+        var uniforms: gpu.Uniforms = try .init(scene, aspect, list);
+        uniforms.viewport = .{ @floatFromInt(frame.width), @floatFromInt(frame.height) };
         try r.validateInstances(scene.instances);
         if (scene.surroundings) |s| if (!r.environments.contains(s.map)) return error.UnknownEnvironment;
         for (batches) |batch| {
@@ -654,7 +685,13 @@ pub const Renderer = struct {
                 r.bound_environment = s.map;
                 try r.bindFrame();
             }
-            try r.preparePipeline(r.skyPipelineKey());
+            try r.preparePipeline(r.specialPipelineKey(.sky));
+        }
+
+        if (scene.lines.len > 0) {
+            try r.preparePipeline(r.specialPipelineKey(.line));
+            try r.lines.reserve(r.gpa, scene.lines.len * @sizeOf(scene_mod.Line));
+            js.writeBuffer(r.lines.handle, 0, std.mem.sliceAsBytes(scene.lines));
         }
 
         r.frame += 1;
@@ -666,8 +703,8 @@ pub const Renderer = struct {
             var used: gpu.RunIterator = .{ .instances = group };
             while (used.next()) |run| try r.prepare(run);
         }
-        // The sky borrows the default material's bindings.
-        if (scene.surroundings != null) try r.prepare(.{ .mesh = undefined, .material = null, .mirrored = false, .first = 0, .count = 0 });
+        // The sky and lines borrow the default material's bindings.
+        if (scene.surroundings != null or scene.lines.len > 0) try r.prepare(.{ .mesh = undefined, .material = null, .mirrored = false, .first = 0, .count = 0 });
         r.dropUnusedMaterials();
 
         r.stats = .{};
@@ -675,14 +712,14 @@ pub const Renderer = struct {
         // One buffer holds the visible instances and then those that cast each shadow.
         var total = instances.len;
         for (cast[0..list.len]) |group| total += group.len;
-        try r.reserveInstances(total);
-        js.writeBuffer(r.instances, 0, std.mem.sliceAsBytes(instances));
+        try r.instances.reserve(r.gpa, total * @sizeOf(Instance));
+        js.writeBuffer(r.instances.handle, 0, std.mem.sliceAsBytes(instances));
 
         var base = instances.len;
         for (list.slice(), 0..) |shadow, i| {
             const layer = r.shadow_maps.layers[i];
             js.writeBuffer(layer.uniforms, 0, std.mem.asBytes(&shadow.projection));
-            js.writeBuffer(r.instances, base * @sizeOf(Instance), std.mem.sliceAsBytes(cast[i]));
+            js.writeBuffer(r.instances.handle, base * @sizeOf(Instance), std.mem.sliceAsBytes(cast[i]));
             try js.beginPass(r.gpa, .{ .colorAttachments = [0]u32{}, .depthStencilAttachment = .{
                 .view = layer.view,
                 .depthClearValue = 1,
@@ -698,7 +735,7 @@ pub const Renderer = struct {
                     r.draw(b.run, shadowPipelineKey(material), 0);
                 }
             }
-            if (cast[i].len > 0) js.setVertexBuffer(1, r.instances);
+            if (cast[i].len > 0) js.setVertexBuffer(1, r.instances.handle);
             var runs: gpu.RunIterator = .{ .instances = cast[i] };
             while (runs.next()) |run| r.draw(run, shadowPipelineKey(if (run.material) |m| m.* else .{}), @intCast(base));
             js.endPass();
@@ -728,8 +765,14 @@ pub const Renderer = struct {
         js.setBindGroup(0, r.bind_group);
         var runs: gpu.RunIterator = .{ .instances = instances, .split = @intCast(arranged.solid_count) };
         for ([_]bool{ false, true }) |blend| {
+            if (blend and scene.lines.len > 0) {
+                js.setPipeline(r.pipelines.get(r.specialPipelineKey(.line)).?);
+                js.setBindGroup(1, r.materials.getPtr(null).?.group);
+                js.setVertexBuffer(0, r.lines.handle);
+                js.draw(6, @intCast(scene.lines.len), 0);
+            }
             if (blend and scene.surroundings != null) {
-                js.setPipeline(r.pipelines.get(r.skyPipelineKey()).?);
+                js.setPipeline(r.pipelines.get(r.specialPipelineKey(.sky)).?);
                 // Unused, but every binding of the layout must be set.
                 js.setBindGroup(1, r.materials.getPtr(null).?.group);
                 js.draw(3, 1, 0);
@@ -741,7 +784,7 @@ pub const Renderer = struct {
                     if (run_blends == blend and view.frustum.overlapsBox(b.bounds)) r.drawVisible(b.run);
                 }
             }
-            if (instances.len > 0) js.setVertexBuffer(1, r.instances);
+            if (instances.len > 0) js.setVertexBuffer(1, r.instances.handle);
             while (blend or runs.next_index < arranged.solid_count) r.drawVisible(runs.next() orelse break);
         }
         js.endPass();
@@ -883,19 +926,6 @@ pub const Renderer = struct {
         inline for (gpu.MaterialUniforms.slots) |name| {
             if (@field(material, name)) |texture| if (!r.textures.contains(texture)) return error.UnknownTexture;
         }
-    }
-
-    fn reserveInstances(r: *Renderer, count: usize) Allocator.Error!void {
-        const size = count * @sizeOf(Instance);
-        if (size <= r.instance_capacity) return;
-        const capacity = @max(size, r.instance_capacity * 2);
-        const buffer = try js.create(r.gpa, "createBuffer", .{
-            .size = capacity,
-            .usage = js.buffer_usage.vertex | js.buffer_usage.copy_dst,
-        });
-        if (r.instances != .none) js.release(r.instances);
-        r.instances = buffer;
-        r.instance_capacity = capacity;
     }
 
     fn upload(r: *Renderer, usage: u32, bytes: []const u8) Allocator.Error!Handle {

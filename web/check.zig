@@ -286,6 +286,12 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .mesh = &sphere, .color = .init(0.9, 0.3, 0.2), .material = &.{ .shading = .toon }, .transform = .{ .translation = .init(-1.2, 0, 0) } },
         .{ .mesh = &sphere, .color = .init(0.2, 0.4, 0.9), .material = &.{ .shading = .toon, .bands = 1 }, .transform = .{ .translation = .init(1.2, 0, 0) } },
     }, .point_lights = &.{.{ .position = .init(0, 2, 1), .color = .init(1, 1, 0.5) }} } },
+    .{ .name = "lines", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .fog = .{ .color = background, .density = 0.05 }, .instances = &room, .lines = &.{
+        .{ .from = .init(-3, 0, 1), .to = .init(3, 1, 1), .color = .init(1, 0.2, 0.1), .width = 5 },
+        .{ .from = .init(0, 0, 10), .to = .init(1, 0, -10), .color = .init(0.1, 1, 0.2), .width = 2.5 },
+        .{ .from = .init(-1, 2, 0), .to = .init(-1, 2, 0), .width = 9 },
+        .{ .from = .init(1, 0, 2), .to = .init(1, 2, 2), .width = 1 },
+    } } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,

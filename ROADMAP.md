@@ -47,7 +47,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 034 | Bloom | yes |
 | 035 | Colour grading and vignette | yes |
 | 036 | Toon shading | yes |
-| 037 | Lines with a width in pixels | |
+| 037 | Lines with a width in pixels | yes |
 | 038 | Billboards | |
 | 039 | Debug drawing: boxes, axes, grids, spheres | |
 | 040 | Wireframes | |

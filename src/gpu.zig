@@ -32,6 +32,9 @@ pub const Uniforms = extern struct {
     light_has_shadow: u32,
     sky_lights: u32,
     padding: u32 = 0,
+    /// In pixels.
+    viewport: [2]f32 = .{ 1, 1 },
+    more_padding: [2]u32 = @splat(0),
     /// `Environment.harmonics`.
     harmonics: [9]math.Vec4,
     shadows: [shadows.max_shadows]shadows.Projection,
@@ -202,6 +205,14 @@ pub const vertex_buffers = [_]VertexBuffer{
         .{ .shaderLocation = 5, .format = "float32x3", .offset = @offsetOf(Instance, "color") },
     } },
 };
+/// One rectangle for each line. See `line_vertex` in shader.wgsl.
+pub const line_buffers = [_]VertexBuffer{.{ .arrayStride = @sizeOf(Line), .stepMode = "instance", .attributes = &.{
+    .{ .shaderLocation = 0, .format = "float32x3", .offset = @offsetOf(Line, "from") },
+    .{ .shaderLocation = 1, .format = "float32x3", .offset = @offsetOf(Line, "to") },
+    .{ .shaderLocation = 2, .format = "float32x3", .offset = @offsetOf(Line, "color") },
+    .{ .shaderLocation = 3, .format = "float32", .offset = @offsetOf(Line, "width") },
+} }};
+const Line = scene_mod.Line;
 const Transform = scene_mod.Transform;
 const transform_offset = @offsetOf(Instance, "transform");
 

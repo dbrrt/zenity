@@ -20,6 +20,7 @@ struct Frame {
     point_light_count: u32,
     light_has_shadow: u32,
     sky_lights: u32,
+    viewport: vec2f,
     harmonics: array<vec4f, 9>,
     shadows: array<Shadow, 5>,
     point_lights: array<PointLight, 32>,
@@ -302,6 +303,67 @@ fn sky_fragment(in: SkyOut) -> @location(0) vec4f {
     let uv = environment_uv(normalize(in.direction));
     let color = textureSampleLevel(environment, environment_sampler, uv, 0.0).rgb * frame.sky_intensity;
     return vec4f(min(color, vec3f(MAX_LIGHT)), 1.0);
+}
+
+struct LineIn {
+    @location(0) start: vec3f,
+    @location(1) end: vec3f,
+    @location(2) color: vec3f,
+    @location(3) width: f32,
+}
+
+struct LineOut {
+    @builtin(position) position: vec4f,
+    @location(0) color: vec3f,
+    @location(1) world: vec3f,
+}
+
+// See drawLine in raster.zig.
+@vertex
+fn line_vertex(in: LineIn, @builtin(vertex_index) index: u32) -> LineOut {
+    var corners = array<u32, 6>(0u, 1u, 2u, 2u, 1u, 3u);
+    let corner = corners[index];
+    var world = array<vec3f, 2>(in.start, in.end);
+    var ends: array<vec4f, 2>;
+    for (var k = 0u; k < 2u; k++) {
+        world[k] += (frame.eye.xyz - world[k] * frame.eye.w) * 0.002;
+        ends[k] = frame.view_proj * vec4f(world[k], 1.0);
+    }
+    var out: LineOut;
+    out.color = in.color;
+    let near = vec2f(ends[0].z, ends[1].z);
+    if (near.x < 0.0 && near.y < 0.0) {
+        out.position = vec4f(0.0, 0.0, -1.0, 1.0);
+        return out;
+    }
+    if (near.x < 0.0) {
+        let t = near.y / (near.y - near.x);
+        ends[0] = mix(ends[1], ends[0], t);
+        world[0] = mix(world[1], world[0], t);
+    } else if (near.y < 0.0) {
+        let t = near.x / (near.x - near.y);
+        ends[1] = mix(ends[0], ends[1], t);
+        world[1] = mix(world[0], world[1], t);
+    }
+    let half = frame.viewport / 2.0;
+    let across = (ends[1].xy / ends[1].w - ends[0].xy / ends[0].w) * half;
+    let size = length(across);
+    var along = vec2f(in.width / 2.0, 0.0);
+    if (size > 1e-4) {
+        along = across * (in.width / 2.0 / size);
+    }
+    let end = select(1.0, -1.0, corner < 2u);
+    let side = select(1.0, -1.0, corner % 2u == 0u);
+    out.position = ends[corner / 2u];
+    out.world = world[corner / 2u];
+    let offset = along * end + vec2f(-along.y, along.x) * side;
+    out.position += vec4f(offset / half * out.position.w, 0.0, 0.0);
+    return out;
+}
+
+@fragment
+fn line_fragment(in: LineOut) -> @location(0) vec4f {
+    return finish(in.color, 1.0, in.world);
 }
 
 struct ShadowOut {

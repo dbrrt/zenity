@@ -336,6 +336,26 @@ pub const Fog = struct {
     }
 };
 
+/// A straight line that looks equally wide from everywhere. It ignores light but not fog. If both
+/// ends are the same it is a square dot.
+pub const Line = extern struct {
+    from: Vec3,
+    to: Vec3,
+    color: Vec3 = .one,
+    /// In pixels.
+    width: f32 = 1,
+
+    /// How far lines are moved towards the eye, as a share of the distance, so that they show on
+    /// surfaces they lie on.
+    pub const lift = 0.002;
+
+    pub fn validate(l: Line) error{ InvalidColor, InvalidLine }!void {
+        if (!l.from.isFinite() or !l.to.isFinite()) return error.InvalidLine;
+        if (!(l.width > 0 and l.width <= 1000)) return error.InvalidLine;
+        try validateColor(l.color);
+    }
+};
+
 /// Surroundings that are too far away to move closer to.
 pub const Surroundings = struct {
     map: *const Environment,
@@ -376,10 +396,12 @@ pub const Scene = struct {
     /// hard edges.
     shadow_softness: f32 = 1,
     instances: []const Instance = &.{},
+    lines: []const Line = &.{},
 
     /// Checks everything except the camera and the instances.
-    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidEnvironment, InvalidFinish, InvalidFog, InvalidLight, InvalidShadow, TooManyLights }!void {
+    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidEnvironment, InvalidFinish, InvalidFog, InvalidLight, InvalidLine, InvalidShadow, TooManyLights }!void {
         if (scene.finish) |f| try f.validate();
+        for (scene.lines) |l| try l.validate();
         if (scene.surroundings) |s| {
             if (!(s.intensity >= 0 and std.math.isFinite(s.intensity) and std.math.isFinite(s.rotation))) return error.InvalidEnvironment;
         }

@@ -25,6 +25,8 @@ pub const RenderError = error{
     InvalidFinish,
     /// The density is negative or not finite.
     InvalidFog,
+    /// A line has an end that is not finite, or an unusable width.
+    InvalidLine,
     /// The area or the map has an unusable size.
     InvalidShadow,
     /// More than `Scene.max_point_lights`, or more than `Scene.max_spot_shadows` with shadows.
@@ -92,6 +94,7 @@ pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderErro
         .samples = samples,
     };
     for (arranged.instances[0..arranged.solid_count]) |instance| drawInstance(target, lighting, view_proj, instance);
+    for (scene.lines) |line| drawLine(target, lighting, view_proj, line);
     if (scene.surroundings) |s| drawSky(target, s, scene.camera.rays(aspect));
     for (arranged.instances[arranged.solid_count..]) |instance| drawInstance(target, lighting, view_proj, instance);
     if (scene.antialias) {
@@ -207,6 +210,9 @@ const max_clip_coordinate = 1e18;
 
 fn validate(scene: Scene, view_proj: Mat4) RenderError!void {
     try scene.validateLighting();
+    for (scene.lines) |l| for ([_]Vec3{ l.from, l.to }) |p| {
+        if (p.maxAbs() > 1e6) return error.OutOfRange;
+    };
     for (scene.instances) |instance| {
         try instance.validate();
         const model = instance.transform.matrix();
@@ -294,13 +300,49 @@ fn drawInstance(target: Target, lighting: ?shading.Lighting, view_proj: Mat4, in
         }
         if (normals.mirrored) std.mem.swap(ClipVertex, &corners[1], &corners[2]);
 
-        var buffer: [max_polygon]ClipVertex = undefined;
-        const polygon = clip(corners, &buffer);
-        if (polygon.len < 3) continue;
-        for (1..polygon.len - 1) |i| {
-            fillTriangle(target, paint, .{ polygon[0], polygon[i], polygon[i + 1] });
-        }
+        drawTriangle(target, paint, corners);
     }
+}
+
+fn drawTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
+    var buffer: [max_polygon]ClipVertex = undefined;
+    const polygon = clip(corners, &buffer);
+    if (polygon.len < 3) return;
+    for (1..polygon.len - 1) |i| fillTriangle(target, paint, .{ polygon[0], polygon[i], polygon[i + 1] });
+}
+
+fn drawLine(target: Target, lighting: shading.Lighting, view_proj: Mat4, line: scene_mod.Line) void {
+    var ends: [2]ClipVertex = undefined;
+    for (&ends, [_]Vec3{ line.from, line.to }) |*end, p| {
+        const lifted = p.add(lighting.eye.xyz().sub(p.scale(lighting.eye.w)).scale(scene_mod.Line.lift));
+        end.* = .{
+            .position = view_proj.mulVec(toPoint(lifted)),
+            .varyings = toVaryings(.{ .position = lifted, .normal = .zero, .uv = .{ 0, 0 }, .color = .init(1, 1, 1, 1) }),
+        };
+    }
+    // Only what is in front of the camera has a place on screen.
+    const near = [2]f32{ ends[0].distance(0), ends[1].distance(0) };
+    if (near[0] < 0 and near[1] < 0) return;
+    for (0..2) |i| {
+        if (near[i] < 0) ends[i] = ends[1 - i].lerp(ends[i], near[1 - i] / (near[1 - i] - near[i]));
+    }
+
+    const half = [2]f32{ @as(f32, @floatFromInt(target.width)) / 2, @as(f32, @floatFromInt(target.height)) / 2 };
+    const a, const b = .{ ends[0].position, ends[1].position };
+    const across: Vec3 = .init((b.x / b.w - a.x / a.w) * half[0], (b.y / b.w - a.y / a.w) * half[1], 0);
+    const length = across.length();
+    const along: Vec3 = if (length > 1e-4) across.scale(line.width / 2 / length) else .init(line.width / 2, 0, 0);
+    var corners: [4]ClipVertex = undefined;
+    for (&corners, 0..) |*corner, i| {
+        const end: f32 = if (i / 2 == 0) -1 else 1;
+        const side: f32 = if (i % 2 == 0) -1 else 1;
+        corner.* = ends[i / 2];
+        corner.position.x += (along.x * end - along.y * side) / half[0] * corner.position.w;
+        corner.position.y += (along.y * end + along.x * side) / half[1] * corner.position.w;
+    }
+    const paint: Paint = .{ .lighting = lighting, .material = .{ .shading = .unlit, .double_sided = true }, .tint = line.color };
+    drawTriangle(target, paint, .{ corners[0], corners[1], corners[2] });
+    drawTriangle(target, paint, .{ corners[2], corners[1], corners[3] });
 }
 
 fn unorm(c: [4]u8) Vec4 {
@@ -1250,6 +1292,48 @@ test "light brighter than white is kept until the finish" {
     }
 }
 
+fn countLit(fb: Framebuffer) usize {
+    var n: usize = 0;
+    for (fb.pixels) |p| n += @intFromBool(p[0] > 0);
+    return n;
+}
+
+test "lines keep their width at any distance and angle" {
+    const cases = [_]struct { scene_mod.Line, usize }{
+        .{ .{ .from = .init(-5, 0, 0), .to = .init(5, 0, 0), .width = 4 }, 4 * 64 },
+        .{ .{ .from = .init(-50, 0, -20), .to = .init(50, 0, -20), .width = 4 }, 4 * 64 },
+        // From far ahead to behind the camera.
+        .{ .{ .from = .init(0, 0, -1000), .to = .init(0, -1, 5), .width = 4 }, 4 * 32 + 8 },
+        // A dot.
+        .{ .{ .from = .zero, .to = .zero, .width = 6 }, 36 },
+        // Behind the camera.
+        .{ .{ .from = .init(0, 0, 2), .to = .init(0, 1, 5), .width = 6 }, 0 },
+    };
+    for (cases) |case| {
+        var fb = try renderTest(64, .{ .camera = front_camera, .lines = &.{case[0]} });
+        defer fb.deinit(testing.allocator);
+        try testing.expectEqual(case[1], countLit(fb));
+    }
+    var fb = try renderTest(64, .{ .camera = front_camera, .lines = &.{.{ .from = .init(-0.5, -0.31, 0), .to = .init(0.5, 0.35, 0), .width = 4 }} });
+    defer fb.deinit(testing.allocator);
+    // 32 pixels across for each unit, and half a width at each end.
+    try testing.expectApproxEqAbs(4 * (32 * @sqrt(1 + 0.66 * 0.66) + 4), @as(f32, @floatFromInt(countLit(fb))), 8);
+}
+
+test "lines show on the surface they lie on, and hide behind others" {
+    var fb = try renderTest(64, .{
+        .camera = front_camera,
+        .lines = &.{
+            .{ .from = .init(-0.4, 0.2, 0), .to = .init(0.4, 0.2, 0), .color = red, .width = 3 },
+            .{ .from = .init(-0.4, -0.2, -0.1), .to = .init(0.4, -0.2, -0.1), .color = red, .width = 3 },
+        },
+        .instances = &.{.{ .mesh = &square, .color = blue }},
+    });
+    defer fb.deinit(testing.allocator);
+    try expectPixel(fb, 32, 25, red);
+    try expectPixel(fb, 32, 38, blue);
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },
@@ -1265,7 +1349,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     const inf = std.math.inf(f32);
     const ok: Scene = .{ .camera = front_camera, .background = red };
 
-    var cases: [24]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
+    var cases: [25]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
     cases[0][0].camera.target = ok.camera.position;
     cases[1][0].camera.up = .init(0, 0, 2);
     cases[2][0].camera.near = 0;
@@ -1314,6 +1398,8 @@ test "invalid scenes are refused and leave the image unchanged" {
     cases[22] = .{ ok, error.InvalidShadow };
     cases[22][0].light = .{ .direction = .one, .shadow = .{ .size = nan } };
 
+    cases[24] = .{ ok, error.InvalidLine };
+    cases[24][0].lines = &.{.{ .from = .zero, .to = .one, .width = 0 }};
     cases[23] = .{ ok, error.TooManyLights };
     cases[23][0].point_lights = &@as([5]scene_mod.PointLight, @splat(.{
         .position = .zero,

@@ -26,6 +26,7 @@ pub const Material = scene.Material;
 pub const Texture = @import("Texture.zig");
 pub const Environment = @import("Environment.zig");
 pub const Surroundings = scene.Surroundings;
+pub const Line = scene.Line;
 pub const Finish = @import("finish.zig").Finish;
 pub const Transform = scene.Transform;
 pub const Instance = scene.Instance;
