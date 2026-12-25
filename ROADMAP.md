@@ -61,7 +61,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 047 | STL models | yes |
 | 048 | PLY models | yes |
 | 049 | GLB export | yes |
-| 050 | Radiance HDR images | |
+| 050 | Radiance HDR images | yes |
 | **Animation** | | |
 | 051 | Keyframe tracks | |
 | 052 | Clips that animate a scene graph | |
