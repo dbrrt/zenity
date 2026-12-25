@@ -43,7 +43,8 @@ pub const MaterialUniforms = extern struct {
     alpha_cutoff: f32,
     metallic: f32,
     roughness: f32,
-    padding: [3]u32 = @splat(0),
+    normal_scale: f32,
+    padding: [2]u32 = @splat(0),
 
     /// The order of the texture bindings.
     pub const slots = Material.texture_fields;
@@ -60,6 +61,7 @@ pub const MaterialUniforms = extern struct {
             .opacity = material.opacity,
             .metallic = material.metallic,
             .roughness = material.roughness,
+            .normal_scale = material.normal_scale,
             .alpha_cutoff = switch (material.alpha) {
                 .solid => -1,
                 .blend => 0,

@@ -21,10 +21,12 @@ struct Material {
     alpha_cutoff: f32,
     metallic: f32,
     roughness: f32,
+    normal_scale: f32,
 }
 const COLOR_TEXTURE = 1u;
 const EMISSIVE_TEXTURE = 2u;
 const METALLIC_ROUGHNESS_TEXTURE = 4u;
+const NORMAL_TEXTURE = 8u;
 const UNLIT = 1u;
 const PHYSICAL = 2u;
 
@@ -35,6 +37,8 @@ const PHYSICAL = 2u;
 @group(1) @binding(4) var emissive_texture: texture_2d<f32>;
 @group(1) @binding(5) var metallic_roughness_sampler: sampler;
 @group(1) @binding(6) var metallic_roughness_texture: texture_2d<f32>;
+@group(1) @binding(7) var normal_sampler: sampler;
+@group(1) @binding(8) var normal_texture: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) position: vec3f,
@@ -138,6 +142,28 @@ fn reflect_ambient(b: Brdf) -> vec3f {
     return b.diffuse + ambient_specular(b);
 }
 
+// See bendNormal and alongUv in shading.zig. Neighbouring pixels stand in for the corners.
+fn bend_normal(normal: vec3f, world: vec3f, uv: vec2f) -> vec3f {
+    let texel = textureSample(normal_texture, normal_sampler, uv).xyz * 2.0 - 1.0;
+    let p1 = dpdx(world);
+    let p2 = dpdy(world);
+    let uv1 = dpdx(uv);
+    let uv2 = dpdy(uv);
+    let turn = sign(uv1.x * uv2.y - uv2.x * uv1.y);
+    let along_u = (p1 * uv2.y - p2 * uv1.y) * turn;
+    let along_v = (p2 * uv1.x - p1 * uv2.x) * turn;
+    let flat_u = along_u - normal * dot(normal, along_u);
+    let size = length(flat_u);
+    if (size <= 1e-6 * length(along_u) || turn == 0.0) {
+        return normal;
+    }
+    let right = flat_u / size;
+    let across = cross(normal, right);
+    let up = select(across, -across, dot(across, along_v) > 0.0);
+    let bent = right * texel.x * material.normal_scale + up * texel.y * material.normal_scale + normal * texel.z;
+    return bent / max(length(bent), 1e-6);
+}
+
 @fragment
 fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     var color = in.color.rgb;
@@ -158,6 +184,10 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         roughness *= texel.g;
         metallic *= texel.b;
     }
+    var normal = in.normal / max(length(in.normal), 1e-30);
+    if ((material.textures & NORMAL_TEXTURE) != 0u) {
+        normal = bend_normal(normal, in.world, in.uv);
+    }
     // After every texture has been read, because that needs all neighbouring pixels.
     if (alpha < material.alpha_cutoff) {
         discard;
@@ -168,7 +198,7 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     if (material.shading == UNLIT) {
         return vec4f(color + emissive, alpha);
     }
-    let normal = in.normal / max(length(in.normal), 1e-30) * select(-1.0, 1.0, front);
+    normal *= select(-1.0, 1.0, front);
     let to_eye = normalize(frame.eye.xyz - in.world * frame.eye.w);
     let brdf = make_brdf(color, metallic, roughness, normal, to_eye);
     var light = reflect_ambient(brdf) * frame.ambient.xyz;

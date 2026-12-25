@@ -283,6 +283,12 @@ fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
     const uv_dx = uvStep(over_w, inv_w, weight_dx);
     const uv_dy = uvStep(over_w, inv_w, weight_dy);
 
+    var along: [2]Vec3 = @splat(.zero);
+    if (paint.material.normal_texture != null) {
+        const a, const b, const c = .{ toSurface(v[0].varyings), toSurface(v[1].varyings), toSurface(v[2].varyings) };
+        along = shading.alongUv(.{ a.position, b.position, c.position }, .{ a.uv, b.uv, c.uv });
+    }
+
     var y = y0;
     while (y < y1) : (y += 1) {
         var e = [3]i64{ edges[0].row, edges[1].row, edges[2].row };
@@ -304,6 +310,8 @@ fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
                     const footprint: shading.Footprint = .{
                         .ddx = .{ (uv_dx[0] - surface.uv[0] * uv_dx[2]) * w, (uv_dx[1] - surface.uv[1] * uv_dx[2]) * w },
                         .ddy = .{ (uv_dy[0] - surface.uv[0] * uv_dy[2]) * w, (uv_dy[1] - surface.uv[1] * uv_dy[2]) * w },
+                        .along_u = along[0],
+                        .along_v = along[1],
                     };
                     if (shading.shade(paint.lighting, paint.material, paint.tint, surface, footprint, front)) |color| {
                         if (paint.material.alpha == .blend) {
@@ -758,6 +766,39 @@ test "blended surfaces mix with what is behind, in any order" {
         const expected = Framebuffer.encode(.init(0.25, 0.1875, 0.5625));
         for (fb.pixel(4, 4), expected) |a, e| try testing.expect(@max(a, e) - @min(a, e) <= 1);
         try expectPixel(fb, 0, 0, blue);
+    }
+}
+
+test "normal maps bend light in image directions, also when mirrored" {
+    // Leaning 45 degrees to the image's right in its left half, and up in its right half.
+    const leaning: Texture = .{ .width = 2, .height = 1, .filter = .nearest, .encoding = .linear, .pixels = &.{
+        .{ 218, 128, 218, 255 }, .{ 128, 218, 218, 255 },
+    } };
+    const material: scene_mod.Material = .{ .normal_texture = &leaning, .double_sided = true };
+    const away: math.Quat = .fromAxisAngle(.init(0, 1, 0), std.math.pi);
+    const right: Vec3 = .init(-1, 0, -1);
+    const left: Vec3 = .init(1, 0, -1);
+    const up: Vec3 = .init(0, -1, -1);
+    const cases = [_]struct { scene_mod.Transform, Vec3, f32, f32 }{
+        .{ .{}, right, 1, 0.5 },
+        .{ .{}, up, 0.5, 1 },
+        .{ .{}, left, 0, 0.5 },
+        // Mirroring the object mirrors its bumps, and moves the image's left half to the right.
+        .{ .{ .scale = .init(-1, 1, 1) }, left, 0.5, 1 },
+        // A bump seen from behind is a dent.
+        .{ .{ .rotation = away }, right, 0.5, 1 },
+        .{ .{ .rotation = away }, up, 0, 0.5 },
+    };
+    for (cases) |case| {
+        var fb = try renderTest(8, .{
+            .camera = front_camera,
+            .ambient = .zero,
+            .light = .{ .direction = case[1] },
+            .instances = &.{.{ .mesh = &square, .material = &material, .transform = case[0] }},
+        });
+        defer fb.deinit(testing.allocator);
+        try testing.expectApproxEqAbs(case[2], Framebuffer.decode(fb.pixel(3, 4)).x, 0.02);
+        try testing.expectApproxEqAbs(case[3], Framebuffer.decode(fb.pixel(4, 4)).x, 0.02);
     }
 }
 

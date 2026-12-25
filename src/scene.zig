@@ -35,6 +35,11 @@ pub const Material = struct {
     roughness: f32 = 1,
     /// Multiplies `roughness` by its green and `metallic` by its blue channel. Must be `linear`.
     metallic_roughness_texture: ?*const Texture = null,
+    /// Directions in tangent space, as in glTF: red points right in the image, green up and blue
+    /// out of the surface. Must be `linear`.
+    normal_texture: ?*const Texture = null,
+    /// How strongly `normal_texture` bends the surface.
+    normal_scale: f32 = 1,
     /// Shows the back of triangles too, lit from their own side.
     double_sided: bool = false,
     alpha: Alpha = .solid,
@@ -61,11 +66,12 @@ pub const Material = struct {
     };
 
     /// The names of the fields that hold textures.
-    pub const texture_fields = [_][]const u8{ "color_texture", "emissive_texture", "metallic_roughness_texture" };
+    pub const texture_fields = [_][]const u8{ "color_texture", "emissive_texture", "metallic_roughness_texture", "normal_texture" };
 
     pub fn validate(m: Material) error{ InvalidMaterial, InvalidTexture }!void {
         validateColor(m.emissive) catch return error.InvalidMaterial;
         for ([_]f32{ m.opacity, m.metallic, m.roughness }) |v| if (!(v >= 0 and v <= 1)) return error.InvalidMaterial;
+        if (!std.math.isFinite(m.normal_scale)) return error.InvalidMaterial;
         if (m.alpha == .cutout and !std.math.isFinite(m.alpha.cutout)) return error.InvalidMaterial;
         inline for (texture_fields) |name| if (@field(m, name)) |t| try t.validate();
     }

@@ -63,6 +63,14 @@ const cut_glass: zenity.Material = .{ .color_texture = &cut_texture, .alpha = .b
 /// Filled in by `App.init`.
 var sphere: zenity.Mesh = undefined;
 const roughness_texture: zenity.Texture = .{ .width = 16, .height = 8, .pixels = &pattern_pixels, .encoding = .linear };
+const bumpy_texture: zenity.Texture = .{ .width = 16, .height = 8, .encoding = .linear, .filter = .nearest, .pixels = &blk: {
+    @setEvalBranchQuota(10000);
+    var out = pattern_pixels;
+    for (&out, 0..) |*p, i| p.* = .{ 60 + (i % 5) * 34, 60 + (i % 7) * 22, 220, 255 };
+    const result = out;
+    break :blk result;
+} };
+const bumpy_material: zenity.Material = .{ .normal_texture = &bumpy_texture, .normal_scale = 0.8, .double_sided = true, .shading = .physical, .roughness = 0.6 };
 const physical_spheres = [_]Instance{
     .{ .mesh = &sphere, .color = .init(0.9, 0.6, 0.2), .material = &.{ .shading = .physical, .metallic = 1, .roughness = 0.3 }, .transform = .{ .translation = .init(-1.2, 1.1, 0) } },
     .{ .mesh = &sphere, .color = .init(0.8, 0.1, 0.1), .material = &.{ .shading = .physical, .roughness = 0.4 }, .transform = .{ .translation = .init(0, 1.1, 0) } },
@@ -165,6 +173,12 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .ambient = ambient,
         .instances = &physical_spheres,
     } },
+    .{ .name = "normal maps", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .background = background, .instances = &.{
+        .{ .mesh = &cube, .material = &bumpy_material, .transform = .{ .translation = .init(-1.2, 0.8, 0), .rotation = tilt } },
+        .{ .mesh = &cube, .material = &bumpy_material, .transform = .{ .translation = .init(0.6, 0.8, 0), .rotation = tilt, .scale = .init(-1, 1.5, 1) } },
+        .{ .mesh = &plane, .material = &bumpy_material, .transform = .{ .scale = .init(4, 1, 4) } },
+        .{ .mesh = &plane, .material = &bumpy_material, .transform = .{ .translation = .init(1.8, 0.6, 0.5), .rotation = .fromAxisAngle(.init(1, 0, 0), 2.5) } },
+    } } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,
@@ -249,7 +263,7 @@ const App = struct {
         var large: [128 * 64][4]u8 = undefined;
         for (&large, 0..) |*p, i| p.* = pattern_pixels[(i / 128 / 8) * 16 + i % 128 / 8];
         small_texture = try (zenity.Texture{ .width = 128, .height = 64, .pixels = &large }).withMipmaps(gpa);
-        for ([_]*const zenity.Texture{ &small_texture, &cut_texture, &roughness_texture, &linear_texture, &nearest_texture, &wrapped_texture }) |t| try renderer.addTexture(t);
+        for ([_]*const zenity.Texture{ &small_texture, &cut_texture, &roughness_texture, &bumpy_texture, &linear_texture, &nearest_texture, &wrapped_texture }) |t| try renderer.addTexture(t);
         if (renderer.addMesh(&cube)) |_| return error.DuplicateAccepted else |err| {
             if (err != error.MeshAlreadyAdded) return err;
         }

@@ -30,7 +30,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 018 | Double-sided and cutout materials | yes |
 | 019 | Transparency | yes |
 | 020 | Physically based metallic-roughness shading | yes |
-| 021 | Normal maps | |
+| 021 | Normal maps | yes |
 | 022 | Point lights | |
 | 023 | Spot lights | |
 | 024 | Sky and ground ambient light | |

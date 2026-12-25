@@ -16,8 +16,44 @@ pub const Surface = extern struct {
     color: math.Vec4,
 };
 
-/// How texture coordinates change from one pixel to the next, across and down.
-pub const Footprint = struct { ddx: [2]f32, ddy: [2]f32 };
+/// How texture coordinates lie on the screen and on the surface.
+pub const Footprint = struct {
+    /// How they change from one pixel to the next, across and down.
+    ddx: [2]f32,
+    ddy: [2]f32,
+    /// The directions in space in which U and V grow. Zero if there is none.
+    along_u: Vec3 = .zero,
+    along_v: Vec3 = .zero,
+};
+
+/// The directions for a triangle with these corners.
+pub fn alongUv(p: [3]Vec3, uv: [3][2]f32) [2]Vec3 {
+    const p1 = p[1].sub(p[0]);
+    const p2 = p[2].sub(p[0]);
+    const du1, const dv1 = .{ uv[1][0] - uv[0][0], uv[1][1] - uv[0][1] };
+    const du2, const dv2 = .{ uv[2][0] - uv[0][0], uv[2][1] - uv[0][1] };
+    const sign: f32 = std.math.sign(du1 * dv2 - du2 * dv1);
+    return .{
+        p1.scale(dv2).sub(p2.scale(dv1)).normalize().scale(sign),
+        p2.scale(du1).sub(p1.scale(du2)).normalize().scale(sign),
+    };
+}
+
+fn bendNormal(material: Material, normal: Vec3, s: Surface, footprint: Footprint) Vec3 {
+    const t = material.normal_texture orelse return normal;
+    const flat = footprint.along_u.sub(normal.scale(normal.dot(footprint.along_u)));
+    if (flat.maxAbs() < 1e-6) return normal;
+    const right = flat.normalize();
+    // V points down in the image, so up is against it.
+    const across = normal.cross(right);
+    const up = if (across.dot(footprint.along_v) > 0) across.negate() else across;
+    const texel = sample(t.*, s, footprint);
+    const x = (texel.x * 2 - 1) * material.normal_scale;
+    const y = (texel.y * 2 - 1) * material.normal_scale;
+    const z = texel.z * 2 - 1;
+    const bent = right.scale(x).add(up.scale(y)).add(normal.scale(z));
+    return if (bent.maxAbs() < 1e-6) normal else bent.normalize();
+}
 
 /// The parts of a scene that shading needs, prepared once per image.
 pub const Lighting = struct {
@@ -64,7 +100,8 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
         metallic *= texel.z;
     }
     const to_eye = lighting.eye.xyz().sub(s.position.scale(lighting.eye.w)).normalize();
-    const brdf: Brdf = .init(material.shading, color, metallic, roughness, s.normal.normalize().scale(if (front) 1 else -1), to_eye);
+    const normal = bendNormal(material, s.normal.normalize(), s, footprint).scale(if (front) 1 else -1);
+    const brdf: Brdf = .init(material.shading, color, metallic, roughness, normal, to_eye);
 
     var light = brdf.ambient().mul(lighting.ambient);
     light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light));
