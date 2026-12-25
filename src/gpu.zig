@@ -3,6 +3,7 @@
 const std = @import("std");
 const math = @import("math.zig");
 const scene_mod = @import("scene.zig");
+const shadows = @import("shadows.zig");
 const Instance = scene_mod.Instance;
 const Mesh = scene_mod.Mesh;
 const Material = scene_mod.Material;
@@ -21,7 +22,9 @@ pub const Uniforms = extern struct {
     to_light: math.Vec4,
     light: math.Vec4,
     point_light_count: u32,
-    padding: [3]u32 = @splat(0),
+    light_has_shadow: u32,
+    padding: [2]u32 = @splat(0),
+    shadows: [shadows.max_shadows]shadows.Projection,
     point_lights: [Scene.max_point_lights]PointLight,
 
     /// Matches `PointLight` in shader.wgsl.
@@ -36,7 +39,7 @@ pub const Uniforms = extern struct {
     };
 
     /// `scene` must have passed `validateLighting`.
-    pub fn init(scene: Scene, aspect: f32) error{InvalidCamera}!Uniforms {
+    pub fn init(scene: Scene, aspect: f32, list: shadows.List) error{InvalidCamera}!Uniforms {
         const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
         var point_lights = std.mem.zeroes([Scene.max_point_lights]PointLight);
         for (point_lights[0..scene.point_lights.len], scene.point_lights) |*to, from| {
@@ -50,6 +53,8 @@ pub const Uniforms = extern struct {
                 .cone_offset = cone[1],
             };
         }
+        var projections = std.mem.zeroes([shadows.max_shadows]shadows.Projection);
+        for (projections[0..list.len], list.slice()) |*to, from| to.* = from.projection;
         return .{
             .view_proj = try scene.camera.viewProjection(aspect),
             .eye = scene.camera.eye(),
@@ -62,6 +67,8 @@ pub const Uniforms = extern struct {
             .light = pad(light.color),
             .point_light_count = @intCast(scene.point_lights.len),
             .point_lights = point_lights,
+            .light_has_shadow = @intFromBool(light.shadow != null),
+            .shadows = projections,
         };
     }
 
@@ -170,7 +177,8 @@ const transform_offset = @offsetOf(Instance, "transform");
 const testing = std.testing;
 
 test "uniform layout matches WGSL alignment" {
-    try testing.expectEqual(192, @offsetOf(Uniforms, "point_lights"));
+    try testing.expectEqual(192, @offsetOf(Uniforms, "shadows"));
+    try testing.expectEqual(0, @offsetOf(Uniforms, "point_lights") % 16);
     try testing.expectEqual(112, @offsetOf(Uniforms, "ambient"));
 }
 

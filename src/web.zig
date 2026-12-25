@@ -8,6 +8,8 @@ const Handle = js.Handle;
 const geometry = @import("geometry.zig");
 const Aabb = geometry.Aabb;
 const Arranger = @import("arrange.zig").Arranger;
+const View = @import("arrange.zig").View;
+const shadows = @import("shadows.zig");
 const scene_mod = @import("scene.zig");
 const Instance = scene_mod.Instance;
 const Mesh = scene_mod.Mesh;
@@ -19,6 +21,7 @@ pub const RenderError = error{
     InvalidCamera,
     InvalidLight,
     InvalidFog,
+    InvalidShadow,
     TooManyLights,
     InvalidColor,
     InvalidTransform,
@@ -54,12 +57,20 @@ pub const Renderer = struct {
     pipeline_layout: Handle,
     shader: Handle,
     uniforms: Handle,
+    /// Layout and content of the bindings shared by everything in a frame.
+    frame_layout: Handle,
     bind_group: Handle,
+    shadow_maps: ShadowMaps,
+    /// Layout of `ShadowMaps.Layer.group`.
+    shadow_layout: Handle,
+    shadow_pipeline_layout: Handle,
     /// Recreated when the canvas changes size.
     depth: struct { width: u32 = 0, height: u32 = 0, texture: Handle = .none, view: Handle = .none } = .{},
     instances: Handle = .none,
     instance_capacity: usize = 0,
     arranger: Arranger = .{},
+    /// Finds what casts each shadow.
+    casters: [shadows.max_shadows]Arranger = @splat(.{}),
     /// What the last frame drew.
     stats: Stats = .{},
 
@@ -73,12 +84,29 @@ pub const Renderer = struct {
     const GpuMaterial = struct { value: Material, uniforms: Handle, group: Handle, last_used: u64 };
 
     /// Settings that need a pipeline of their own.
-    const PipelineKey = struct { mirrored: bool, double_sided: bool, blend: bool };
+    const PipelineKey = struct {
+        mirrored: bool = false,
+        double_sided: bool = false,
+        blend: bool = false,
+        shadow: enum { none, solid, cutout } = .none,
+    };
 
     const SamplerKey = struct {
         filter: Texture.Filter = .linear,
         wrap_u: Texture.Wrap = .repeat,
         wrap_v: Texture.Wrap = .repeat,
+    };
+
+    /// Depth images as seen from lights, as layers of one texture.
+    const ShadowMaps = struct {
+        size: u32 = 0,
+        count: usize = 0,
+        texture: Handle = .none,
+        /// All layers.
+        view: Handle = .none,
+        layers: [shadows.max_shadows]Layer = undefined,
+
+        const Layer = struct { view: Handle, uniforms: Handle, group: Handle };
     };
 
     const Bounds = struct {
@@ -97,11 +125,15 @@ pub const Renderer = struct {
         });
         const group_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
             .{ .binding = 0, .visibility = js.stage.vertex | js.stage.fragment, .buffer = .{ .type = "uniform" } },
+            .{ .binding = 1, .visibility = js.stage.fragment, .texture = .{ .sampleType = "depth", .viewDimension = "2d-array" } },
+        } });
+        const shadow_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
+            .{ .binding = 0, .visibility = js.stage.vertex, .buffer = .{ .type = "uniform" } },
         } });
         const slots = gpu.MaterialUniforms.slots;
         const LayoutEntry = struct {
             binding: u32,
-            visibility: u32 = js.stage.fragment,
+            visibility: u32 = js.stage.vertex | js.stage.fragment,
             buffer: ?struct { type: []const u8 = "uniform" } = null,
             sampler: ?struct { type: []const u8 = "filtering" } = null,
             texture: ?struct { sampleType: []const u8 = "float" } = null,
@@ -115,17 +147,66 @@ pub const Renderer = struct {
         const material_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = material_entries });
         const layout = try js.create(gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{ group_layout, material_layout } });
         const module = try js.create(gpa, "createShaderModule", .{ .code = @as([]const u8, @embedFile("web/shader.wgsl")) });
-        return .{
+        var r: Renderer = .{
             .gpa = gpa,
             .pipeline_layout = layout,
             .shader = module,
             .material_layout = material_layout,
             .blank = try createTexture(gpa, .{ .width = 1, .height = 1, .pixels = &.{@splat(255)} }),
             .uniforms = uniforms,
-            .bind_group = try js.create(gpa, "createBindGroup", .{ .layout = group_layout, .entries = .{
-                .{ .binding = 0, .resource = .{ .buffer = uniforms } },
-            } }),
+            .frame_layout = group_layout,
+            .bind_group = .none,
+            .shadow_maps = .{},
+            .shadow_layout = shadow_layout,
+            .shadow_pipeline_layout = try js.create(gpa, "createPipelineLayout", .{
+                .bindGroupLayouts = .{ shadow_layout, material_layout },
+            }),
         };
+        try r.resizeShadowMaps(1, 1);
+        return r;
+    }
+
+    /// Makes room for `count` shadows of `size` by `size` pixels. The bindings always need at least
+    /// one.
+    fn resizeShadowMaps(r: *Renderer, size: u32, count: usize) Allocator.Error!void {
+        if (r.shadow_maps.size == size and r.shadow_maps.count >= count) return;
+        const old = r.shadow_maps;
+        if (old.count > 0) {
+            for (old.layers[0..old.count]) |layer| {
+                js.release(layer.group);
+                js.release(layer.uniforms);
+                js.release(layer.view);
+            }
+            js.release(r.bind_group);
+            js.release(old.view);
+            js.release(old.texture);
+            r.shadow_maps = .{};
+        }
+        const texture = try js.create(r.gpa, "createTexture", .{
+            .size = .{ size, size, count },
+            .format = depth_format,
+            .usage = js.texture_usage.render_attachment | js.texture_usage.texture_binding,
+        });
+        var maps: ShadowMaps = .{ .size = size, .count = count, .texture = texture };
+        maps.view = try js.createView(r.gpa, texture, .{ .dimension = "2d-array" });
+        for (maps.layers[0..count], 0..) |*layer, i| {
+            const buffer = try js.create(r.gpa, "createBuffer", .{
+                .size = @sizeOf(shadows.Projection),
+                .usage = js.buffer_usage.uniform | js.buffer_usage.copy_dst,
+            });
+            layer.* = .{
+                .view = try js.createView(r.gpa, texture, .{ .dimension = "2d", .baseArrayLayer = i, .arrayLayerCount = 1 }),
+                .uniforms = buffer,
+                .group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.shadow_layout, .entries = .{
+                    .{ .binding = 0, .resource = .{ .buffer = buffer } },
+                } }),
+            };
+        }
+        r.bind_group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.frame_layout, .entries = .{
+            .{ .binding = 0, .resource = .{ .buffer = r.uniforms } },
+            .{ .binding = 1, .resource = maps.view },
+        } });
+        r.shadow_maps = maps;
     }
 
     const depth_format = "depth32float";
@@ -222,10 +303,25 @@ pub const Renderer = struct {
         return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = material.alpha == .blend };
     }
 
+    fn shadowPipelineKey(material: Material) PipelineKey {
+        return .{ .shadow = if (material.alpha == .cutout) .cutout else .solid };
+    }
+
     fn preparePipeline(r: *Renderer, key: PipelineKey) Allocator.Error!void {
         const entry = try r.pipelines.getOrPut(r.gpa, key);
         if (entry.found_existing) return;
         errdefer r.pipelines.removeByPtr(entry.key_ptr);
+        if (key.shadow != .none) {
+            const Fragment = struct { module: Handle, entryPoint: []const u8 = "shadow_fragment", targets: [0]u32 = .{} };
+            entry.value_ptr.* = try js.create(r.gpa, "createRenderPipeline", .{
+                .layout = r.shadow_pipeline_layout,
+                .vertex = .{ .module = r.shader, .entryPoint = "shadow_vertex", .buffers = gpu.vertex_buffers },
+                .fragment = if (key.shadow == .cutout) @as(?Fragment, .{ .module = r.shader }) else null,
+                .primitive = .{ .topology = "triangle-list" },
+                .depthStencil = .{ .format = depth_format, .depthWriteEnabled = true, .depthCompare = "less" },
+            });
+            return;
+        }
         const Factors = struct { operation: []const u8 = "add", srcFactor: []const u8, dstFactor: []const u8 };
         const Blend = struct { color: Factors, alpha: Factors };
         const over: Blend = .{
@@ -234,8 +330,8 @@ pub const Renderer = struct {
         };
         entry.value_ptr.* = try js.create(r.gpa, "createRenderPipeline", .{
             .layout = r.pipeline_layout,
-            .vertex = .{ .module = r.shader, .buffers = gpu.vertex_buffers },
-            .fragment = .{ .module = r.shader, .targets = .{.{
+            .vertex = .{ .module = r.shader, .entryPoint = "vertex", .buffers = gpu.vertex_buffers },
+            .fragment = .{ .module = r.shader, .entryPoint = "fragment", .targets = .{.{
                 .format = if (js.canvasIsBgra()) "bgra8unorm-srgb" else "rgba8unorm-srgb",
                 .blend = if (key.blend) @as(?Blend, over) else null,
             }} },
@@ -253,6 +349,7 @@ pub const Renderer = struct {
         const source = run.material;
         const value: Material = if (source) |m| m.* else .{};
         try r.preparePipeline(pipelineKey(run.mirrored, value));
+        if (value.alpha != .blend) try r.preparePipeline(shadowPipelineKey(value));
         if (r.materials.getPtr(source)) |known| {
             known.last_used = r.frame;
             if (std.meta.eql(known.value, value)) return;
@@ -348,7 +445,8 @@ pub const Renderer = struct {
     pub fn renderWithBatches(r: *Renderer, scene: Scene, batches: []const Batch, frame: Frame) RenderError!void {
         const aspect = @as(f32, @floatFromInt(frame.width)) / @as(f32, @floatFromInt(frame.height));
         try scene.validateLighting();
-        const uniforms: gpu.Uniforms = try .init(scene, aspect);
+        const list: shadows.List = try .init(scene);
+        const uniforms: gpu.Uniforms = try .init(scene, aspect, list);
         try r.validateInstances(scene.instances);
         for (batches) |batch| {
             for (batch.runs) |b| {
@@ -361,19 +459,63 @@ pub const Renderer = struct {
         const arranged = try r.arranger.arrange(r.gpa, view, Bounds{ .meshes = &r.meshes }, scene.instances);
         const instances = arranged.instances;
 
+        var cast: [shadows.max_shadows][]const Instance = undefined;
+        var shadow_views: [shadows.max_shadows]View = undefined;
+        for (list.slice(), 0..) |shadow, i| {
+            shadow_views[i] = shadow.camera.view(1) catch return error.InvalidShadow;
+            const found = try r.casters[i].arrange(r.gpa, shadow_views[i], Bounds{ .meshes = &r.meshes }, scene.instances);
+            cast[i] = found.instances[0..found.solid_count];
+        }
+
         try r.resize(frame.width, frame.height);
+        if (list.len > 0) try r.resizeShadowMaps(scene.shadow_map_size, list.len);
 
         r.frame += 1;
         for (batches) |batch| {
             for (batch.runs) |b| try r.prepare(b.run);
         }
-        var used: gpu.RunIterator = .{ .instances = instances };
-        while (used.next()) |run| try r.prepare(run);
+        for ([_][]const Instance{instances} ++ cast, 0..) |group, i| {
+            if (i > list.len) break;
+            var used: gpu.RunIterator = .{ .instances = group };
+            while (used.next()) |run| try r.prepare(run);
+        }
         r.dropUnusedMaterials();
 
         r.stats = .{};
         js.writeBuffer(r.uniforms, 0, std.mem.asBytes(&uniforms));
-        try r.uploadInstances(std.mem.sliceAsBytes(instances));
+        // One buffer holds the visible instances and then those that cast each shadow.
+        var total = instances.len;
+        for (cast[0..list.len]) |group| total += group.len;
+        try r.reserveInstances(total);
+        js.writeBuffer(r.instances, 0, std.mem.sliceAsBytes(instances));
+
+        var base = instances.len;
+        for (list.slice(), 0..) |shadow, i| {
+            const layer = r.shadow_maps.layers[i];
+            js.writeBuffer(layer.uniforms, 0, std.mem.asBytes(&shadow.projection));
+            js.writeBuffer(r.instances, base * @sizeOf(Instance), std.mem.sliceAsBytes(cast[i]));
+            try js.beginPass(r.gpa, .{ .colorAttachments = [0]u32{}, .depthStencilAttachment = .{
+                .view = layer.view,
+                .depthClearValue = 1,
+                .depthLoadOp = "clear",
+                .depthStoreOp = "store",
+            } });
+            js.setBindGroup(0, layer.group);
+            for (batches) |batch| {
+                js.setVertexBuffer(1, batch.instances);
+                for (batch.runs) |b| {
+                    const material: Material = if (b.run.material) |m| m.* else .{};
+                    if (material.alpha == .blend or !shadow_views[i].frustum.overlapsBox(b.bounds)) continue;
+                    r.draw(b.run, shadowPipelineKey(material), 0);
+                }
+            }
+            if (cast[i].len > 0) js.setVertexBuffer(1, r.instances);
+            var runs: gpu.RunIterator = .{ .instances = cast[i] };
+            while (runs.next()) |run| r.draw(run, shadowPipelineKey(if (run.material) |m| m.* else .{}), @intCast(base));
+            js.endPass();
+            base += cast[i].len;
+        }
+        r.stats = .{};
 
         const target = js.canvasView();
         defer js.release(target);
@@ -399,11 +541,11 @@ pub const Renderer = struct {
                 js.setVertexBuffer(1, batch.instances);
                 for (batch.runs) |b| {
                     const run_blends = if (b.run.material) |m| m.alpha == .blend else false;
-                    if (run_blends == blend and view.frustum.overlapsBox(b.bounds)) r.draw(b.run);
+                    if (run_blends == blend and view.frustum.overlapsBox(b.bounds)) r.drawVisible(b.run);
                 }
             }
             if (instances.len > 0) js.setVertexBuffer(1, r.instances);
-            while (blend or runs.next_index < arranged.solid_count) r.draw(runs.next() orelse break);
+            while (blend or runs.next_index < arranged.solid_count) r.drawVisible(runs.next() orelse break);
         }
         js.endPass();
         js.submit();
@@ -425,14 +567,18 @@ pub const Renderer = struct {
         r.depth = .{ .width = width, .height = height, .texture = texture, .view = view };
     }
 
-    fn draw(r: *Renderer, run: gpu.Run) void {
+    fn drawVisible(r: *Renderer, run: gpu.Run) void {
+        r.draw(run, pipelineKey(run.mirrored, if (run.material) |m| m.* else .{}), 0);
+    }
+
+    /// `base` is where the list that `run` counts from starts in the instance buffer.
+    fn draw(r: *Renderer, run: gpu.Run, pipeline: PipelineKey, base: u32) void {
         const mesh = r.meshes.get(run.mesh).?;
-        const material: Material = if (run.material) |m| m.* else .{};
-        js.setPipeline(r.pipelines.get(pipelineKey(run.mirrored, material)).?);
+        js.setPipeline(r.pipelines.get(pipeline).?);
         js.setBindGroup(1, r.materials.getPtr(run.material).?.group);
         js.setVertexBuffer(0, mesh.vertices);
         js.setIndexBuffer(mesh.indices);
-        js.drawIndexed(mesh.index_count, run.count, run.first);
+        js.drawIndexed(mesh.index_count, run.count, base + run.first);
         r.stats.instances += run.count;
         r.stats.draw_calls += 1;
     }
@@ -461,18 +607,17 @@ pub const Renderer = struct {
         }
     }
 
-    fn uploadInstances(r: *Renderer, bytes: []const u8) Allocator.Error!void {
-        if (bytes.len > r.instance_capacity) {
-            const capacity = @max(bytes.len, r.instance_capacity * 2);
-            const buffer = try js.create(r.gpa, "createBuffer", .{
-                .size = capacity,
-                .usage = js.buffer_usage.vertex | js.buffer_usage.copy_dst,
-            });
-            if (r.instances != .none) js.release(r.instances);
-            r.instances = buffer;
-            r.instance_capacity = capacity;
-        }
-        js.writeBuffer(r.instances, 0, bytes);
+    fn reserveInstances(r: *Renderer, count: usize) Allocator.Error!void {
+        const size = count * @sizeOf(Instance);
+        if (size <= r.instance_capacity) return;
+        const capacity = @max(size, r.instance_capacity * 2);
+        const buffer = try js.create(r.gpa, "createBuffer", .{
+            .size = capacity,
+            .usage = js.buffer_usage.vertex | js.buffer_usage.copy_dst,
+        });
+        if (r.instances != .none) js.release(r.instances);
+        r.instances = buffer;
+        r.instance_capacity = capacity;
     }
 
     fn upload(r: *Renderer, usage: u32, bytes: []const u8) Allocator.Error!Handle {

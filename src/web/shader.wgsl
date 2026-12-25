@@ -11,7 +11,14 @@ struct Frame {
     to_light: vec4f,
     light: vec4f,
     point_light_count: u32,
+    light_has_shadow: u32,
+    shadows: array<Shadow, 1>,
     point_lights: array<PointLight, 32>,
+}
+
+struct Shadow {
+    matrix: mat4x4f,
+    texel: f32,
 }
 
 struct PointLight {
@@ -24,6 +31,9 @@ struct PointLight {
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var shadow_maps: texture_depth_2d_array;
+// While drawing a shadow, the light's view.
+@group(0) @binding(0) var<uniform> shadow: Shadow;
 
 // Matches MaterialUniforms in gpu.zig.
 struct Material {
@@ -184,6 +194,55 @@ fn finish(color: vec3f, alpha: f32, world: vec3f) -> vec4f {
     return vec4f(mix(frame.fog_color.rgb, color, exp(-x * x)), alpha);
 }
 
+// See Map in shadows.zig.
+fn shadow_compare(index: u32, pixel: vec2f, depth: f32) -> f32 {
+    let size = f32(textureDimensions(shadow_maps).x);
+    if (!(all(pixel >= vec2f(0.0)) && all(pixel < vec2f(size)))) {
+        return 1.0;
+    }
+    return select(0.0, 1.0, depth <= textureLoad(shadow_maps, vec2u(pixel), index, 0));
+}
+
+fn shadow_visibility(index: u32, position: vec3f, normal: vec3f) -> f32 {
+    let s = frame.shadows[index];
+    let w = (s.matrix * vec4f(position, 1.0)).w;
+    let c = s.matrix * vec4f(position + normal * (1.5 * s.texel * w), 1.0);
+    if (c.w <= 0.0) {
+        return 1.0;
+    }
+    let size = f32(textureDimensions(shadow_maps).x);
+    let p = vec2f(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * size;
+    return shadow_compare(index, floor(p), c.z / c.w);
+}
+
+struct ShadowOut {
+    @builtin(position) position: vec4f,
+    @location(0) alpha: f32,
+    @location(1) uv: vec2f,
+}
+
+@vertex
+fn shadow_vertex(in: VertexIn) -> ShadowOut {
+    var out: ShadowOut;
+    let world = rotate(in.rotation, in.position * in.scale) + in.translation;
+    out.position = shadow.matrix * vec4f(world, 1.0);
+    out.alpha = in.color.a * material.opacity;
+    out.uv = in.uv;
+    return out;
+}
+
+// Only for cutouts; other materials need nothing but their depth.
+@fragment
+fn shadow_fragment(in: ShadowOut) {
+    var alpha = in.alpha;
+    if ((material.textures & COLOR_TEXTURE) != 0u) {
+        alpha *= textureSample(color_texture, color_sampler, in.uv).a;
+    }
+    if (alpha < material.alpha_cutoff) {
+        discard;
+    }
+}
+
 @fragment
 fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     var color = in.color.rgb;
@@ -222,7 +281,11 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     let to_eye = normalize(frame.eye.xyz - in.world * frame.eye.w);
     let brdf = make_brdf(color, metallic, roughness, normal, to_eye);
     var light = reflect_ambient(brdf) * mix(frame.ambient_ground.xyz, frame.ambient.xyz, normal.y * 0.5 + 0.5);
-    light += reflect_light(brdf, frame.to_light.xyz) * frame.light.xyz;
+    var lit = 1.0;
+    if (frame.light_has_shadow != 0u) {
+        lit = shadow_visibility(0u, in.world, normal);
+    }
+    light += reflect_light(brdf, frame.to_light.xyz) * frame.light.xyz * lit;
     for (var i = 0u; i < frame.point_light_count; i++) {
         let l = frame.point_lights[i];
         let offset = l.position - in.world;

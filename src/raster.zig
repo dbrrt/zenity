@@ -12,6 +12,7 @@ const Scene = scene_mod.Scene;
 const Instance = scene_mod.Instance;
 const Framebuffer = @import("Framebuffer.zig");
 const shading = @import("shading.zig");
+const shadows = @import("shadows.zig");
 const Surface = shading.Surface;
 
 pub const RenderError = error{
@@ -19,6 +20,8 @@ pub const RenderError = error{
     InvalidLight,
     /// The density is negative or not finite.
     InvalidFog,
+    /// The area or the map has an unusable size.
+    InvalidShadow,
     /// More than `Scene.max_point_lights`.
     TooManyLights,
     /// A colour is negative or not finite.
@@ -45,12 +48,42 @@ pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderErro
 
     var arranger: Arranger = .{};
     defer arranger.deinit(gpa);
+
+    const list: shadows.List = try .init(scene);
+    const map_len = @as(usize, scene.shadow_map_size) * scene.shadow_map_size;
+    const depths = try gpa.alloc(f32, map_len * list.len);
+    defer gpa.free(depths);
+    var maps: [shadows.max_shadows]shadows.Map = undefined;
+    for (list.slice(), 0..) |shadow, i| {
+        const depth = depths[i * map_len ..][0..map_len];
+        try drawShadow(gpa, scene, shadow, &arranger, depth);
+        maps[i] = .{ .projection = shadow.projection, .size = scene.shadow_map_size, .depth = depth };
+    }
+
     const arranged = try arranger.arrange(gpa, try scene.camera.view(aspect), MeshBounds{}, scene.instances);
 
     fb.clear(scene.background);
-    const lighting: shading.Lighting = .init(scene);
-    for (arranged.instances) |instance| drawInstance(fb, lighting, view_proj, instance);
+    const lighting: shading.Lighting = .init(scene, maps[0..list.len]);
+    const target: Target = .{ .width = fb.width, .height = fb.height, .depth = fb.depth, .pixels = fb.pixels };
+    for (arranged.instances) |instance| drawInstance(target, lighting, view_proj, instance);
 }
+
+/// Draws the depth of everything that `shadow`'s light sees into `depth`.
+fn drawShadow(gpa: std.mem.Allocator, scene: Scene, shadow: shadows.Shadow, arranger: *Arranger, depth: []f32) RenderError!void {
+    @memset(depth, 1);
+    const target: Target = .{ .width = scene.shadow_map_size, .height = scene.shadow_map_size, .depth = depth, .pixels = null };
+    const view = shadow.camera.view(1) catch return error.InvalidShadow;
+    const casters = try arranger.arrange(gpa, view, MeshBounds{}, scene.instances);
+    for (casters.instances[0..casters.solid_count]) |instance| drawInstance(target, null, shadow.projection.matrix, instance);
+}
+
+/// What to draw to. Without `pixels`, only depth is drawn, for shadows.
+const Target = struct {
+    width: u32,
+    height: u32,
+    depth: []f32,
+    pixels: ?[]Framebuffer.Pixel,
+};
 
 const MeshBounds = struct {
     pub fn get(_: MeshBounds, mesh: *const scene_mod.Mesh) @import("geometry.zig").Sphere {
@@ -127,9 +160,9 @@ const ClipVertex = struct {
 };
 
 /// How to colour the triangles of one instance.
-const Paint = struct { lighting: shading.Lighting, material: scene_mod.Material, tint: Vec3 };
+const Paint = struct { lighting: ?shading.Lighting, material: scene_mod.Material, tint: Vec3 };
 
-fn drawInstance(fb: *Framebuffer, lighting: shading.Lighting, view_proj: Mat4, instance: Instance) void {
+fn drawInstance(target: Target, lighting: ?shading.Lighting, view_proj: Mat4, instance: Instance) void {
     const model = instance.transform.matrix();
     const mvp = view_proj.mul(model);
     const normals: NormalMatrix = .init(model);
@@ -154,7 +187,7 @@ fn drawInstance(fb: *Framebuffer, lighting: shading.Lighting, view_proj: Mat4, i
         const polygon = clip(corners, &buffer);
         if (polygon.len < 3) continue;
         for (1..polygon.len - 1) |i| {
-            fillTriangle(fb, paint, .{ polygon[0], polygon[i], polygon[i + 1] });
+            fillTriangle(target, paint, .{ polygon[0], polygon[i], polygon[i + 1] });
         }
     }
 }
@@ -234,15 +267,15 @@ const Edge = struct {
     }
 };
 
-fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
+fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
     // Counter-clockwise in Y-up space is anticlockwise on screen; swap to make edges positive.
     var v = [3]ClipVertex{ corners[0], corners[2], corners[1] };
     var p: [3]Point = undefined;
-    for (&p, v) |*point, corner| point.* = .fromClip(corner.position, fb.width, fb.height);
+    for (&p, v) |*point, corner| point.* = .fromClip(corner.position, target.width, target.height);
 
     var area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x);
     const front = area > 0;
-    if (area == 0 or !(front or paint.material.double_sided)) return;
+    if (area == 0 or !(front or paint.material.double_sided or target.pixels == null)) return;
     if (!front) {
         std.mem.swap(ClipVertex, &v[1], &v[2]);
         std.mem.swap(Point, &p[1], &p[2]);
@@ -251,8 +284,8 @@ fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
 
     const x0: usize = @intCast(@max(0, @divFloor(@min(p[0].x, p[1].x, p[2].x), subpixels)));
     const y0: usize = @intCast(@max(0, @divFloor(@min(p[0].y, p[1].y, p[2].y), subpixels)));
-    const x1: usize = @intCast(std.math.clamp(@divFloor(@max(p[0].x, p[1].x, p[2].x), subpixels) + 1, 0, fb.width));
-    const y1: usize = @intCast(std.math.clamp(@divFloor(@max(p[0].y, p[1].y, p[2].y), subpixels) + 1, 0, fb.height));
+    const x1: usize = @intCast(std.math.clamp(@divFloor(@max(p[0].x, p[1].x, p[2].x), subpixels) + 1, 0, target.width));
+    const y1: usize = @intCast(std.math.clamp(@divFloor(@max(p[0].y, p[1].y, p[2].y), subpixels) + 1, 0, target.height));
 
     const start: Point = .{
         .x = @as(i64, @intCast(x0)) * subpixels + subpixels / 2,
@@ -297,14 +330,17 @@ fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
     while (y < y1) : (y += 1) {
         var e = [3]i64{ edges[0].row, edges[1].row, edges[2].row };
         var x = x0;
-        while (x < x1) : (x += 1) {
+        columns: while (x < x1) : ({
+            x += 1;
+            for (&e, edges) |*value, edge| value.* -= edge.dy * subpixels;
+        }) {
             if (edges[0].covers(e[0]) and edges[1].covers(e[1]) and edges[2].covers(e[2])) {
                 const a = @as(f64, @floatFromInt(e[0])) * inv_area;
                 const b = @as(f64, @floatFromInt(e[1])) * inv_area;
                 const c = @as(f64, @floatFromInt(e[2])) * inv_area;
                 const depth: f32 = @floatCast(a * z[0] + b * z[1] + c * z[2]);
-                const i = y * fb.width + x;
-                if (depth < fb.depth[i]) {
+                const i = y * target.width + x;
+                if (depth < target.depth[i]) {
                     const w: f32 = @floatCast(1 / (a * inv_w[0] + b * inv_w[1] + c * inv_w[2]));
                     const varyings = (over_w[0] * splat(@floatCast(a)) +
                         over_w[1] * splat(@floatCast(b)) +
@@ -317,18 +353,21 @@ fn fillTriangle(fb: *Framebuffer, paint: Paint, corners: [3]ClipVertex) void {
                         .along_u = along[0],
                         .along_v = along[1],
                     };
-                    if (shading.shade(paint.lighting, paint.material, paint.tint, surface, footprint, front)) |color| {
+                    const pixels = target.pixels orelse {
+                        if (shading.alphaAt(paint.material, surface, footprint) != null) target.depth[i] = depth;
+                        continue :columns;
+                    };
+                    if (shading.shade(paint.lighting.?, paint.material, paint.tint, surface, footprint, front)) |color| {
                         if (paint.material.alpha == .blend) {
-                            const behind = Framebuffer.decode(fb.pixels[i]);
-                            fb.pixels[i] = Framebuffer.encode(behind.lerp(color.xyz(), color.w));
+                            const behind = Framebuffer.decode(pixels[i]);
+                            pixels[i] = Framebuffer.encode(behind.lerp(color.xyz(), color.w));
                         } else {
-                            fb.depth[i] = depth;
-                            fb.pixels[i] = Framebuffer.encode(color.xyz());
+                            target.depth[i] = depth;
+                            pixels[i] = Framebuffer.encode(color.xyz());
                         }
                     }
                 }
             }
-            for (&e, edges) |*value, edge| value.* -= edge.dy * subpixels;
         }
         for (&edges) |*edge| edge.row += edge.dx * subpixels;
     }
@@ -888,6 +927,54 @@ test "fog hides distant objects, but not the background" {
     };
 }
 
+/// Looking straight down at the ground, with light from the left at 45 degrees.
+fn shadowScene(instances: []const Instance) Scene {
+    return .{
+        .camera = .{ .position = .init(0, 10, 0), .up = .init(0, 0, -1), .orthographic_height = 8 },
+        .ambient = .init(0.1, 0.1, 0.1),
+        .light = .{ .direction = .init(1, -1, 0), .color = .init(0.9, 0.9, 0.9), .shadow = .{ .size = 12 } },
+        .shadow_map_size = 256,
+        .instances = instances,
+    };
+}
+
+test "objects cast shadows on others, and lit surfaces do not shadow themselves" {
+    const ground: Instance = .{ .mesh = &meshes.plane, .transform = .{ .scale = .init(8, 1, 8) } };
+    // Its shadow falls two units to the right.
+    const roof: Instance = .{ .mesh = &meshes.plane, .color = red, .transform = .{ .translation = .init(-1, 2, 0) } };
+    var fb = try renderTest(80, shadowScene(&.{ ground, roof }));
+    defer fb.deinit(testing.allocator);
+    const lit = 0.1 + 0.9 * @sqrt(0.5);
+    for (0..80) |y| for (0..80) |x| {
+        const px = (@as(f32, @floatFromInt(x)) + 0.5) / 10 - 4;
+        const pz = (@as(f32, @floatFromInt(y)) + 0.5) / 10 - 4;
+        // The edge of the shadow is as coarse as the map.
+        const from_edge = @max(@abs(px - 1), @abs(pz)) - 0.5;
+        if (@abs(from_edge) < 0.06) continue;
+        const on_roof = @abs(px + 1) < 0.5 and @abs(pz) < 0.5;
+        const expected: Vec3 = if (from_edge < 0) .init(0.1, 0.1, 0.1) else if (on_roof) .init(lit, 0, 0) else .init(lit, lit, lit);
+        try expectPixel(fb, @intCast(x), @intCast(y), expected);
+    };
+}
+
+test "shadows come from outside the view, through cutouts, and not from glass" {
+    const ground: Instance = .{ .mesh = &meshes.plane, .transform = .{ .scale = .init(8, 1, 8) } };
+    const holes: Texture = .{ .width = 1, .height = 2, .filter = .nearest, .pixels = &.{ .{ 0, 0, 0, 0 }, .{ 255, 255, 255, 255 } } };
+    const materials = [_]scene_mod.Material{
+        .{},
+        .{ .color_texture = &holes, .alpha = .{ .cutout = 0.5 } },
+        .{ .alpha = .blend, .opacity = 0.5 },
+    };
+    for (materials, [_][2]bool{ .{ true, true }, .{ false, true }, .{ false, false } }) |material, dark| {
+        const roof: Instance = .{ .mesh = &meshes.plane, .material = &material, .transform = .{ .translation = .init(-5, 6, 0), .scale = .init(1, 1, 2) } };
+        var fb = try renderTest(80, shadowScene(&.{ ground, roof }));
+        defer fb.deinit(testing.allocator);
+        for ([_]u32{ 35, 45 }, dark) |y, is_dark| {
+            try testing.expectEqual(is_dark, fb.pixel(50, y)[0] < 100);
+        }
+    }
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },
@@ -903,7 +990,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     const inf = std.math.inf(f32);
     const ok: Scene = .{ .camera = front_camera, .background = red };
 
-    var cases: [21]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
+    var cases: [23]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
     cases[0][0].camera.target = ok.camera.position;
     cases[1][0].camera.up = .init(0, 0, 2);
     cases[2][0].camera.near = 0;
@@ -946,6 +1033,11 @@ test "invalid scenes are refused and leave the image unchanged" {
 
     cases[20] = .{ ok, error.InvalidFog };
     cases[20][0].fog = .{ .color = red, .density = -1 };
+
+    cases[21] = .{ ok, error.InvalidShadow };
+    cases[21][0].shadow_map_size = 0;
+    cases[22] = .{ ok, error.InvalidShadow };
+    cases[22][0].light = .{ .direction = .one, .shadow = .{ .size = nan } };
 
     var fb: Framebuffer = try .init(testing.allocator, 4, 4);
     defer fb.deinit(testing.allocator);

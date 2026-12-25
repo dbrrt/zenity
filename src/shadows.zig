@@ -1,0 +1,113 @@
+//! Which parts of a scene the light reaches. Each shadow is an image of the scene's depth as seen
+//! from its light. shader.wgsl has a copy of `Map.visibility`.
+
+const std = @import("std");
+const math = @import("math.zig");
+const Vec3 = math.Vec3;
+const scene_mod = @import("scene.zig");
+const Camera = scene_mod.Camera;
+const Scene = scene_mod.Scene;
+
+pub const max_shadows = 1;
+
+/// How a light sees the scene. Matches `Shadow` in shader.wgsl.
+pub const Projection = extern struct {
+    /// From the scene to the light's view.
+    matrix: math.Mat4,
+    /// The size of a map pixel in the scene, at a distance of 1 if there is perspective.
+    texel: f32,
+    padding: [3]u32 = @splat(0),
+};
+
+pub const Shadow = struct {
+    camera: Camera,
+    projection: Projection,
+};
+
+/// The shadows of a scene that has passed `validateLighting`.
+pub const List = struct {
+    items: [max_shadows]Shadow = undefined,
+    len: usize = 0,
+
+    pub fn init(scene: Scene) error{InvalidShadow}!List {
+        var list: List = .{};
+        if (scene.light) |light| if (light.shadow) |shadow| {
+            const forward = light.direction.normalize();
+            try list.add(scene, .{
+                .position = shadow.center,
+                .target = shadow.center.add(forward),
+                .up = forward.perpendicular(),
+                .orthographic_height = shadow.size,
+                // Reaches far enough to include tall objects outside the area.
+                .near = -2 * shadow.size,
+                .far = 2 * shadow.size,
+            }, shadow.size);
+        };
+        return list;
+    }
+
+    fn add(list: *List, scene: Scene, camera: Camera, view_size: f32) error{InvalidShadow}!void {
+        list.items[list.len] = .{
+            .camera = camera,
+            .projection = .{
+                .matrix = camera.viewProjection(1) catch return error.InvalidShadow,
+                .texel = view_size / @as(f32, @floatFromInt(scene.shadow_map_size)),
+            },
+        };
+        list.len += 1;
+    }
+
+    pub fn slice(list: *const List) []const Shadow {
+        return list.items[0..list.len];
+    }
+};
+
+/// A finished depth image.
+pub const Map = struct {
+    projection: Projection,
+    size: u32,
+    /// Row by row from the top left.
+    depth: []const f32,
+
+    /// The share of the light that reaches a point, from 0 to 1.
+    pub fn visibility(m: Map, position: Vec3, normal: Vec3) f32 {
+        const p = m.projection;
+        const w = p.matrix.mulVec(.init(position.x, position.y, position.z, 1)).w;
+        // Moving off the surface keeps it from shadowing itself where the map is coarse.
+        const moved = position.add(normal.scale(1.5 * p.texel * w));
+        const c = p.matrix.mulVec(.init(moved.x, moved.y, moved.z, 1));
+        if (c.w <= 0) return 1;
+        const size: f32 = @floatFromInt(m.size);
+        const x = (c.x / c.w * 0.5 + 0.5) * size;
+        const y = (0.5 - c.y / c.w * 0.5) * size;
+        return m.compare(@floor(x), @floor(y), c.z / c.w);
+    }
+
+    /// 1 if nothing in this map pixel is nearer to the light. Outside the map there is no shadow.
+    fn compare(m: Map, x: f32, y: f32, depth: f32) f32 {
+        const size: f32 = @floatFromInt(m.size);
+        if (!(x >= 0 and y >= 0 and x < size and y < size)) return 1;
+        const stored = m.depth[@as(usize, @intFromFloat(y)) * m.size + @as(usize, @intFromFloat(x))];
+        return if (depth <= stored) 1 else 0;
+    }
+};
+
+test "a map pixel is lit up to its depth, and outside the map all is lit" {
+    const scene: Scene = .{
+        .camera = .{ .position = .init(0, 0, 1) },
+        .shadow_map_size = 2,
+        .light = .{ .direction = .init(0, -1, 0), .shadow = .{ .size = 2 } },
+    };
+    const list: List = try .init(scene);
+    // A roof at height 1 over a quarter of the area. Depth runs from height 4 down to -4.
+    const depth = (4.0 - 1.0) / 8.0;
+    const map: Map = .{ .projection = list.items[0].projection, .size = 2, .depth = &.{ depth, 1, 1, 1 } };
+    const up: Vec3 = .init(0, 1, 0);
+    var dark: usize = 0;
+    for ([_]Vec3{ .init(-0.5, 0, -0.5), .init(0.5, 0, -0.5), .init(-0.5, 0, 0.5), .init(0.5, 0, 0.5) }) |p| {
+        if (map.visibility(p.add(.init(0, -2, 0)), up) == 0) dark += 1;
+        try std.testing.expectEqual(1, map.visibility(p.add(.init(0, 1, 0)), up));
+        try std.testing.expectEqual(1, map.visibility(p.scale(5), up));
+    }
+    try std.testing.expectEqual(1, dark);
+}

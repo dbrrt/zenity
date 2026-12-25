@@ -250,6 +250,14 @@ pub const DirectionalLight = struct {
     /// The direction the light travels in.
     direction: Vec3,
     color: Vec3 = .one,
+    /// Makes objects cast shadows. Blended objects never do.
+    shadow: ?Shadow = null,
+
+    /// The cube-shaped area that has shadows. The smaller it is, the sharper they are.
+    pub const Shadow = struct {
+        center: Vec3 = .zero,
+        size: f32 = 20,
+    };
 };
 
 /// Shines from a point, in every direction or within a cone.
@@ -311,6 +319,7 @@ pub const Fog = struct {
 
 pub const Scene = struct {
     pub const max_point_lights = 32;
+    pub const max_shadow_map_size = 8192;
 
     camera: Camera,
     light: ?DirectionalLight = null,
@@ -322,10 +331,12 @@ pub const Scene = struct {
     ambient_ground: ?Vec3 = null,
     background: Vec3 = .zero,
     fog: ?Fog = null,
+    /// Width and height in pixels of the image behind each shadow.
+    shadow_map_size: u32 = 1024,
     instances: []const Instance = &.{},
 
     /// Checks everything except the camera and the instances.
-    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidFog, InvalidLight, TooManyLights }!void {
+    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidFog, InvalidLight, InvalidShadow, TooManyLights }!void {
         if (scene.point_lights.len > max_point_lights) return error.TooManyLights;
         for (scene.point_lights) |l| try l.validate();
         try validateColor(scene.ambient);
@@ -335,7 +346,11 @@ pub const Scene = struct {
             try validateColor(f.color);
             if (!(f.density >= 0 and std.math.isFinite(f.density))) return error.InvalidFog;
         }
+        if (scene.shadow_map_size == 0 or scene.shadow_map_size > max_shadow_map_size) return error.InvalidShadow;
         const light = scene.light orelse return;
+        if (light.shadow) |s| {
+            if (!s.center.isFinite() or !(s.size > 0 and std.math.isFinite(s.size))) return error.InvalidShadow;
+        }
         if (!light.direction.isFinite() or light.direction.maxAbs() == 0) return error.InvalidLight;
         try validateColor(light.color);
     }

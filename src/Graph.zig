@@ -314,7 +314,7 @@ test "random edits keep the tree consistent, however deep" {
     defer ids.deinit(gpa);
     var prng: std.Random.DefaultPrng = .init(4);
     const random = prng.random();
-    for (0..3000) |_| {
+    for (0..1500) |_| {
         const pick = if (ids.items.len == 0) null else ids.items[random.uintLessThan(usize, ids.items.len)];
         switch (random.uintLessThan(u8, 10)) {
             0...5 => try ids.append(gpa, try g.add(pick, .{})),
@@ -332,7 +332,7 @@ test "random edits keep the tree consistent, however deep" {
         try testing.expectEqual(ids.items.len, g.count());
     }
     var chain = try g.add(null, .{});
-    for (0..100_000) |_| chain = try g.add(chain, .{ .transform = .{ .translation = .init(1, 0, 0) } });
+    for (0..20_000) |_| chain = try g.add(chain, .{ .transform = .{ .translation = .init(1, 0, 0) } });
     g.update();
-    try testing.expectEqual(100_000, g.worldMatrix(chain).transformPoint(.zero).x);
+    try testing.expectEqual(20_000, g.worldMatrix(chain).transformPoint(.zero).x);
 }

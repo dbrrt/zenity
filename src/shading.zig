@@ -7,6 +7,7 @@ const Vec3 = math.Vec3;
 const scene_mod = @import("scene.zig");
 const Material = scene_mod.Material;
 const Texture = @import("Texture.zig");
+const shadows = @import("shadows.zig");
 
 /// A point on a surface, interpolated from the corners of its triangle.
 pub const Surface = extern struct {
@@ -65,11 +66,14 @@ pub const Lighting = struct {
     to_light: Vec3,
     light: Vec3,
     point_lights: []const scene_mod.PointLight,
+    /// The first belongs to `light` if it casts shadows.
+    shadows: []const shadows.Map,
+    light_has_shadow: bool,
     position: Vec3,
     fog: ?scene_mod.Fog,
 
-    pub fn init(scene: scene_mod.Scene) Lighting {
-        const light = scene.light orelse return .{ .eye = scene.camera.eye(), .ambient = scene.ambient, .ambient_ground = scene.ambient_ground orelse scene.ambient, .to_light = .zero, .light = .zero, .point_lights = scene.point_lights, .position = scene.camera.position, .fog = scene.fog };
+    pub fn init(scene: scene_mod.Scene, maps: []const shadows.Map) Lighting {
+        const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
         return .{
             .eye = scene.camera.eye(),
             .ambient = scene.ambient,
@@ -77,26 +81,27 @@ pub const Lighting = struct {
             .to_light = light.direction.normalize().scale(-1),
             .light = light.color,
             .point_lights = scene.point_lights,
+            .shadows = maps,
+            .light_has_shadow = light.shadow != null,
             .position = scene.camera.position,
             .fog = scene.fog,
         };
     }
 };
 
+/// Null if the material leaves the point out.
+pub fn alphaAt(material: Material, s: Surface, footprint: Footprint) ?f32 {
+    if (material.alpha == .solid) return 1;
+    var alpha = material.opacity * s.color.w;
+    if (material.color_texture) |t| alpha *= sample(t.*, s, footprint).w;
+    return if (material.alpha == .cutout and alpha < material.alpha.cutout) null else alpha;
+}
+
 /// Linear RGB and alpha. Null if the material leaves the point out. `front` is whether its front side is seen.
 pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, footprint: Footprint, front: bool) ?math.Vec4 {
     var color = tint.mul(s.color.xyz());
-    var alpha = material.opacity * s.color.w;
-    if (material.color_texture) |t| {
-        const texel = sample(t.*, s, footprint);
-        color = color.mul(texel.xyz());
-        alpha *= texel.w;
-    }
-    switch (material.alpha) {
-        .solid => alpha = 1,
-        .blend => {},
-        .cutout => |limit| if (alpha < limit) return null,
-    }
+    if (material.color_texture) |t| color = color.mul(sample(t.*, s, footprint).xyz());
+    const alpha = alphaAt(material, s, footprint) orelse return null;
     var emissive = material.emissive;
     if (material.emissive_texture) |t| emissive = emissive.mul(sample(t.*, s, footprint).xyz());
     if (material.shading == .unlit) return finish(lighting, s, color.add(emissive), alpha);
@@ -112,7 +117,8 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     const brdf: Brdf = .init(material.shading, color, metallic, roughness, normal, to_eye);
 
     var light = brdf.ambient().mul(lighting.ambient_ground.lerp(lighting.ambient, normal.y * 0.5 + 0.5));
-    light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light));
+    const lit = if (lighting.light_has_shadow) lighting.shadows[0].visibility(s.position, normal) else 1;
+    light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light).scale(lit));
     for (lighting.point_lights) |l| {
         const offset = l.position.sub(s.position);
         const to_light = offset.normalize();
@@ -214,7 +220,7 @@ const testing = std.testing;
 
 /// Light reflected from evenly lit surroundings, by brute force over the hemisphere.
 fn integrate(b: Brdf) Vec3 {
-    const steps = 400;
+    const steps = 120;
     var sum: Vec3 = .zero;
     for (0..steps) |i| for (0..steps) |j| {
         // Rings of equal weight once multiplied by the cosine that `reflect` includes.

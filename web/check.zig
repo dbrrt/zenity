@@ -194,6 +194,22 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
     } } },
     .{ .name = "sky and ground light", .scene = .{ .camera = camera, .ambient = .init(0.4, 0.6, 0.9), .ambient_ground = .init(0.3, 0.2, 0.1), .instances = &room } },
     .{ .name = "fog", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .background = background, .fog = .{ .color = background, .density = 0.15 }, .instances = &room } },
+    .{
+        .name = "directional shadow",
+        .scene = .{
+            .camera = camera,
+            .light = .{ .direction = .init(-0.5, -1, -0.7), .color = .init(0.95, 0.9, 0.8), .shadow = .{ .size = 8 } },
+            .ambient = ambient,
+            .background = background,
+            .shadow_map_size = 512,
+            .instances = &(room ++ [_]Instance{
+                .{ .mesh = &cube, .material = &cut_material, .transform = .{ .translation = .init(1.6, 1.4, 0.2), .rotation = tilt } },
+                .{ .mesh = &cube, .material = &glass, .transform = .{ .translation = .init(-0.4, 0.5, 1.5) } },
+                // Out of view.
+                .{ .mesh = &cube, .transform = .{ .translation = .init(2, 4, 3.5) } },
+            }),
+        },
+    },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,

@@ -79,5 +79,6 @@ test {
     _ = png;
     _ = raster;
     _ = @import("shading.zig");
+    _ = @import("shadows.zig");
     _ = gpu;
 }
