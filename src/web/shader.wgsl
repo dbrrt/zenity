@@ -174,13 +174,6 @@ fn ambient_specular(b: Brdf) -> vec3f {
     return b.specular * (-1.04 * a004 + r.z) + vec3f(1.04 * a004 + r.w);
 }
 
-fn reflect_ambient(b: Brdf) -> vec3f {
-    if (!b.physical) {
-        return b.diffuse;
-    }
-    return b.diffuse + ambient_specular(b);
-}
-
 // See bendNormal and alongUv in shading.zig. Neighbouring pixels stand in for the corners.
 fn bend_normal(normal: vec3f, world: vec3f, uv: vec2f) -> vec3f {
     let texel = textureSample(normal_texture, normal_sampler, uv).xyz * 2.0 - 1.0;
@@ -270,6 +263,16 @@ fn environment_uv(d: vec3f) -> vec2f {
     return vec2f(atan2(t.x, -t.z) / 6.283185307 + 0.5, acos(clamp(t.y, -1.0, 1.0)) / 3.141592654);
 }
 
+// See shading.zig.
+fn mirrored(b: Brdf) -> vec3f {
+    if (frame.sky_lights == 0u) {
+        return ambient_light(b.normal);
+    }
+    let uv = environment_uv(normalize(reflect(-b.to_eye, b.normal)));
+    let lod = b.roughness * f32(textureNumLevels(environment) - 1u);
+    return textureSampleLevel(environment, environment_sampler, uv, lod).rgb * frame.sky_intensity;
+}
+
 struct SkyOut {
     @builtin(position) position: vec4f,
     @location(0) direction: vec3f,
@@ -356,7 +359,10 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     normal *= select(-1.0, 1.0, front);
     let to_eye = normalize(frame.eye.xyz - in.world * frame.eye.w);
     let brdf = make_brdf(color, metallic, roughness, normal, to_eye);
-    var light = reflect_ambient(brdf) * ambient_light(normal);
+    var light = brdf.diffuse * ambient_light(normal);
+    if (brdf.physical) {
+        light += ambient_specular(brdf) * mirrored(brdf);
+    }
     var lit = 1.0;
     if (frame.light_has_shadow != 0u) {
         lit = shadow_visibility(0u, in.world, normal);

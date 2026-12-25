@@ -40,7 +40,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 028 | Shadows from spot lights | yes |
 | 029 | Sky backgrounds from panoramic images | yes |
 | 030 | Ambient light from panoramic images | yes |
-| 031 | Reflections of panoramic images | |
+| 031 | Reflections of panoramic images | yes |
 | **Image quality and drawing aids** | | |
 | 032 | Antialiasing | |
 | 033 | High dynamic range, exposure and tone mapping | |

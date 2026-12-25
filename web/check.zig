@@ -241,6 +241,9 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .instances = &(room ++ [_]Instance{.{ .mesh = &cube, .material = &glass, .transform = .{ .translation = .init(-0.4, 1.5, 1.5) } }}),
     } },
     .{ .name = "sky light", .scene = .{ .camera = camera, .surroundings = .{ .map = &surroundings, .rotation = 2 }, .instances = &room } },
+    .{ .name = "reflections", .scene = .{ .camera = camera, .surroundings = .{ .map = &surroundings, .rotation = 2 }, .instances = &(physical_spheres ++ [_]Instance{
+        .{ .mesh = &sphere, .material = &.{ .shading = .physical, .metallic = 1, .roughness = 0 }, .transform = .{ .translation = .init(-1.2, 0, 0.5) } },
+    }) } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,

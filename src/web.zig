@@ -310,15 +310,19 @@ pub const Renderer = struct {
     fn createEnvironment(gpa: Allocator, e: Environment) Allocator.Error!GpuTexture {
         const handle = try js.create(gpa, "createTexture", .{
             .size = .{ e.width, e.height },
+            .mipLevelCount = e.levels,
             .format = "rgba16float",
             .usage = js.texture_usage.texture_binding | js.texture_usage.copy_dst,
         });
         errdefer js.release(handle);
-        try js.writeTexture(gpa, .{
-            .to = .{ .texture = handle },
-            .layout = .{ .bytesPerRow = e.width * @sizeOf([4]f16) },
-            .size = .{ e.width, e.height },
-        }, std.mem.sliceAsBytes(e.pixels));
+        for (0..e.levels) |i| {
+            const level = e.level(@intCast(i));
+            try js.writeTexture(gpa, .{
+                .to = .{ .texture = handle, .mipLevel = i },
+                .layout = .{ .bytesPerRow = level.width * @sizeOf([4]f16) },
+                .size = .{ level.width, level.height },
+            }, std.mem.sliceAsBytes(e.pixels[level.start..][0 .. @as(usize, level.width) * level.height]));
+        }
         return .{ .texture = handle, .view = try js.createView(gpa, handle, .{}) };
     }
 

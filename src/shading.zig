@@ -106,9 +106,18 @@ fn ambientLight(lighting: Lighting, normal: Vec3) Vec3 {
     return lighting.ambient_ground.lerp(lighting.ambient, normal.y * 0.5 + 0.5);
 }
 
+/// The ambient light that arrives from the mirrored direction.
+fn mirrored(lighting: Lighting, b: Brdf) Vec3 {
+    if (lighting.surroundings) |s| if (s.lights) {
+        const d = b.normal.scale(2 * b.normal.dot(b.to_eye)).sub(b.to_eye).normalize();
+        return s.map.sample(turn(s, d), b.roughness).scale(s.intensity);
+    };
+    return ambientLight(lighting, b.normal);
+}
+
 /// The colour of the surroundings in direction `d`.
 pub fn sky(s: scene_mod.Surroundings, d: Vec3) Vec3 {
-    return s.map.sample(turn(s, d.normalize())).scale(s.intensity);
+    return s.map.sample(turn(s, d.normalize()), 0).scale(s.intensity);
 }
 
 /// From the scene to the image.
@@ -137,7 +146,8 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     const normal = bendNormal(material, s.normal.normalize(), s, footprint).scale(if (front) 1 else -1);
     const brdf: Brdf = .init(material.shading, color, metallic, roughness, normal, to_eye);
 
-    var light = brdf.ambient().mul(ambientLight(lighting, normal));
+    var light = brdf.diffuse.mul(ambientLight(lighting, normal));
+    if (material.shading == .physical) light = light.add(brdf.ambientSpecular().mul(mirrored(lighting, brdf)));
     const lit = if (lighting.light_has_shadow) lighting.shadows[0].visibility(s.position, normal) else 1;
     light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light).scale(lit));
     for (lighting.point_lights, lighting.shadow_of_point_light[0..lighting.point_lights.len]) |l, shadow| {
