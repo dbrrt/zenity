@@ -24,7 +24,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 012 | Textures on the CPU: coordinates, filtering, wrapping | yes |
 | 013 | Textures in the browser | yes |
 | 014 | Mipmaps | yes |
-| 015 | PNG decoding | |
+| 015 | PNG decoding | yes |
 | 016 | Vertex colours | |
 | 017 | Unlit and emissive materials | |
 | 018 | Double-sided and cutout materials | |

@@ -35,6 +35,7 @@ pub const shapes = @import("shapes.zig");
 pub const mesh_tools = @import("mesh_tools.zig");
 
 pub const Framebuffer = @import("Framebuffer.zig");
+pub const Image = @import("Image.zig");
 pub const png = @import("png.zig");
 
 const raster = @import("raster.zig");
@@ -52,6 +53,7 @@ comptime {
         _ = &Framebuffer.init;
         _ = &Framebuffer.deinit;
         _ = &png.write;
+        _ = &png.decode;
         _ = &web.Renderer.render;
         _ = &web.Renderer.addMesh;
         _ = &web.Renderer.removeMesh;
