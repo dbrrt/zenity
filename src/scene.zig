@@ -7,6 +7,7 @@ const Mat4 = math.Mat4;
 const Quat = math.Quat;
 const geometry = @import("geometry.zig");
 const Texture = @import("Texture.zig");
+const Environment = @import("Environment.zig");
 
 /// Tightly packed so that a vertex slice can be uploaded to a GPU as it is.
 pub const Vertex = extern struct {
@@ -223,6 +224,16 @@ pub const Camera = struct {
         };
     }
 
+    /// Turns a position on screen, from -1 to 1 rightwards and upwards, into a direction in the
+    /// scene: the sum of the first two weighted by it and the third. Not of length 1.
+    pub fn rays(c: Camera, aspect: f32) [3]Vec3 {
+        const forward = c.target.sub(c.position).normalize();
+        if (c.orthographic_height != null) return .{ .zero, .zero, forward };
+        const right = forward.cross(c.up.normalize()).normalize();
+        const half = @tan(c.fov_y / 2);
+        return .{ right.scale(half * aspect), right.cross(forward).scale(half), forward };
+    }
+
     pub fn viewProjection(c: Camera, aspect: f32) error{InvalidCamera}!Mat4 {
         // Written so that NaN fails every comparison.
         const range_ok = c.near < c.far and std.math.isFinite(c.near) and std.math.isFinite(c.far);
@@ -319,6 +330,15 @@ pub const Fog = struct {
     }
 };
 
+/// Surroundings that are too far away to move closer to.
+pub const Surroundings = struct {
+    map: *const Environment,
+    /// Multiplies the brightness.
+    intensity: f32 = 1,
+    /// Turns the image about the Y axis, in radians, counter-clockwise seen from above.
+    rotation: f32 = 0,
+};
+
 pub const Scene = struct {
     pub const max_point_lights = 32;
     pub const max_spot_shadows = 4;
@@ -333,6 +353,8 @@ pub const Scene = struct {
     /// up. Others get a mix.
     ambient_ground: ?Vec3 = null,
     background: Vec3 = .zero,
+    /// Covers the background. Without perspective, only the colour straight ahead is seen.
+    surroundings: ?Surroundings = null,
     fog: ?Fog = null,
     /// Width and height in pixels of the image behind each shadow.
     shadow_map_size: u32 = 1024,
@@ -342,7 +364,10 @@ pub const Scene = struct {
     instances: []const Instance = &.{},
 
     /// Checks everything except the camera and the instances.
-    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidFog, InvalidLight, InvalidShadow, TooManyLights }!void {
+    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidEnvironment, InvalidFog, InvalidLight, InvalidShadow, TooManyLights }!void {
+        if (scene.surroundings) |s| {
+            if (!(s.intensity >= 0 and std.math.isFinite(s.intensity) and std.math.isFinite(s.rotation))) return error.InvalidEnvironment;
+        }
         if (scene.point_lights.len > max_point_lights) return error.TooManyLights;
         var spot_shadows: usize = 0;
         for (scene.point_lights) |l| {

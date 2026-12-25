@@ -6,6 +6,13 @@ struct Frame {
     position: vec3f,
     fog_density: f32,
     fog_color: vec4f,
+    // Camera.rays in scene.zig.
+    ray_right: vec3f,
+    sky_intensity: f32,
+    ray_up: vec3f,
+    sky_sin: f32,
+    ray_forward: vec3f,
+    sky_cos: f32,
     ambient: vec4f,
     ambient_ground: vec4f,
     to_light: vec4f,
@@ -35,6 +42,8 @@ struct PointLight {
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_maps: texture_depth_2d_array;
+@group(0) @binding(2) var environment_sampler: sampler;
+@group(0) @binding(3) var environment: texture_2d<f32>;
 // While drawing a shadow, the light's view.
 @group(0) @binding(0) var<uniform> shadow: Shadow;
 
@@ -231,6 +240,33 @@ fn shadow_visibility(index: u32, position: vec3f, normal: vec3f) -> f32 {
         }
     }
     return sum / (4.0 * r * r);
+}
+
+// See Environment.directionToUv, and turn in shading.zig.
+fn environment_uv(d: vec3f) -> vec2f {
+    let t = vec3f(d.x * frame.sky_cos - d.z * frame.sky_sin, d.y, d.x * frame.sky_sin + d.z * frame.sky_cos);
+    return vec2f(atan2(t.x, -t.z) / 6.283185307 + 0.5, acos(clamp(t.y, -1.0, 1.0)) / 3.141592654);
+}
+
+struct SkyOut {
+    @builtin(position) position: vec4f,
+    @location(0) direction: vec3f,
+}
+
+// One triangle that covers the view, at the greatest depth.
+@vertex
+fn sky_vertex(@builtin(vertex_index) i: u32) -> SkyOut {
+    let p = vec2f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0);
+    var out: SkyOut;
+    out.position = vec4f(p, 1.0, 1.0);
+    out.direction = frame.ray_right * p.x + frame.ray_up * p.y + frame.ray_forward;
+    return out;
+}
+
+@fragment
+fn sky_fragment(in: SkyOut) -> @location(0) vec4f {
+    let uv = environment_uv(normalize(in.direction));
+    return vec4f(textureSampleLevel(environment, environment_sampler, uv, 0.0).rgb * frame.sky_intensity, 1.0);
 }
 
 struct ShadowOut {

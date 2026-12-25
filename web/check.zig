@@ -71,6 +71,9 @@ const bumpy_texture: zenity.Texture = .{ .width = 16, .height = 8, .encoding = .
     break :blk result;
 } };
 const bumpy_material: zenity.Material = .{ .normal_texture = &bumpy_texture, .normal_scale = 0.8, .double_sided = true, .shading = .physical, .roughness = 0.6 };
+/// Filled in by `App.init`.
+var surroundings: zenity.Environment = undefined;
+const unknown_surroundings: zenity.Environment = .{ .width = 1, .height = 1, .pixels = &.{@splat(1)} };
 const room = [_]Instance{
     .{ .mesh = &plane, .transform = .{ .scale = .init(6, 1, 6) } },
     .{ .mesh = &cube, .transform = .{ .translation = .init(-1.5, 0.5, 0) } },
@@ -230,6 +233,13 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
             .{ .position = .init(2.5, 2.5, 1), .color = .init(1, 3, 6), .range = 8, .cone = .{ .direction = .init(-1, -1, -0.5), .casts_shadow = true } },
         },
     } },
+    .{ .name = "sky", .scene = .{
+        .camera = .{ .position = .init(2, 2.5, 5), .target = .init(0, 3, 0), .fov_y = 1.5 },
+        .light = light,
+        .ambient = ambient,
+        .surroundings = .{ .map = &surroundings, .intensity = 0.8, .rotation = 1 },
+        .instances = &(room ++ [_]Instance{.{ .mesh = &cube, .material = &glass, .transform = .{ .translation = .init(-0.4, 1.5, 1.5) } }}),
+    } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,
@@ -283,6 +293,7 @@ const refused = [_]struct { err: anyerror, scene: zenity.Scene }{
     .{ .err = error.UnknownTexture, .scene = .{ .camera = camera, .instances = &.{
         .{ .mesh = &cube, .material = &.{ .color_texture = &unknown_texture } },
     } } },
+    .{ .err = error.UnknownEnvironment, .scene = .{ .camera = camera, .surroundings = .{ .map = &unknown_surroundings } } },
     .{ .err = error.InvalidCamera, .scene = .{ .camera = .{ .position = .zero } } },
     .{ .err = error.InvalidLight, .scene = .{ .camera = camera, .light = .{ .direction = .zero } } },
     .{ .err = error.TooManyLights, .scene = .{ .camera = camera, .point_lights = &@as([33]zenity.PointLight, @splat(.{ .position = .zero })) } },
@@ -309,6 +320,18 @@ const App = struct {
         try renderer.addMesh(&wide_plane);
         sphere = try zenity.shapes.sphere(gpa, .{});
         try renderer.addMesh(&sphere);
+        var colors: [64 * 32]zenity.Vec3 = undefined;
+        for (&colors, 0..) |*c, i| {
+            const x: f32 = @floatFromInt(i % 64);
+            const y: f32 = @floatFromInt(i / 64);
+            c.* = .init(0.1 + 0.4 * @abs(@sin(x * 0.2)), y / 40, 0.8 - y / 50);
+        }
+        // A sun.
+        for ([_]usize{ 8 * 64 + 40, 8 * 64 + 41, 9 * 64 + 40, 9 * 64 + 41 }) |i| colors[i] = .init(60, 50, 40);
+        surroundings = try .init(gpa, 64, 32, &colors);
+        try renderer.addEnvironment(&surroundings);
+        try renderer.removeEnvironment(&surroundings);
+        try renderer.addEnvironment(&surroundings);
         try renderer.addMesh(&colored_plane);
         try renderer.addTexture(&linear_texture);
         renderer.removeTexture(&linear_texture);

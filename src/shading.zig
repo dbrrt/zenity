@@ -99,6 +99,18 @@ pub fn alphaAt(material: Material, s: Surface, footprint: Footprint) ?f32 {
     return if (material.alpha == .cutout and alpha < material.alpha.cutout) null else alpha;
 }
 
+/// The colour of the surroundings in direction `d`.
+pub fn sky(s: scene_mod.Surroundings, d: Vec3) Vec3 {
+    return s.map.sample(turn(s, d.normalize())).scale(s.intensity);
+}
+
+/// From the scene to the image.
+fn turn(s: scene_mod.Surroundings, d: Vec3) Vec3 {
+    const sin = @sin(s.rotation);
+    const cos = @cos(s.rotation);
+    return .init(d.x * cos - d.z * sin, d.y, d.x * sin + d.z * cos);
+}
+
 /// Linear RGB and alpha. Null if the material leaves the point out. `front` is whether its front side is seen.
 pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, footprint: Footprint, front: bool) ?math.Vec4 {
     var color = tint.mul(s.color.xyz());

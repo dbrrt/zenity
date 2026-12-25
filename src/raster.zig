@@ -18,6 +18,8 @@ const Surface = shading.Surface;
 pub const RenderError = error{
     InvalidCamera,
     InvalidLight,
+    /// The brightness or rotation of the surroundings is out of range.
+    InvalidEnvironment,
     /// The density is negative or not finite.
     InvalidFog,
     /// The area or the map has an unusable size.
@@ -65,7 +67,21 @@ pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderErro
     fb.clear(scene.background);
     const lighting: shading.Lighting = .init(scene, list, maps[0..list.len]);
     const target: Target = .{ .width = fb.width, .height = fb.height, .depth = fb.depth, .pixels = fb.pixels };
-    for (arranged.instances) |instance| drawInstance(target, lighting, view_proj, instance);
+    for (arranged.instances[0..arranged.solid_count]) |instance| drawInstance(target, lighting, view_proj, instance);
+    if (scene.surroundings) |s| drawSky(fb, s, scene.camera.rays(aspect));
+    for (arranged.instances[arranged.solid_count..]) |instance| drawInstance(target, lighting, view_proj, instance);
+}
+
+/// Fills what no solid object covers.
+fn drawSky(fb: *Framebuffer, surroundings: scene_mod.Surroundings, rays: [3]Vec3) void {
+    for (0..fb.height) |y| for (0..fb.width) |x| {
+        const i = y * fb.width + x;
+        if (fb.depth[i] != std.math.inf(f32)) continue;
+        const sx = (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(fb.width)) * 2 - 1;
+        const sy = 1 - (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(fb.height)) * 2;
+        const d = rays[0].scale(sx).add(rays[1].scale(sy)).add(rays[2]);
+        fb.pixels[i] = Framebuffer.encode(shading.sky(surroundings, d));
+    };
 }
 
 /// Draws the depth of everything that `shadow`'s light sees into `depth`.
@@ -992,6 +1008,36 @@ test "spot lights cast shadows that grow with distance" {
     try testing.expect(Framebuffer.decode(fb.pixel(40, 40)).x < 0.2);
     try testing.expect(Framebuffer.decode(fb.pixel(31, 40)).x < 0.2);
     try testing.expect(Framebuffer.decode(fb.pixel(28, 40)).x > 0.5);
+}
+
+test "surroundings fill the background and show through glass" {
+    const gpa = testing.allocator;
+    // Ahead is red, right green, behind blue and left white.
+    const map: @import("Environment.zig") = try .init(gpa, 8, 1, &.{ blue, .one, .one, red, red, green, green, blue });
+    defer map.deinit(gpa);
+    const glass: scene_mod.Material = .{ .alpha = .blend, .opacity = 0.5, .shading = .unlit };
+    const cases = [_]struct { Vec3, f32, Vec3 }{
+        .{ .init(0, 0, -1), 0, red },
+        .{ .init(1, 0, 0), 0, green },
+        .{ .init(0, 0, 1), 0, blue },
+        // Turning the surroundings counter-clockwise brings what was on the right to the front.
+        .{ .init(0, 0, -1), std.math.pi / 2.0, green },
+    };
+    for (cases) |case| {
+        var fb = try renderTest(9, .{
+            .camera = .{ .position = .init(5, 5, 5), .target = Vec3.init(5, 5, 5).add(case[0]), .fov_y = 0.2 },
+            .background = .one,
+            .fog = .{ .color = .zero, .density = 0 },
+            .surroundings = .{ .map = &map, .intensity = 0.5, .rotation = case[1] },
+            .instances = &.{.{ .mesh = &square, .color = .zero, .material = &glass, .transform = .{ .translation = .init(5, 5, 4), .scale = .init(0.1, 0.1, 0.1) } }},
+        });
+        defer fb.deinit(gpa);
+        try expectPixel(fb, 0, 0, case[2].scale(0.5));
+        if (case[0].z == -1) {
+            const seen = Framebuffer.decode(fb.pixel(4, 4));
+            try testing.expectApproxEqAbs(0.25, @max(seen.x, seen.y), 0.01);
+        }
+    }
 }
 
 test "empty scenes and collapsed objects leave the background" {

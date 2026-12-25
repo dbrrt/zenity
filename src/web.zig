@@ -15,6 +15,7 @@ const Instance = scene_mod.Instance;
 const Mesh = scene_mod.Mesh;
 const Material = scene_mod.Material;
 const Texture = @import("Texture.zig");
+const Environment = @import("Environment.zig");
 const Scene = scene_mod.Scene;
 
 pub const RenderError = error{
@@ -31,6 +32,9 @@ pub const RenderError = error{
     InvalidTexture,
     /// A material uses a texture that was not passed to `addTexture`.
     UnknownTexture,
+    InvalidEnvironment,
+    /// The scene uses an environment that was not passed to `addEnvironment`.
+    UnknownEnvironment,
     OutOfMemory,
 };
 
@@ -47,6 +51,11 @@ pub const Renderer = struct {
     gpa: Allocator,
     meshes: std.AutoHashMapUnmanaged(*const Mesh, GpuMesh) = .empty,
     textures: std.AutoHashMapUnmanaged(*const Texture, GpuTexture) = .empty,
+    environments: std.AutoHashMapUnmanaged(*const Environment, GpuTexture) = .empty,
+    /// What `bind_group` refers to; null for a blank one.
+    bound_environment: ?*const Environment = null,
+    blank_environment: GpuTexture,
+    environment_sampler: Handle,
     materials: std.AutoHashMapUnmanaged(?*const Material, GpuMaterial) = .empty,
     samplers: std.AutoHashMapUnmanaged(SamplerKey, Handle) = .empty,
     material_layout: Handle,
@@ -88,7 +97,7 @@ pub const Renderer = struct {
         mirrored: bool = false,
         double_sided: bool = false,
         blend: bool = false,
-        shadow: enum { none, solid, cutout } = .none,
+        pass: enum { main, shadow, shadow_cutout, sky } = .main,
     };
 
     const SamplerKey = struct {
@@ -126,6 +135,8 @@ pub const Renderer = struct {
         const group_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
             .{ .binding = 0, .visibility = js.stage.vertex | js.stage.fragment, .buffer = .{ .type = "uniform" } },
             .{ .binding = 1, .visibility = js.stage.fragment, .texture = .{ .sampleType = "depth", .viewDimension = "2d-array" } },
+            .{ .binding = 2, .visibility = js.stage.fragment, .sampler = .{ .type = "filtering" } },
+            .{ .binding = 3, .visibility = js.stage.fragment, .texture = .{ .sampleType = "float" } },
         } });
         const shadow_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
             .{ .binding = 0, .visibility = js.stage.vertex, .buffer = .{ .type = "uniform" } },
@@ -153,6 +164,14 @@ pub const Renderer = struct {
             .shader = module,
             .material_layout = material_layout,
             .blank = try createTexture(gpa, .{ .width = 1, .height = 1, .pixels = &.{@splat(255)} }),
+            .blank_environment = try createEnvironment(gpa, .{ .width = 1, .height = 1, .pixels = &.{.{ 0, 0, 0, 1 }} }),
+            .environment_sampler = try js.create(gpa, "createSampler", .{
+                .magFilter = "linear",
+                .minFilter = "linear",
+                .mipmapFilter = "linear",
+                .addressModeU = "repeat",
+                .addressModeV = "clamp-to-edge",
+            }),
             .uniforms = uniforms,
             .frame_layout = group_layout,
             .bind_group = .none,
@@ -177,7 +196,6 @@ pub const Renderer = struct {
                 js.release(layer.uniforms);
                 js.release(layer.view);
             }
-            js.release(r.bind_group);
             js.release(old.view);
             js.release(old.texture);
             r.shadow_maps = .{};
@@ -202,11 +220,21 @@ pub const Renderer = struct {
                 } }),
             };
         }
-        r.bind_group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.frame_layout, .entries = .{
-            .{ .binding = 0, .resource = .{ .buffer = r.uniforms } },
-            .{ .binding = 1, .resource = maps.view },
-        } });
         r.shadow_maps = maps;
+        try r.bindFrame();
+    }
+
+    /// Makes the bindings that everything in a frame shares, after something they refer to changed.
+    fn bindFrame(r: *Renderer) Allocator.Error!void {
+        const environment = if (r.bound_environment) |e| r.environments.get(e).? else r.blank_environment;
+        const group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.frame_layout, .entries = .{
+            .{ .binding = 0, .resource = .{ .buffer = r.uniforms } },
+            .{ .binding = 1, .resource = r.shadow_maps.view },
+            .{ .binding = 2, .resource = r.environment_sampler },
+            .{ .binding = 3, .resource = environment.view },
+        } });
+        if (r.bind_group != .none) js.release(r.bind_group);
+        r.bind_group = group;
     }
 
     const depth_format = "depth32float";
@@ -259,6 +287,41 @@ pub const Renderer = struct {
         js.release(entry.value.texture);
     }
 
+    /// Copies an environment to the GPU so that scenes can use it. It is identified by its address,
+    /// which must stay valid until `removeEnvironment`. Later changes to it have no effect.
+    pub fn addEnvironment(r: *Renderer, environment: *const Environment) (error{EnvironmentAlreadyAdded} || Allocator.Error)!void {
+        if (r.environments.contains(environment)) return error.EnvironmentAlreadyAdded;
+        try r.environments.ensureUnusedCapacity(r.gpa, 1);
+        r.environments.putAssumeCapacity(environment, try createEnvironment(r.gpa, environment.*));
+    }
+
+    /// Releases an environment's GPU memory. Does nothing if it was not added.
+    pub fn removeEnvironment(r: *Renderer, environment: *const Environment) Allocator.Error!void {
+        if (!r.environments.contains(environment)) return;
+        if (r.bound_environment == environment) {
+            r.bound_environment = null;
+            try r.bindFrame();
+        }
+        const entry = r.environments.fetchRemove(environment).?;
+        js.release(entry.value.view);
+        js.release(entry.value.texture);
+    }
+
+    fn createEnvironment(gpa: Allocator, e: Environment) Allocator.Error!GpuTexture {
+        const handle = try js.create(gpa, "createTexture", .{
+            .size = .{ e.width, e.height },
+            .format = "rgba16float",
+            .usage = js.texture_usage.texture_binding | js.texture_usage.copy_dst,
+        });
+        errdefer js.release(handle);
+        try js.writeTexture(gpa, .{
+            .to = .{ .texture = handle },
+            .layout = .{ .bytesPerRow = e.width * @sizeOf([4]f16) },
+            .size = .{ e.width, e.height },
+        }, std.mem.sliceAsBytes(e.pixels));
+        return .{ .texture = handle, .view = try js.createView(gpa, handle, .{}) };
+    }
+
     fn createTexture(gpa: Allocator, texture: Texture) Allocator.Error!GpuTexture {
         const size = [2]u32{ texture.width, texture.height };
         const handle = try js.create(gpa, "createTexture", .{
@@ -303,20 +366,34 @@ pub const Renderer = struct {
         return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = material.alpha == .blend };
     }
 
+    fn colorFormat() []const u8 {
+        return if (js.canvasIsBgra()) "bgra8unorm-srgb" else "rgba8unorm-srgb";
+    }
+
     fn shadowPipelineKey(material: Material) PipelineKey {
-        return .{ .shadow = if (material.alpha == .cutout) .cutout else .solid };
+        return .{ .pass = if (material.alpha == .cutout) .shadow_cutout else .shadow };
     }
 
     fn preparePipeline(r: *Renderer, key: PipelineKey) Allocator.Error!void {
         const entry = try r.pipelines.getOrPut(r.gpa, key);
         if (entry.found_existing) return;
         errdefer r.pipelines.removeByPtr(entry.key_ptr);
-        if (key.shadow != .none) {
+        if (key.pass == .sky) {
+            entry.value_ptr.* = try js.create(r.gpa, "createRenderPipeline", .{
+                .layout = r.pipeline_layout,
+                .vertex = .{ .module = r.shader, .entryPoint = "sky_vertex" },
+                .fragment = .{ .module = r.shader, .entryPoint = "sky_fragment", .targets = .{.{ .format = colorFormat() }} },
+                .primitive = .{ .topology = "triangle-list" },
+                .depthStencil = .{ .format = depth_format, .depthWriteEnabled = false, .depthCompare = "less-equal" },
+            });
+            return;
+        }
+        if (key.pass != .main) {
             const Fragment = struct { module: Handle, entryPoint: []const u8 = "shadow_fragment", targets: [0]u32 = .{} };
             entry.value_ptr.* = try js.create(r.gpa, "createRenderPipeline", .{
                 .layout = r.shadow_pipeline_layout,
                 .vertex = .{ .module = r.shader, .entryPoint = "shadow_vertex", .buffers = gpu.vertex_buffers },
-                .fragment = if (key.shadow == .cutout) @as(?Fragment, .{ .module = r.shader }) else null,
+                .fragment = if (key.pass == .shadow_cutout) @as(?Fragment, .{ .module = r.shader }) else null,
                 .primitive = .{ .topology = "triangle-list" },
                 .depthStencil = .{ .format = depth_format, .depthWriteEnabled = true, .depthCompare = "less" },
             });
@@ -332,7 +409,7 @@ pub const Renderer = struct {
             .layout = r.pipeline_layout,
             .vertex = .{ .module = r.shader, .entryPoint = "vertex", .buffers = gpu.vertex_buffers },
             .fragment = .{ .module = r.shader, .entryPoint = "fragment", .targets = .{.{
-                .format = if (js.canvasIsBgra()) "bgra8unorm-srgb" else "rgba8unorm-srgb",
+                .format = colorFormat(),
                 .blend = if (key.blend) @as(?Blend, over) else null,
             }} },
             .primitive = .{
@@ -448,6 +525,7 @@ pub const Renderer = struct {
         const list: shadows.List = try .init(scene);
         const uniforms: gpu.Uniforms = try .init(scene, aspect, list);
         try r.validateInstances(scene.instances);
+        if (scene.surroundings) |s| if (!r.environments.contains(s.map)) return error.UnknownEnvironment;
         for (batches) |batch| {
             for (batch.runs) |b| {
                 if (!r.meshes.contains(b.run.mesh)) return error.UnknownMesh;
@@ -470,6 +548,14 @@ pub const Renderer = struct {
         try r.resize(frame.width, frame.height);
         if (list.len > 0) try r.resizeShadowMaps(scene.shadow_map_size, list.len);
 
+        if (scene.surroundings) |s| {
+            if (r.bound_environment != s.map) {
+                r.bound_environment = s.map;
+                try r.bindFrame();
+            }
+            try r.preparePipeline(.{ .pass = .sky });
+        }
+
         r.frame += 1;
         for (batches) |batch| {
             for (batch.runs) |b| try r.prepare(b.run);
@@ -479,6 +565,8 @@ pub const Renderer = struct {
             var used: gpu.RunIterator = .{ .instances = group };
             while (used.next()) |run| try r.prepare(run);
         }
+        // The sky borrows the default material's bindings.
+        if (scene.surroundings != null) try r.prepare(.{ .mesh = undefined, .material = null, .mirrored = false, .first = 0, .count = 0 });
         r.dropUnusedMaterials();
 
         r.stats = .{};
@@ -537,6 +625,12 @@ pub const Renderer = struct {
         js.setBindGroup(0, r.bind_group);
         var runs: gpu.RunIterator = .{ .instances = instances, .split = @intCast(arranged.solid_count) };
         for ([_]bool{ false, true }) |blend| {
+            if (blend and scene.surroundings != null) {
+                js.setPipeline(r.pipelines.get(.{ .pass = .sky }).?);
+                // Unused, but every binding of the layout must be set.
+                js.setBindGroup(1, r.materials.getPtr(null).?.group);
+                js.draw(3, 1, 0);
+            }
             for (batches) |batch| {
                 js.setVertexBuffer(1, batch.instances);
                 for (batch.runs) |b| {

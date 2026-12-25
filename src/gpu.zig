@@ -17,6 +17,13 @@ pub const Uniforms = extern struct {
     position: math.Vec3,
     fog_density: f32,
     fog_color: math.Vec4,
+    /// See `Camera.rays`.
+    ray_right: math.Vec3,
+    sky_intensity: f32,
+    ray_up: math.Vec3,
+    sky_sin: f32,
+    ray_forward: math.Vec3,
+    sky_cos: f32,
     ambient: math.Vec4,
     ambient_ground: math.Vec4,
     to_light: math.Vec4,
@@ -57,6 +64,8 @@ pub const Uniforms = extern struct {
                 .shadow = if (list.of_point_light[i]) |s| s else -1,
             };
         }
+        const rays = scene.camera.rays(aspect);
+        const sky_intensity, const sky_rotation = if (scene.surroundings) |s| .{ s.intensity, s.rotation } else .{ 0, 0 };
         var projections = std.mem.zeroes([shadows.max_shadows]shadows.Projection);
         for (projections[0..list.len], list.slice()) |*to, from| to.* = from.projection;
         return .{
@@ -65,6 +74,12 @@ pub const Uniforms = extern struct {
             .position = scene.camera.position,
             .fog_density = if (scene.fog) |f| f.density else 0,
             .fog_color = if (scene.fog) |f| pad(f.color) else pad(.zero),
+            .ray_right = rays[0],
+            .sky_intensity = sky_intensity,
+            .ray_up = rays[1],
+            .sky_sin = @sin(sky_rotation),
+            .ray_forward = rays[2],
+            .sky_cos = @cos(sky_rotation),
             .ambient = pad(scene.ambient),
             .ambient_ground = pad(scene.ambient_ground orelse scene.ambient),
             .to_light = pad(light.direction.normalize().scale(-1)),
@@ -181,9 +196,9 @@ const transform_offset = @offsetOf(Instance, "transform");
 const testing = std.testing;
 
 test "uniform layout matches WGSL alignment" {
-    try testing.expectEqual(192, @offsetOf(Uniforms, "shadows"));
+    try testing.expectEqual(240, @offsetOf(Uniforms, "shadows"));
     try testing.expectEqual(0, @offsetOf(Uniforms, "point_lights") % 16);
-    try testing.expectEqual(112, @offsetOf(Uniforms, "ambient"));
+    try testing.expectEqual(160, @offsetOf(Uniforms, "ambient"));
 }
 
 test "material layout matches WGSL alignment" {

@@ -24,6 +24,8 @@ pub const Vertex = scene.Vertex;
 pub const Mesh = scene.Mesh;
 pub const Material = scene.Material;
 pub const Texture = @import("Texture.zig");
+pub const Environment = @import("Environment.zig");
+pub const Surroundings = scene.Surroundings;
 pub const Transform = scene.Transform;
 pub const Instance = scene.Instance;
 pub const Camera = scene.Camera;
@@ -61,6 +63,8 @@ comptime {
         _ = &web.Renderer.removeMesh;
         _ = &web.Renderer.addTexture;
         _ = &web.Renderer.removeTexture;
+        _ = &web.Renderer.addEnvironment;
+        _ = &web.Renderer.removeEnvironment;
         _ = &web.Renderer.createBatch;
         _ = &web.Renderer.destroyBatch;
     }
@@ -72,6 +76,7 @@ test {
     _ = scene;
     _ = @import("arrange.zig");
     _ = Texture;
+    _ = Environment;
     _ = Graph;
     _ = shapes;
     _ = mesh_tools;

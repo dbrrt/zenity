@@ -152,7 +152,8 @@ fn texel(t: Texture, l: Level, x: f32, y: f32) Vec4 {
     return t.decode(t.pixels[l.start + @as(usize, wrap(y, l.height, t.wrap_v)) * l.width + wrap(x, l.width, t.wrap_u)]);
 }
 
-fn decode(t: Texture, p: [4]u8) Vec4 {
+/// Linear RGB and alpha of a stored pixel.
+pub fn decode(t: Texture, p: [4]u8) Vec4 {
     return switch (t.encoding) {
         .srgb => .init(srgb_to_linear[p[0]], srgb_to_linear[p[1]], srgb_to_linear[p[2]], unorm(p[3])),
         .linear => .init(unorm(p[0]), unorm(p[1]), unorm(p[2]), unorm(p[3])),
