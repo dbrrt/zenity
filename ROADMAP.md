@@ -39,7 +39,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 027 | Soft shadow edges | yes |
 | 028 | Shadows from spot lights | yes |
 | 029 | Sky backgrounds from panoramic images | yes |
-| 030 | Ambient light from panoramic images | |
+| 030 | Ambient light from panoramic images | yes |
 | 031 | Reflections of panoramic images | |
 | **Image quality and drawing aids** | | |
 | 032 | Antialiasing | |

@@ -30,7 +30,10 @@ pub const Uniforms = extern struct {
     light: math.Vec4,
     point_light_count: u32,
     light_has_shadow: u32,
-    padding: [2]u32 = @splat(0),
+    sky_lights: u32,
+    padding: u32 = 0,
+    /// `Environment.harmonics`.
+    harmonics: [9]math.Vec4,
     shadows: [shadows.max_shadows]shadows.Projection,
     point_lights: [Scene.max_point_lights]PointLight,
 
@@ -66,6 +69,10 @@ pub const Uniforms = extern struct {
         }
         const rays = scene.camera.rays(aspect);
         const sky_intensity, const sky_rotation = if (scene.surroundings) |s| .{ s.intensity, s.rotation } else .{ 0, 0 };
+        var harmonics: [9]math.Vec4 = @splat(pad(.zero));
+        if (scene.surroundings) |s| for (&harmonics, s.map.harmonics) |*to, from| {
+            to.* = pad(from);
+        };
         var projections = std.mem.zeroes([shadows.max_shadows]shadows.Projection);
         for (projections[0..list.len], list.slice()) |*to, from| to.* = from.projection;
         return .{
@@ -88,6 +95,8 @@ pub const Uniforms = extern struct {
             .point_lights = point_lights,
             .light_has_shadow = @intFromBool(light.shadow != null),
             .shadows = projections,
+            .sky_lights = if (scene.surroundings) |s| @intFromBool(s.lights) else 0,
+            .harmonics = harmonics,
         };
     }
 
@@ -196,7 +205,7 @@ const transform_offset = @offsetOf(Instance, "transform");
 const testing = std.testing;
 
 test "uniform layout matches WGSL alignment" {
-    try testing.expectEqual(240, @offsetOf(Uniforms, "shadows"));
+    try testing.expectEqual(0, @offsetOf(Uniforms, "harmonics") % 16);
     try testing.expectEqual(0, @offsetOf(Uniforms, "point_lights") % 16);
     try testing.expectEqual(160, @offsetOf(Uniforms, "ambient"));
 }

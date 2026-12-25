@@ -62,6 +62,7 @@ pub const Lighting = struct {
     eye: math.Vec4,
     ambient: Vec3,
     ambient_ground: Vec3,
+    surroundings: ?scene_mod.Surroundings,
     /// Points towards the light.
     to_light: Vec3,
     light: Vec3,
@@ -78,6 +79,7 @@ pub const Lighting = struct {
         return .{
             .eye = scene.camera.eye(),
             .ambient = scene.ambient,
+            .surroundings = scene.surroundings,
             .ambient_ground = scene.ambient_ground orelse scene.ambient,
             .to_light = light.direction.normalize().scale(-1),
             .light = light.color,
@@ -97,6 +99,11 @@ pub fn alphaAt(material: Material, s: Surface, footprint: Footprint) ?f32 {
     var alpha = material.opacity * s.color.w;
     if (material.color_texture) |t| alpha *= sample(t.*, s, footprint).w;
     return if (material.alpha == .cutout and alpha < material.alpha.cutout) null else alpha;
+}
+
+fn ambientLight(lighting: Lighting, normal: Vec3) Vec3 {
+    if (lighting.surroundings) |s| if (s.lights) return s.map.irradiance(turn(s, normal)).scale(s.intensity);
+    return lighting.ambient_ground.lerp(lighting.ambient, normal.y * 0.5 + 0.5);
 }
 
 /// The colour of the surroundings in direction `d`.
@@ -130,7 +137,7 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     const normal = bendNormal(material, s.normal.normalize(), s, footprint).scale(if (front) 1 else -1);
     const brdf: Brdf = .init(material.shading, color, metallic, roughness, normal, to_eye);
 
-    var light = brdf.ambient().mul(lighting.ambient_ground.lerp(lighting.ambient, normal.y * 0.5 + 0.5));
+    var light = brdf.ambient().mul(ambientLight(lighting, normal));
     const lit = if (lighting.light_has_shadow) lighting.shadows[0].visibility(s.position, normal) else 1;
     light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light).scale(lit));
     for (lighting.point_lights, lighting.shadow_of_point_light[0..lighting.point_lights.len]) |l, shadow| {

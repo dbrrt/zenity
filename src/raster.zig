@@ -1040,6 +1040,29 @@ test "surroundings fill the background and show through glass" {
     }
 }
 
+test "surroundings light surfaces that face them" {
+    const gpa = testing.allocator;
+    var colors: [16 * 8]Vec3 = @splat(.init(0.4, 0, 0));
+    const even: @import("Environment.zig") = try .init(gpa, 16, 8, &colors);
+    defer even.deinit(gpa);
+    // Bright only behind the camera, which is where the square faces.
+    for (&colors, 0..) |*c, i| c.* = if (i % 16 < 4 or i % 16 >= 12) .one else .zero;
+    const behind: @import("Environment.zig") = try .init(gpa, 16, 8, &colors);
+    defer behind.deinit(gpa);
+    const cases = [_]struct { scene_mod.Surroundings, Vec3 }{
+        .{ .{ .map = &even }, .init(0.4, 0, 0) },
+        .{ .{ .map = &even, .lights = false }, green },
+        .{ .{ .map = &behind, .intensity = 0.5 }, .init(0.5, 0.5, 0.5) },
+        .{ .{ .map = &behind, .rotation = std.math.pi }, .zero },
+    };
+    for (cases) |case| {
+        var fb = try renderTest(9, .{ .camera = front_camera, .ambient = green, .surroundings = case[0], .instances = &.{.{ .mesh = &square }} });
+        defer fb.deinit(gpa);
+        const actual = Framebuffer.decode(fb.pixel(4, 4));
+        try testing.expect(actual.distance(case[1]) < 0.06);
+    }
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },

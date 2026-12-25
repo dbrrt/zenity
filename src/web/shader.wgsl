@@ -19,6 +19,8 @@ struct Frame {
     light: vec4f,
     point_light_count: u32,
     light_has_shadow: u32,
+    sky_lights: u32,
+    harmonics: array<vec4f, 9>,
     shadows: array<Shadow, 5>,
     point_lights: array<PointLight, 32>,
 }
@@ -242,9 +244,29 @@ fn shadow_visibility(index: u32, position: vec3f, normal: vec3f) -> f32 {
     return sum / (4.0 * r * r);
 }
 
-// See Environment.directionToUv, and turn in shading.zig.
+// See shading.zig.
+fn turn(d: vec3f) -> vec3f {
+    return vec3f(d.x * frame.sky_cos - d.z * frame.sky_sin, d.y, d.x * frame.sky_sin + d.z * frame.sky_cos);
+}
+
+// See Environment.irradiance.
+fn irradiance(n: vec3f) -> vec3f {
+    let h = &frame.harmonics;
+    let sum = (*h)[0] + (*h)[1] * n.y + (*h)[2] * n.z + (*h)[3] * n.x + (*h)[4] * n.x * n.y + (*h)[5] * n.y * n.z +
+        (*h)[6] * (3.0 * n.z * n.z - 1.0) + (*h)[7] * n.x * n.z + (*h)[8] * (n.x * n.x - n.y * n.y);
+    return max(sum.xyz, vec3f(0.0));
+}
+
+fn ambient_light(normal: vec3f) -> vec3f {
+    if (frame.sky_lights != 0u) {
+        return irradiance(turn(normal)) * frame.sky_intensity;
+    }
+    return mix(frame.ambient_ground.xyz, frame.ambient.xyz, normal.y * 0.5 + 0.5);
+}
+
+// See Environment.directionToUv.
 fn environment_uv(d: vec3f) -> vec2f {
-    let t = vec3f(d.x * frame.sky_cos - d.z * frame.sky_sin, d.y, d.x * frame.sky_sin + d.z * frame.sky_cos);
+    let t = turn(d);
     return vec2f(atan2(t.x, -t.z) / 6.283185307 + 0.5, acos(clamp(t.y, -1.0, 1.0)) / 3.141592654);
 }
 
@@ -334,7 +356,7 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     normal *= select(-1.0, 1.0, front);
     let to_eye = normalize(frame.eye.xyz - in.world * frame.eye.w);
     let brdf = make_brdf(color, metallic, roughness, normal, to_eye);
-    var light = reflect_ambient(brdf) * mix(frame.ambient_ground.xyz, frame.ambient.xyz, normal.y * 0.5 + 0.5);
+    var light = reflect_ambient(brdf) * ambient_light(normal);
     var lit = 1.0;
     if (frame.light_has_shadow != 0u) {
         lit = shadow_visibility(0u, in.world, normal);

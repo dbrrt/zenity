@@ -337,6 +337,8 @@ pub const Surroundings = struct {
     intensity: f32 = 1,
     /// Turns the image about the Y axis, in radians, counter-clockwise seen from above.
     rotation: f32 = 0,
+    /// Whether they light the scene, in place of `Scene.ambient` and `Scene.ambient_ground`.
+    lights: bool = true,
 };
 
 pub const Scene = struct {
