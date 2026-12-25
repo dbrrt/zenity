@@ -277,6 +277,8 @@ pub const PointLight = struct {
         /// it ends.
         inner_angle: f32 = 0,
         outer_angle: f32 = std.math.pi / 4.0,
+        /// Makes objects cast shadows. Blended objects never do.
+        casts_shadow: bool = false,
 
         /// How much of the light goes in direction `d`, of length 1.
         pub fn strength(c: Cone, d: Vec3) f32 {
@@ -319,6 +321,7 @@ pub const Fog = struct {
 
 pub const Scene = struct {
     pub const max_point_lights = 32;
+    pub const max_spot_shadows = 4;
     pub const max_shadow_map_size = 8192;
 
     camera: Camera,
@@ -341,7 +344,12 @@ pub const Scene = struct {
     /// Checks everything except the camera and the instances.
     pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidFog, InvalidLight, InvalidShadow, TooManyLights }!void {
         if (scene.point_lights.len > max_point_lights) return error.TooManyLights;
-        for (scene.point_lights) |l| try l.validate();
+        var spot_shadows: usize = 0;
+        for (scene.point_lights) |l| {
+            try l.validate();
+            if (l.cone) |c| spot_shadows += @intFromBool(c.casts_shadow);
+        }
+        if (spot_shadows > max_spot_shadows) return error.TooManyLights;
         try validateColor(scene.ambient);
         if (scene.ambient_ground) |c| try validateColor(c);
         try validateColor(scene.background);

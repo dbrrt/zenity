@@ -12,7 +12,7 @@ struct Frame {
     light: vec4f,
     point_light_count: u32,
     light_has_shadow: u32,
-    shadows: array<Shadow, 1>,
+    shadows: array<Shadow, 5>,
     point_lights: array<PointLight, 32>,
 }
 
@@ -29,6 +29,8 @@ struct PointLight {
     cone_scale: f32,
     cone_direction: vec3f,
     cone_offset: f32,
+    // Negative without a shadow.
+    shadow: i32,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -214,6 +216,9 @@ fn shadow_visibility(index: u32, position: vec3f, normal: vec3f) -> f32 {
     let size = f32(textureDimensions(shadow_maps).x);
     let p = vec2f(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * size;
     let depth = c.z / c.w;
+    if (depth > 1.0) {
+        return 1.0;
+    }
     let r = s.softness;
     if (r == 0.0) {
         return shadow_compare(index, floor(p), depth);
@@ -306,8 +311,12 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         let part = d2 * l.inverse_range * l.inverse_range;
         let window = saturate(1.0 - part * part);
         let to_light = offset / max(length(offset), 1e-30);
+        var visible = 1.0;
+        if (l.shadow >= 0) {
+            visible = shadow_visibility(u32(l.shadow), in.world, normal);
+        }
         let cone = saturate(dot(l.cone_direction, -to_light) * l.cone_scale + l.cone_offset);
-        light += reflect_light(brdf, to_light) * l.color * (window / d2 * cone * cone);
+        light += reflect_light(brdf, to_light) * l.color * (window / d2 * cone * cone * visible);
     }
     return finish(light + emissive, alpha, in.world);
 }

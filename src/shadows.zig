@@ -8,7 +8,7 @@ const scene_mod = @import("scene.zig");
 const Camera = scene_mod.Camera;
 const Scene = scene_mod.Scene;
 
-pub const max_shadows = 1;
+pub const max_shadows = 1 + Scene.max_spot_shadows;
 
 /// How a light sees the scene. Matches `Shadow` in shader.wgsl.
 pub const Projection = extern struct {
@@ -30,6 +30,8 @@ pub const Shadow = struct {
 pub const List = struct {
     items: [max_shadows]Shadow = undefined,
     len: usize = 0,
+    /// Which shadow belongs to each of the scene's point lights.
+    of_point_light: [Scene.max_point_lights]?u8 = @splat(null),
 
     pub fn init(scene: Scene) error{InvalidShadow}!List {
         var list: List = .{};
@@ -45,6 +47,23 @@ pub const List = struct {
                 .far = 2 * shadow.size,
             }, shadow.size);
         };
+        for (scene.point_lights, 0..) |light, i| {
+            const cone = light.cone orelse continue;
+            if (!cone.casts_shadow) continue;
+            const forward = cone.direction.normalize();
+            const far = @min(light.range, 1000);
+            // A view as wide as half a turn is not possible.
+            const angle = @min(cone.outer_angle, 1.5);
+            list.of_point_light[i] = @intCast(list.len);
+            try list.add(scene, .{
+                .position = light.position,
+                .target = light.position.add(forward),
+                .up = forward.perpendicular(),
+                .fov_y = 2 * angle,
+                .near = @min(0.05, far / 100),
+                .far = far,
+            }, 2 * @tan(angle));
+        }
         return list;
     }
 
@@ -84,6 +103,7 @@ pub const Map = struct {
         const x = (c.x / c.w * 0.5 + 0.5) * size;
         const y = (0.5 - c.y / c.w * 0.5) * size;
         const depth = c.z / c.w;
+        if (depth > 1) return 1;
         const r = p.softness;
         if (r == 0) return m.compare(@floor(x), @floor(y), depth);
         // The mean over a square, in which partly covered pixels count for the covered part.
@@ -126,6 +146,8 @@ test "a map pixel is lit up to its depth, and outside the map all is lit" {
         if (map.visibility(p.add(.init(0, -2, 0)), up) == 0) dark += 1;
         try std.testing.expectEqual(1, map.visibility(p.add(.init(0, 1, 0)), up));
         try std.testing.expectEqual(1, map.visibility(p.scale(5), up));
+        // Beyond the depth that the map covers.
+        try std.testing.expectEqual(1, map.visibility(p.add(.init(0, -9, 0)), up));
     }
     try std.testing.expectEqual(1, dark);
 }

@@ -36,13 +36,16 @@ pub const Uniforms = extern struct {
         cone_direction: math.Vec3,
         /// With a scale of 0 this is 1, so that there is no cone.
         cone_offset: f32,
+        /// Index in `shadows`, or -1 without a shadow.
+        shadow: i32,
+        padding: [3]u32 = @splat(0),
     };
 
     /// `scene` must have passed `validateLighting`.
     pub fn init(scene: Scene, aspect: f32, list: shadows.List) error{InvalidCamera}!Uniforms {
         const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
         var point_lights = std.mem.zeroes([Scene.max_point_lights]PointLight);
-        for (point_lights[0..scene.point_lights.len], scene.point_lights) |*to, from| {
+        for (point_lights[0..scene.point_lights.len], scene.point_lights, 0..) |*to, from, i| {
             const cone = if (from.cone) |c| c.scaleAndOffset() else .{ 0, 1 };
             to.* = .{
                 .position = from.position,
@@ -51,6 +54,7 @@ pub const Uniforms = extern struct {
                 .cone_scale = cone[0],
                 .cone_direction = if (from.cone) |c| c.direction.normalize() else .zero,
                 .cone_offset = cone[1],
+                .shadow = if (list.of_point_light[i]) |s| s else -1,
             };
         }
         var projections = std.mem.zeroes([shadows.max_shadows]shadows.Projection);

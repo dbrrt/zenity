@@ -218,6 +218,18 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .shadow_softness = 2.5,
         .instances = &room,
     } },
+    .{ .name = "spot shadows", .scene = .{
+        .camera = camera,
+        .light = .{ .direction = .init(0.7, -1, -0.3), .color = .init(0.2, 0.2, 0.2), .shadow = .{ .size = 8 } },
+        .ambient = .init(0.05, 0.05, 0.05),
+        .shadow_map_size = 256,
+        .instances = &room,
+        .point_lights = &.{
+            .{ .position = .init(2, 1, 2), .color = .init(0.5, 0.1, 0.1) },
+            .{ .position = .init(-2.5, 3, 1.5), .color = .init(6, 4, 2), .cone = .{ .direction = .init(1, -1.2, -0.7), .outer_angle = 0.6, .casts_shadow = true } },
+            .{ .position = .init(2.5, 2.5, 1), .color = .init(1, 3, 6), .range = 8, .cone = .{ .direction = .init(-1, -1, -0.5), .casts_shadow = true } },
+        },
+    } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,

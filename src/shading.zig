@@ -69,10 +69,11 @@ pub const Lighting = struct {
     /// The first belongs to `light` if it casts shadows.
     shadows: []const shadows.Map,
     light_has_shadow: bool,
+    shadow_of_point_light: [scene_mod.Scene.max_point_lights]?u8,
     position: Vec3,
     fog: ?scene_mod.Fog,
 
-    pub fn init(scene: scene_mod.Scene, maps: []const shadows.Map) Lighting {
+    pub fn init(scene: scene_mod.Scene, list: shadows.List, maps: []const shadows.Map) Lighting {
         const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
         return .{
             .eye = scene.camera.eye(),
@@ -83,6 +84,7 @@ pub const Lighting = struct {
             .point_lights = scene.point_lights,
             .shadows = maps,
             .light_has_shadow = light.shadow != null,
+            .shadow_of_point_light = list.of_point_light,
             .position = scene.camera.position,
             .fog = scene.fog,
         };
@@ -119,11 +121,12 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     var light = brdf.ambient().mul(lighting.ambient_ground.lerp(lighting.ambient, normal.y * 0.5 + 0.5));
     const lit = if (lighting.light_has_shadow) lighting.shadows[0].visibility(s.position, normal) else 1;
     light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light).scale(lit));
-    for (lighting.point_lights) |l| {
+    for (lighting.point_lights, lighting.shadow_of_point_light[0..lighting.point_lights.len]) |l, shadow| {
         const offset = l.position.sub(s.position);
         const to_light = offset.normalize();
         const cone = if (l.cone) |c| c.strength(to_light.negate()) else 1;
-        light = light.add(brdf.reflect(to_light).mul(l.color).scale(falloff(l, offset.length()) * cone));
+        const visible = if (shadow) |i| lighting.shadows[i].visibility(s.position, normal) else 1;
+        light = light.add(brdf.reflect(to_light).mul(l.color).scale(falloff(l, offset.length()) * cone * visible));
     }
     return finish(lighting, s, light.add(emissive), alpha);
 }

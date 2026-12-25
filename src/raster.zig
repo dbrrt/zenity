@@ -22,7 +22,7 @@ pub const RenderError = error{
     InvalidFog,
     /// The area or the map has an unusable size.
     InvalidShadow,
-    /// More than `Scene.max_point_lights`.
+    /// More than `Scene.max_point_lights`, or more than `Scene.max_spot_shadows` with shadows.
     TooManyLights,
     /// A colour is negative or not finite.
     InvalidColor,
@@ -63,7 +63,7 @@ pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderErro
     const arranged = try arranger.arrange(gpa, try scene.camera.view(aspect), MeshBounds{}, scene.instances);
 
     fb.clear(scene.background);
-    const lighting: shading.Lighting = .init(scene, maps[0..list.len]);
+    const lighting: shading.Lighting = .init(scene, list, maps[0..list.len]);
     const target: Target = .{ .width = fb.width, .height = fb.height, .depth = fb.depth, .pixels = fb.pixels };
     for (arranged.instances) |instance| drawInstance(target, lighting, view_proj, instance);
 }
@@ -976,6 +976,24 @@ test "shadows come from outside the view, through cutouts, and not from glass" {
     }
 }
 
+test "spot lights cast shadows that grow with distance" {
+    const ground: Instance = .{ .mesh = &meshes.plane, .transform = .{ .scale = .init(8, 1, 8) } };
+    // Half way to the light, so its shadow is twice its size.
+    const roof: Instance = .{ .mesh = &meshes.plane, .transform = .{ .translation = .init(0, 2, 0) } };
+    var scene = shadowScene(&.{ ground, roof });
+    scene.light = null;
+    scene.camera.near = 9; // Looks underneath the roof.
+    scene.point_lights = &.{
+        .{ .position = .init(3, 1, 3) },
+        .{ .position = .init(0, 4, 0), .color = .init(16, 0, 0), .cone = .{ .direction = .init(0, -1, 0), .casts_shadow = true } },
+    };
+    var fb = try renderTest(80, scene);
+    defer fb.deinit(testing.allocator);
+    try testing.expect(Framebuffer.decode(fb.pixel(40, 40)).x < 0.2);
+    try testing.expect(Framebuffer.decode(fb.pixel(31, 40)).x < 0.2);
+    try testing.expect(Framebuffer.decode(fb.pixel(28, 40)).x > 0.5);
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },
@@ -991,7 +1009,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     const inf = std.math.inf(f32);
     const ok: Scene = .{ .camera = front_camera, .background = red };
 
-    var cases: [23]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
+    var cases: [24]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
     cases[0][0].camera.target = ok.camera.position;
     cases[1][0].camera.up = .init(0, 0, 2);
     cases[2][0].camera.near = 0;
@@ -1039,6 +1057,12 @@ test "invalid scenes are refused and leave the image unchanged" {
     cases[21][0].shadow_map_size = 0;
     cases[22] = .{ ok, error.InvalidShadow };
     cases[22][0].light = .{ .direction = .one, .shadow = .{ .size = nan } };
+
+    cases[23] = .{ ok, error.TooManyLights };
+    cases[23][0].point_lights = &@as([5]scene_mod.PointLight, @splat(.{
+        .position = .zero,
+        .cone = .{ .direction = .one, .casts_shadow = true },
+    }));
 
     var fb: Framebuffer = try .init(testing.allocator, 4, 4);
     defer fb.deinit(testing.allocator);
