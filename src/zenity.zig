@@ -29,6 +29,7 @@ pub const DirectionalLight = scene.DirectionalLight;
 pub const Scene = scene.Scene;
 pub const meshes = scene.meshes;
 pub const shapes = @import("shapes.zig");
+pub const mesh_tools = @import("mesh_tools.zig");
 
 pub const Framebuffer = @import("Framebuffer.zig");
 pub const png = @import("png.zig");
@@ -61,6 +62,7 @@ test {
     _ = geometry;
     _ = scene;
     _ = shapes;
+    _ = mesh_tools;
     _ = Framebuffer;
     _ = png;
     _ = raster;

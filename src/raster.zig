@@ -5,6 +5,7 @@ const math = @import("math.zig");
 const Vec3 = math.Vec3;
 const Vec4 = math.Vec4;
 const Mat4 = math.Mat4;
+const NormalMatrix = math.NormalMatrix;
 const Frustum = @import("geometry.zig").Frustum;
 const scene_mod = @import("scene.zig");
 const Scene = scene_mod.Scene;
@@ -64,32 +65,6 @@ fn validate(scene: Scene, view_proj: Mat4) RenderError!void {
 fn toPoint(v: Vec3) Vec4 {
     return .init(v.x, v.y, v.z, 1);
 }
-
-/// Transforms normals. Built from cofactors rather than an inverse, so flattened objects work.
-const NormalMatrix = struct {
-    cols: [3]Vec3,
-    /// The transform turns the object inside out, which reverses its winding.
-    mirrored: bool,
-
-    fn init(model: Mat4) NormalMatrix {
-        // One common factor keeps the products in range without changing any direction.
-        const raw = [3]Vec3{ model.cols[0].xyz(), model.cols[1].xyz(), model.cols[2].xyz() };
-        const largest = @max(raw[0].maxAbs(), raw[1].maxAbs(), raw[2].maxAbs());
-        if (largest == 0) return .{ .cols = @splat(.zero), .mirrored = false };
-        var axes: [3]Vec3 = undefined;
-        for (&axes, raw) |*axis, r| axis.* = .init(r.x / largest, r.y / largest, r.z / largest);
-        const x = axes[1].cross(axes[2]);
-        const y = axes[2].cross(axes[0]);
-        const z = axes[0].cross(axes[1]);
-        const mirrored = axes[0].normalize().dot(axes[1].normalize().cross(axes[2].normalize())) < 0;
-        const sign: f32 = if (mirrored) -1 else 1;
-        return .{ .cols = .{ x.scale(sign), y.scale(sign), z.scale(sign) }, .mirrored = mirrored };
-    }
-
-    fn apply(m: NormalMatrix, n: Vec3) Vec3 {
-        return m.cols[0].scale(n.x).add(m.cols[1].scale(n.y)).add(m.cols[2].scale(n.z)).normalize();
-    }
-};
 
 const Shader = struct {
     ambient: Vec3,
