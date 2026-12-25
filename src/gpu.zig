@@ -8,6 +8,7 @@ const Sphere = geometry.Sphere;
 const scene_mod = @import("scene.zig");
 const Instance = scene_mod.Instance;
 const Mesh = scene_mod.Mesh;
+const Material = scene_mod.Material;
 const Vertex = scene_mod.Vertex;
 const Scene = scene_mod.Scene;
 
@@ -33,9 +34,27 @@ pub const Uniforms = extern struct {
     }
 };
 
+/// Matches `Material` in shader.wgsl.
+pub const MaterialUniforms = extern struct {
+    textures: u32,
+    padding: [3]u32 = @splat(0),
+
+    /// Bits of `textures`, and the order of the texture bindings.
+    pub const slots = [_][]const u8{"color_texture"};
+
+    pub fn init(material: Material) MaterialUniforms {
+        var textures: u32 = 0;
+        inline for (slots, 0..) |name, i| {
+            if (@field(material, name) != null) textures |= 1 << i;
+        }
+        return .{ .textures = textures };
+    }
+};
+
 /// Consecutive instances that one draw call can cover.
 pub const Run = struct {
     mesh: *const Mesh,
+    material: ?*const Material,
     /// Turned inside out by its scale, which reverses the winding.
     mirrored: bool,
     first: u32,
@@ -50,14 +69,15 @@ pub const RunIterator = struct {
         const first = it.next_index;
         if (first == it.instances.len) return null;
         const mesh = it.instances[first].mesh;
+        const material = it.instances[first].material;
         const mirrored = isMirrored(it.instances[first]);
         var end = first + 1;
         while (end < it.instances.len) : (end += 1) {
             const instance = &it.instances[end];
-            if (instance.mesh != mesh or isMirrored(instance.*) != mirrored) break;
+            if (instance.mesh != mesh or instance.material != material or isMirrored(instance.*) != mirrored) break;
         }
         it.next_index = end;
-        return .{ .mesh = mesh, .mirrored = mirrored, .first = first, .count = end - first };
+        return .{ .mesh = mesh, .material = material, .mirrored = mirrored, .first = first, .count = end - first };
     }
 
     fn isMirrored(instance: Instance) bool {
@@ -101,6 +121,7 @@ pub const vertex_buffers = [_]VertexBuffer{
     .{ .arrayStride = @sizeOf(Vertex), .attributes = &.{
         .{ .shaderLocation = 0, .format = "float32x3", .offset = @offsetOf(Vertex, "position") },
         .{ .shaderLocation = 1, .format = "float32x3", .offset = @offsetOf(Vertex, "normal") },
+        .{ .shaderLocation = 6, .format = "float32x2", .offset = @offsetOf(Vertex, "uv") },
     } },
     .{ .arrayStride = @sizeOf(Instance), .stepMode = "instance", .attributes = &.{
         .{ .shaderLocation = 2, .format = "float32x3", .offset = transform_offset + @offsetOf(Transform, "translation") },
@@ -119,9 +140,10 @@ test "uniform layout matches WGSL alignment" {
     try testing.expectEqual(64, @offsetOf(Uniforms, "ambient"));
 }
 
-test "runs split on mesh and handedness and cover every instance" {
+test "runs split on mesh, material and handedness and cover every instance" {
     const a = scene_mod.meshes.cube;
     const b = scene_mod.meshes.plane;
+    const material: Material = .{};
     const flipped: scene_mod.Transform = .{ .scale = .init(-1, 1, 1) };
     const twice: scene_mod.Transform = .{ .scale = .init(-1, -1, 1) };
     var it: RunIterator = .{ .instances = &.{
@@ -130,11 +152,13 @@ test "runs split on mesh and handedness and cover every instance" {
         .{ .mesh = &a, .transform = flipped },
         .{ .mesh = &b },
         .{ .mesh = &a },
+        .{ .mesh = &a, .material = &material },
     } };
-    try testing.expectEqual(Run{ .mesh = &a, .mirrored = false, .first = 0, .count = 2 }, it.next().?);
-    try testing.expectEqual(Run{ .mesh = &a, .mirrored = true, .first = 2, .count = 1 }, it.next().?);
-    try testing.expectEqual(Run{ .mesh = &b, .mirrored = false, .first = 3, .count = 1 }, it.next().?);
-    try testing.expectEqual(Run{ .mesh = &a, .mirrored = false, .first = 4, .count = 1 }, it.next().?);
+    try testing.expectEqual(Run{ .mesh = &a, .material = null, .mirrored = false, .first = 0, .count = 2 }, it.next().?);
+    try testing.expectEqual(Run{ .mesh = &a, .material = null, .mirrored = true, .first = 2, .count = 1 }, it.next().?);
+    try testing.expectEqual(Run{ .mesh = &b, .material = null, .mirrored = false, .first = 3, .count = 1 }, it.next().?);
+    try testing.expectEqual(Run{ .mesh = &a, .material = null, .mirrored = false, .first = 4, .count = 1 }, it.next().?);
+    try testing.expectEqual(Run{ .mesh = &a, .material = &material, .mirrored = false, .first = 5, .count = 1 }, it.next().?);
     try testing.expectEqual(null, it.next());
 
     var empty: RunIterator = .{ .instances = &.{} };

@@ -8,9 +8,21 @@ struct Frame {
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 
+// Matches MaterialUniforms in gpu.zig.
+struct Material {
+    // Which textures are set; the others are blank.
+    textures: u32,
+}
+const COLOR_TEXTURE = 1u;
+
+@group(1) @binding(0) var<uniform> material: Material;
+@group(1) @binding(1) var color_sampler: sampler;
+@group(1) @binding(2) var color_texture: texture_2d<f32>;
+
 struct VertexIn {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
+    @location(6) uv: vec2f,
     // Per instance.
     @location(2) translation: vec3f,
     @location(3) rotation: vec4f,
@@ -22,6 +34,7 @@ struct VertexOut {
     @builtin(position) position: vec4f,
     @location(0) normal: vec3f,
     @location(1) @interpolate(flat) color: vec3f,
+    @location(2) uv: vec2f,
 }
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
@@ -41,12 +54,17 @@ fn vertex(in: VertexIn) -> VertexOut {
     out.position = frame.view_proj * vec4f(rotate(in.rotation, in.position * in.scale) + in.translation, 1.0);
     out.normal = normal / max(length(normal), 1e-30);
     out.color = in.color;
+    out.uv = in.uv;
     return out;
 }
 
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4f {
+    var color = in.color;
+    if ((material.textures & COLOR_TEXTURE) != 0u) {
+        color *= textureSample(color_texture, color_sampler, in.uv).rgb;
+    }
     let normal = in.normal / max(length(in.normal), 1e-30);
     let amount = max(0.0, dot(normal, frame.to_light.xyz));
-    return vec4f(in.color * (frame.ambient.xyz + frame.light.xyz * amount), 1.0);
+    return vec4f(color * (frame.ambient.xyz + frame.light.xyz * amount), 1.0);
 }

@@ -23,6 +23,36 @@ const ambient: zenity.Vec3 = .init(0.12, 0.14, 0.18);
 const background: zenity.Vec3 = .init(0.25, 0.42, 0.65);
 const tilt: Quat = .fromAxisAngle(.init(1, 0.5, -1), 0.9);
 
+/// Uneven colours, so that a flipped or shifted texture is noticed.
+const pattern_pixels = blk: {
+    @setEvalBranchQuota(10000);
+    var out: [16 * 8][4]u8 = undefined;
+    for (&out, 0..) |*p, i| {
+        const x = i % 16;
+        const y = i / 16;
+        p.* = .{ x * 16, y * 32, if ((x / 4 + y / 4) % 2 == 0) 220 else 40, 255 };
+    }
+    break :blk out;
+};
+const linear_texture: zenity.Texture = .{ .width = 16, .height = 8, .pixels = &pattern_pixels };
+const nearest_texture: zenity.Texture = .{ .width = 16, .height = 8, .pixels = &pattern_pixels, .filter = .nearest, .encoding = .linear };
+const wrapped_texture: zenity.Texture = .{ .width = 16, .height = 8, .pixels = &pattern_pixels, .wrap_u = .clamp, .wrap_v = .mirror };
+const unknown_texture: zenity.Texture = .{ .width = 8, .height = 16, .pixels = &pattern_pixels };
+const linear_material: zenity.Material = .{ .color_texture = &linear_texture };
+const nearest_material: zenity.Material = .{ .color_texture = &nearest_texture };
+const wrapped_material: zenity.Material = .{ .color_texture = &wrapped_texture };
+
+/// Texture coordinates from -1 to 2.
+const wide_plane: zenity.Mesh = .{
+    .vertices = &.{
+        .{ .position = .init(-0.5, 0, 0.5), .normal = .init(0, 1, 0), .uv = .{ -1, 2 } },
+        .{ .position = .init(0.5, 0, 0.5), .normal = .init(0, 1, 0), .uv = .{ 2, 2 } },
+        .{ .position = .init(0.5, 0, -0.5), .normal = .init(0, 1, 0), .uv = .{ 2, -1 } },
+        .{ .position = .init(-0.5, 0, -0.5), .normal = .init(0, 1, 0), .uv = .{ -1, -1 } },
+    },
+    .triangles = plane.triangles,
+};
+
 const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize = null }{
     .{ .name = "empty", .scene = .{ .camera = camera, .background = background } },
     .{ .name = "unlit", .scene = .{ .camera = camera, .instances = &.{.{ .mesh = &cube, .color = .init(0.5, 0.2, 0.9) }} } },
@@ -57,6 +87,18 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .instances = &.{
             .{ .mesh = &plane, .color = .init(0.4, 0.8, 0.4), .transform = .{ .scale = .init(50, 1, 50) } },
             .{ .mesh = &cube, .transform = .{ .translation = .init(0.4, 0.5, -0.8), .rotation = tilt } },
+        },
+    } },
+    .{ .name = "textures", .scene = .{
+        .camera = camera,
+        .light = light,
+        .ambient = ambient,
+        .background = background,
+        .instances = &.{
+            .{ .mesh = &wide_plane, .material = &wrapped_material, .transform = .{ .scale = .init(6, 1, 6) } },
+            .{ .mesh = &cube, .material = &linear_material, .transform = .{ .translation = .init(-1.2, 0.8, 0.5), .rotation = tilt } },
+            .{ .mesh = &cube, .material = &nearest_material, .color = .init(1, 0.7, 0.7), .transform = .{ .translation = .init(1.2, 0.8, 0.5), .rotation = tilt } },
+            .{ .mesh = &cube, .transform = .{ .translation = .init(0, 0.5, -1) } },
         },
     } },
     .{ .name = "orthographic", .scene = .{
@@ -101,6 +143,9 @@ const many = blk: {
 /// Scenes the renderer must refuse.
 const refused = [_]struct { err: anyerror, scene: zenity.Scene }{
     .{ .err = error.UnknownMesh, .scene = .{ .camera = camera, .instances = &.{.{ .mesh = &unknown }} } },
+    .{ .err = error.UnknownTexture, .scene = .{ .camera = camera, .instances = &.{
+        .{ .mesh = &cube, .material = &.{ .color_texture = &unknown_texture } },
+    } } },
     .{ .err = error.InvalidCamera, .scene = .{ .camera = .{ .position = .zero } } },
     .{ .err = error.InvalidLight, .scene = .{ .camera = camera, .light = .{ .direction = .zero } } },
     .{ .err = error.InvalidColor, .scene = .{ .camera = camera, .instances = &.{.{ .mesh = &cube, .color = .init(-1, 0, 0) }} } },
@@ -123,6 +168,10 @@ const App = struct {
         renderer.removeMesh(&cube);
         try renderer.addMesh(&plane);
         try renderer.addMesh(&cube);
+        try renderer.addMesh(&wide_plane);
+        try renderer.addTexture(&linear_texture);
+        renderer.removeTexture(&linear_texture);
+        for ([_]*const zenity.Texture{ &linear_texture, &nearest_texture, &wrapped_texture }) |t| try renderer.addTexture(t);
         if (renderer.addMesh(&cube)) |_| return error.DuplicateAccepted else |err| {
             if (err != error.MeshAlreadyAdded) return err;
         }

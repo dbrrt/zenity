@@ -22,7 +22,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 011 | Scene graph with parent and child transforms | yes |
 | **Materials and lights** | | |
 | 012 | Textures on the CPU: coordinates, filtering, wrapping | yes |
-| 013 | Textures in the browser | |
+| 013 | Textures in the browser | yes |
 | 014 | Mipmaps | |
 | 015 | PNG decoding | |
 | 016 | Vertex colours | |

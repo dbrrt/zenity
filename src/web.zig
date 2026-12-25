@@ -11,6 +11,8 @@ const Frustum = geometry.Frustum;
 const scene_mod = @import("scene.zig");
 const Instance = scene_mod.Instance;
 const Mesh = scene_mod.Mesh;
+const Material = scene_mod.Material;
+const Texture = @import("Texture.zig");
 const Scene = scene_mod.Scene;
 
 pub const RenderError = error{
@@ -20,10 +22,14 @@ pub const RenderError = error{
     InvalidTransform,
     /// An instance uses a mesh that was not passed to `addMesh`.
     UnknownMesh,
+    InvalidTexture,
+    /// A material uses a texture that was not passed to `addTexture`.
+    UnknownTexture,
     OutOfMemory,
 };
 
-/// Instances kept on the GPU. Their meshes must stay added while it is drawn.
+/// Instances kept on the GPU. Their meshes and textures must stay added, and their materials must
+/// stay where they are, while it is drawn.
 pub const Batch = struct {
     runs: []Run,
     instances: Handle,
@@ -34,6 +40,13 @@ pub const Batch = struct {
 pub const Renderer = struct {
     gpa: Allocator,
     meshes: std.AutoHashMapUnmanaged(*const Mesh, GpuMesh) = .empty,
+    textures: std.AutoHashMapUnmanaged(*const Texture, GpuTexture) = .empty,
+    materials: std.AutoHashMapUnmanaged(?*const Material, GpuMaterial) = .empty,
+    samplers: std.AutoHashMapUnmanaged(SamplerKey, Handle) = .empty,
+    material_layout: Handle,
+    /// Stands in for textures that a material does not have.
+    blank: GpuTexture,
+    frame: u64 = 0,
     /// Indexed by whether the instances are mirrored.
     pipelines: [2]Handle,
     uniforms: Handle,
@@ -50,6 +63,17 @@ pub const Renderer = struct {
     pub const Stats = struct { instances: usize = 0, draw_calls: usize = 0 };
 
     const GpuMesh = struct { vertices: Handle, indices: Handle, index_count: u32, bounds: geometry.Sphere };
+
+    const GpuTexture = struct { texture: Handle, view: Handle };
+
+    /// Tracks a caller's material. `value` is what the GPU has.
+    const GpuMaterial = struct { value: Material, uniforms: Handle, group: Handle, last_used: u64 };
+
+    const SamplerKey = struct {
+        filter: Texture.Filter = .linear,
+        wrap_u: Texture.Wrap = .repeat,
+        wrap_v: Texture.Wrap = .repeat,
+    };
 
     const Bounds = struct {
         meshes: *const std.AutoHashMapUnmanaged(*const Mesh, GpuMesh),
@@ -68,7 +92,22 @@ pub const Renderer = struct {
         const group_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
             .{ .binding = 0, .visibility = js.stage.vertex | js.stage.fragment, .buffer = .{ .type = "uniform" } },
         } });
-        const layout = try js.create(gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{group_layout} });
+        const slots = gpu.MaterialUniforms.slots;
+        const LayoutEntry = struct {
+            binding: u32,
+            visibility: u32 = js.stage.fragment,
+            buffer: ?struct { type: []const u8 = "uniform" } = null,
+            sampler: ?struct { type: []const u8 = "filtering" } = null,
+            texture: ?struct { sampleType: []const u8 = "float" } = null,
+        };
+        var material_entries: [1 + 2 * slots.len]LayoutEntry = undefined;
+        material_entries[0] = .{ .binding = 0, .buffer = .{} };
+        for (0..slots.len) |i| {
+            material_entries[1 + 2 * i] = .{ .binding = 1 + 2 * i, .sampler = .{} };
+            material_entries[2 + 2 * i] = .{ .binding = 2 + 2 * i, .texture = .{} };
+        }
+        const material_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = material_entries });
+        const layout = try js.create(gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{ group_layout, material_layout } });
         const module = try js.create(gpa, "createShaderModule", .{ .code = @as([]const u8, @embedFile("web/shader.wgsl")) });
         var pipelines: [2]Handle = undefined;
         for (&pipelines, [_][]const u8{ "ccw", "cw" }) |*pipeline, front_face| {
@@ -85,6 +124,8 @@ pub const Renderer = struct {
         return .{
             .gpa = gpa,
             .pipelines = pipelines,
+            .material_layout = material_layout,
+            .blank = try createTexture(gpa, .{ .width = 1, .height = 1, .pixels = &.{@splat(255)} }),
             .uniforms = uniforms,
             .bind_group = try js.create(gpa, "createBindGroup", .{ .layout = group_layout, .entries = .{
                 .{ .binding = 0, .resource = .{ .buffer = uniforms } },
@@ -115,6 +156,124 @@ pub const Renderer = struct {
         const entry = r.meshes.fetchRemove(mesh) orelse return;
         js.release(entry.value.vertices);
         js.release(entry.value.indices);
+    }
+
+    /// Copies a texture to the GPU so that materials can use it. The texture is identified by its
+    /// address, which must stay valid until `removeTexture`. Later changes to it have no effect.
+    pub fn addTexture(r: *Renderer, texture: *const Texture) (error{ InvalidTexture, TextureAlreadyAdded } || Allocator.Error)!void {
+        try texture.validate();
+        if (r.textures.contains(texture)) return error.TextureAlreadyAdded;
+        try r.textures.ensureUnusedCapacity(r.gpa, 1);
+        r.textures.putAssumeCapacity(texture, try createTexture(r.gpa, texture.*));
+    }
+
+    /// Releases a texture's GPU memory. Does nothing if it was not added.
+    pub fn removeTexture(r: *Renderer, texture: *const Texture) void {
+        const entry = r.textures.fetchRemove(texture) orelse return;
+        // Materials would otherwise keep referring to it.
+        var it = r.materials.iterator();
+        while (it.next()) |material| inline for (gpu.MaterialUniforms.slots) |name| {
+            if (@field(material.value_ptr.value, name) == texture) {
+                releaseMaterial(material.value_ptr.*);
+                r.materials.removeByPtr(material.key_ptr);
+                break;
+            }
+        };
+        js.release(entry.value.view);
+        js.release(entry.value.texture);
+    }
+
+    fn createTexture(gpa: Allocator, texture: Texture) Allocator.Error!GpuTexture {
+        const size = [2]u32{ texture.width, texture.height };
+        const handle = try js.create(gpa, "createTexture", .{
+            .size = size,
+            .format = switch (texture.encoding) {
+                .srgb => "rgba8unorm-srgb",
+                .linear => "rgba8unorm",
+            },
+            .usage = js.texture_usage.texture_binding | js.texture_usage.copy_dst,
+        });
+        errdefer js.release(handle);
+        try js.writeTexture(gpa, .{
+            .to = .{ .texture = handle },
+            .layout = .{ .bytesPerRow = texture.width * 4 },
+            .size = size,
+        }, std.mem.sliceAsBytes(texture.pixels));
+        return .{ .texture = handle, .view = try js.createView(gpa, handle, .{}) };
+    }
+
+    fn sampler(r: *Renderer, key: SamplerKey) Allocator.Error!Handle {
+        const entry = try r.samplers.getOrPut(r.gpa, key);
+        errdefer r.samplers.removeByPtr(entry.key_ptr);
+        if (!entry.found_existing) {
+            const modes = [_][]const u8{ "repeat", "mirror-repeat", "clamp-to-edge" };
+            entry.value_ptr.* = try js.create(r.gpa, "createSampler", .{
+                .magFilter = @tagName(key.filter),
+                .minFilter = @tagName(key.filter),
+                .addressModeU = modes[@intFromEnum(key.wrap_u)],
+                .addressModeV = modes[@intFromEnum(key.wrap_v)],
+            });
+        }
+        return entry.value_ptr.*;
+    }
+
+    /// Brings the GPU's copy of a material up to date.
+    fn prepareMaterial(r: *Renderer, source: ?*const Material) Allocator.Error!void {
+        const value: Material = if (source) |m| m.* else .{};
+        if (r.materials.getPtr(source)) |known| {
+            known.last_used = r.frame;
+            if (std.meta.eql(known.value, value)) return;
+            releaseMaterial(known.*);
+            _ = r.materials.remove(source);
+        }
+        try r.materials.ensureUnusedCapacity(r.gpa, 1);
+        const uniforms: gpu.MaterialUniforms = .init(value);
+        const buffer = try js.create(r.gpa, "createBuffer", .{
+            .size = @sizeOf(gpu.MaterialUniforms),
+            .usage = js.buffer_usage.uniform | js.buffer_usage.copy_dst,
+        });
+        errdefer js.release(buffer);
+        js.writeBuffer(buffer, 0, std.mem.asBytes(&uniforms));
+
+        const slots = gpu.MaterialUniforms.slots;
+        const Resource = union(enum) {
+            buffer: Handle,
+            object: Handle,
+
+            pub fn jsonStringify(resource: @This(), jw: anytype) !void {
+                switch (resource) {
+                    .buffer => |b| try jw.write(.{ .buffer = b }),
+                    .object => |o| try jw.write(o),
+                }
+            }
+        };
+        var entries: [1 + 2 * slots.len]struct { binding: u32, resource: Resource } = undefined;
+        entries[0] = .{ .binding = 0, .resource = .{ .buffer = buffer } };
+        inline for (slots, 0..) |name, i| {
+            const texture = @field(value, name);
+            const key: SamplerKey = if (texture) |t| .{ .filter = t.filter, .wrap_u = t.wrap_u, .wrap_v = t.wrap_v } else .{};
+            const view = if (texture) |t| r.textures.getPtr(t).?.view else r.blank.view;
+            entries[1 + 2 * i] = .{ .binding = 1 + 2 * i, .resource = .{ .object = try r.sampler(key) } };
+            entries[2 + 2 * i] = .{ .binding = 2 + 2 * i, .resource = .{ .object = view } };
+        }
+        const group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.material_layout, .entries = entries });
+        r.materials.putAssumeCapacity(source, .{ .value = value, .uniforms = buffer, .group = group, .last_used = r.frame });
+    }
+
+    fn releaseMaterial(material: GpuMaterial) void {
+        js.release(material.group);
+        js.release(material.uniforms);
+    }
+
+    /// Forgets materials that have not been used for a while; the caller may have freed them.
+    fn dropUnusedMaterials(r: *Renderer) void {
+        const patience = 256;
+        if (r.frame % patience != 0) return;
+        var it = r.materials.iterator();
+        while (it.next()) |entry| if (entry.value_ptr.last_used + patience < r.frame) {
+            releaseMaterial(entry.value_ptr.*);
+            r.materials.removeByPtr(entry.key_ptr);
+        };
     }
 
     /// Copies instances that will not change to the GPU, so that drawing them again costs almost
@@ -158,7 +317,10 @@ pub const Renderer = struct {
         try scene.validateLighting();
         try r.validateInstances(scene.instances);
         for (batches) |batch| {
-            for (batch.runs) |b| if (!r.meshes.contains(b.run.mesh)) return error.UnknownMesh;
+            for (batch.runs) |b| {
+                if (!r.meshes.contains(b.run.mesh)) return error.UnknownMesh;
+                try r.validateMaterial(b.run.material);
+            }
         }
 
         try r.visible.ensureTotalCapacity(r.gpa, scene.instances.len);
@@ -166,6 +328,14 @@ pub const Renderer = struct {
         const instances = gpu.cull(frustum, Bounds{ .meshes = &r.meshes }, scene.instances, r.visible.allocatedSlice());
 
         try r.resize(frame.width, frame.height);
+
+        r.frame += 1;
+        for (batches) |batch| {
+            for (batch.runs) |b| try r.prepareMaterial(b.run.material);
+        }
+        var used: gpu.RunIterator = .{ .instances = instances };
+        while (used.next()) |run| try r.prepareMaterial(run.material);
+        r.dropUnusedMaterials();
 
         r.stats = .{};
         js.writeBuffer(r.uniforms, 0, std.mem.asBytes(&uniforms));
@@ -219,6 +389,7 @@ pub const Renderer = struct {
     fn draw(r: *Renderer, run: gpu.Run) void {
         const mesh = r.meshes.get(run.mesh).?;
         js.setPipeline(r.pipelines[@intFromBool(run.mirrored)]);
+        js.setBindGroup(1, r.materials.getPtr(run.material).?.group);
         js.setVertexBuffer(0, mesh.vertices);
         js.setIndexBuffer(mesh.indices);
         js.drawIndexed(mesh.index_count, run.count, run.first);
@@ -228,12 +399,25 @@ pub const Renderer = struct {
 
     fn validateInstances(r: *Renderer, instances: []const Instance) RenderError!void {
         var known: ?*const Mesh = null;
+        var known_material: ?*const Material = null;
         for (instances) |*instance| {
             try instance.validate();
             if (instance.mesh != known) {
                 if (!r.meshes.contains(instance.mesh)) return error.UnknownMesh;
                 known = instance.mesh;
             }
+            if (instance.material != known_material) {
+                try r.validateMaterial(instance.material);
+                known_material = instance.material;
+            }
+        }
+    }
+
+    fn validateMaterial(r: *Renderer, source: ?*const Material) RenderError!void {
+        const material = source orelse return;
+        try material.validate();
+        inline for (gpu.MaterialUniforms.slots) |name| {
+            if (@field(material, name)) |texture| if (!r.textures.contains(texture)) return error.UnknownTexture;
         }
     }
 

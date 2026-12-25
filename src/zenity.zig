@@ -55,6 +55,8 @@ comptime {
         _ = &web.Renderer.render;
         _ = &web.Renderer.addMesh;
         _ = &web.Renderer.removeMesh;
+        _ = &web.Renderer.addTexture;
+        _ = &web.Renderer.removeTexture;
         _ = &web.Renderer.createBatch;
         _ = &web.Renderer.destroyBatch;
     }
