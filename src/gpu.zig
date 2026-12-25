@@ -13,6 +13,9 @@ const Scene = scene_mod.Scene;
 pub const Uniforms = extern struct {
     view_proj: math.Mat4,
     eye: math.Vec4,
+    position: math.Vec3,
+    fog_density: f32,
+    fog_color: math.Vec4,
     ambient: math.Vec4,
     ambient_ground: math.Vec4,
     to_light: math.Vec4,
@@ -50,6 +53,9 @@ pub const Uniforms = extern struct {
         return .{
             .view_proj = try scene.camera.viewProjection(aspect),
             .eye = scene.camera.eye(),
+            .position = scene.camera.position,
+            .fog_density = if (scene.fog) |f| f.density else 0,
+            .fog_color = if (scene.fog) |f| pad(f.color) else pad(.zero),
             .ambient = pad(scene.ambient),
             .ambient_ground = pad(scene.ambient_ground orelse scene.ambient),
             .to_light = pad(light.direction.normalize().scale(-1)),
@@ -164,8 +170,8 @@ const transform_offset = @offsetOf(Instance, "transform");
 const testing = std.testing;
 
 test "uniform layout matches WGSL alignment" {
-    try testing.expectEqual(160, @offsetOf(Uniforms, "point_lights"));
-    try testing.expectEqual(80, @offsetOf(Uniforms, "ambient"));
+    try testing.expectEqual(192, @offsetOf(Uniforms, "point_lights"));
+    try testing.expectEqual(112, @offsetOf(Uniforms, "ambient"));
 }
 
 test "material layout matches WGSL alignment" {

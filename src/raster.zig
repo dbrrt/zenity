@@ -17,6 +17,8 @@ const Surface = shading.Surface;
 pub const RenderError = error{
     InvalidCamera,
     InvalidLight,
+    /// The density is negative or not finite.
+    InvalidFog,
     /// More than `Scene.max_point_lights`.
     TooManyLights,
     /// A colour is negative or not finite.
@@ -872,6 +874,20 @@ test "ambient light can differ between up and down" {
     }
 }
 
+test "fog hides distant objects, but not the background" {
+    for ([_]f32{ 0, 1, 4 }, [_]f32{ 1, @exp(-1.0), @exp(-16.0) }) |density, clarity| for ([_]scene_mod.Material{ .{}, .{ .shading = .unlit } }) |material| {
+        var fb = try renderTest(9, .{
+            .camera = front_camera,
+            .background = green,
+            .fog = .{ .color = blue, .density = density },
+            .instances = &.{.{ .mesh = &square, .color = red, .material = &material }},
+        });
+        defer fb.deinit(testing.allocator);
+        try expectPixel(fb, 4, 4, .init(clarity, 0, 1 - clarity));
+        try expectPixel(fb, 0, 0, green);
+    };
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },
@@ -887,7 +903,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     const inf = std.math.inf(f32);
     const ok: Scene = .{ .camera = front_camera, .background = red };
 
-    var cases: [20]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
+    var cases: [21]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
     cases[0][0].camera.target = ok.camera.position;
     cases[1][0].camera.up = .init(0, 0, 2);
     cases[2][0].camera.near = 0;
@@ -927,6 +943,9 @@ test "invalid scenes are refused and leave the image unchanged" {
     cases[18][0].point_lights = &.{.{ .position = .zero, .range = nan }};
     cases[19] = .{ ok, error.TooManyLights };
     cases[19][0].point_lights = &@as([Scene.max_point_lights + 1]scene_mod.PointLight, @splat(.{ .position = .zero }));
+
+    cases[20] = .{ ok, error.InvalidFog };
+    cases[20][0].fog = .{ .color = red, .density = -1 };
 
     var fb: Framebuffer = try .init(testing.allocator, 4, 4);
     defer fb.deinit(testing.allocator);

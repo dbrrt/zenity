@@ -29,6 +29,7 @@ pub const Instance = scene.Instance;
 pub const Camera = scene.Camera;
 pub const DirectionalLight = scene.DirectionalLight;
 pub const PointLight = scene.PointLight;
+pub const Fog = scene.Fog;
 pub const Scene = scene.Scene;
 pub const meshes = scene.meshes;
 pub const Graph = @import("Graph.zig");

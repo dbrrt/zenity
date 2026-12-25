@@ -18,6 +18,7 @@ const Scene = scene_mod.Scene;
 pub const RenderError = error{
     InvalidCamera,
     InvalidLight,
+    InvalidFog,
     TooManyLights,
     InvalidColor,
     InvalidTransform,

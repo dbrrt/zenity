@@ -34,7 +34,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 022 | Point lights | yes |
 | 023 | Spot lights | yes |
 | 024 | Sky and ground ambient light | yes |
-| 025 | Fog | |
+| 025 | Fog | yes |
 | 026 | Shadows from directional lights | |
 | 027 | Soft shadow edges | |
 | 028 | Shadows from spot lights | |

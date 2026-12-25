@@ -3,6 +3,9 @@ struct Frame {
     view_proj: mat4x4f,
     // The camera's position, or the direction to it if w is 0.
     eye: vec4f,
+    position: vec3f,
+    fog_density: f32,
+    fog_color: vec4f,
     ambient: vec4f,
     ambient_ground: vec4f,
     to_light: vec4f,
@@ -176,6 +179,11 @@ fn bend_normal(normal: vec3f, world: vec3f, uv: vec2f) -> vec3f {
     return bent / max(length(bent), 1e-6);
 }
 
+fn finish(color: vec3f, alpha: f32, world: vec3f) -> vec4f {
+    let x = distance(world, frame.position) * frame.fog_density;
+    return vec4f(mix(frame.fog_color.rgb, color, exp(-x * x)), alpha);
+}
+
 @fragment
 fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     var color = in.color.rgb;
@@ -208,7 +216,7 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         alpha = 1.0;
     }
     if (material.shading == UNLIT) {
-        return vec4f(color + emissive, alpha);
+        return finish(color + emissive, alpha, in.world);
     }
     normal *= select(-1.0, 1.0, front);
     let to_eye = normalize(frame.eye.xyz - in.world * frame.eye.w);
@@ -225,5 +233,5 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         let cone = saturate(dot(l.cone_direction, -to_light) * l.cone_scale + l.cone_offset);
         light += reflect_light(brdf, to_light) * l.color * (window / d2 * cone * cone);
     }
-    return vec4f(light + emissive, alpha);
+    return finish(light + emissive, alpha, in.world);
 }

@@ -65,9 +65,11 @@ pub const Lighting = struct {
     to_light: Vec3,
     light: Vec3,
     point_lights: []const scene_mod.PointLight,
+    position: Vec3,
+    fog: ?scene_mod.Fog,
 
     pub fn init(scene: scene_mod.Scene) Lighting {
-        const light = scene.light orelse return .{ .eye = scene.camera.eye(), .ambient = scene.ambient, .ambient_ground = scene.ambient_ground orelse scene.ambient, .to_light = .zero, .light = .zero, .point_lights = scene.point_lights };
+        const light = scene.light orelse return .{ .eye = scene.camera.eye(), .ambient = scene.ambient, .ambient_ground = scene.ambient_ground orelse scene.ambient, .to_light = .zero, .light = .zero, .point_lights = scene.point_lights, .position = scene.camera.position, .fog = scene.fog };
         return .{
             .eye = scene.camera.eye(),
             .ambient = scene.ambient,
@@ -75,6 +77,8 @@ pub const Lighting = struct {
             .to_light = light.direction.normalize().scale(-1),
             .light = light.color,
             .point_lights = scene.point_lights,
+            .position = scene.camera.position,
+            .fog = scene.fog,
         };
     }
 };
@@ -95,7 +99,7 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     }
     var emissive = material.emissive;
     if (material.emissive_texture) |t| emissive = emissive.mul(sample(t.*, s, footprint).xyz());
-    if (material.shading == .unlit) return withAlpha(color.add(emissive), alpha);
+    if (material.shading == .unlit) return finish(lighting, s, color.add(emissive), alpha);
     var metallic = material.metallic;
     var roughness = material.roughness;
     if (material.metallic_roughness_texture) |t| {
@@ -115,7 +119,7 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
         const cone = if (l.cone) |c| c.strength(to_light.negate()) else 1;
         light = light.add(brdf.reflect(to_light).mul(l.color).scale(falloff(l, offset.length()) * cone));
     }
-    return withAlpha(light.add(emissive), alpha);
+    return finish(lighting, s, light.add(emissive), alpha);
 }
 
 fn falloff(l: scene_mod.PointLight, distance: f32) f32 {
@@ -197,7 +201,8 @@ pub const Brdf = struct {
     }
 };
 
-fn withAlpha(c: Vec3, alpha: f32) math.Vec4 {
+fn finish(lighting: Lighting, s: Surface, color: Vec3, alpha: f32) math.Vec4 {
+    const c = if (lighting.fog) |fog| fog.color.lerp(color, fog.clarity(s.position.distance(lighting.position))) else color;
     return .init(c.x, c.y, c.z, alpha);
 }
 
