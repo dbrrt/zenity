@@ -4,6 +4,7 @@ struct Frame {
     // The camera's position, or the direction to it if w is 0.
     eye: vec4f,
     ambient: vec4f,
+    ambient_ground: vec4f,
     to_light: vec4f,
     light: vec4f,
     point_light_count: u32,
@@ -212,7 +213,7 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     normal *= select(-1.0, 1.0, front);
     let to_eye = normalize(frame.eye.xyz - in.world * frame.eye.w);
     let brdf = make_brdf(color, metallic, roughness, normal, to_eye);
-    var light = reflect_ambient(brdf) * frame.ambient.xyz;
+    var light = reflect_ambient(brdf) * mix(frame.ambient_ground.xyz, frame.ambient.xyz, normal.y * 0.5 + 0.5);
     light += reflect_light(brdf, frame.to_light.xyz) * frame.light.xyz;
     for (var i = 0u; i < frame.point_light_count; i++) {
         let l = frame.point_lights[i];

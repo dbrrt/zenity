@@ -60,16 +60,18 @@ pub const Lighting = struct {
     /// The camera's position with `w` 1. Without perspective, the direction to it with `w` 0.
     eye: math.Vec4,
     ambient: Vec3,
+    ambient_ground: Vec3,
     /// Points towards the light.
     to_light: Vec3,
     light: Vec3,
     point_lights: []const scene_mod.PointLight,
 
     pub fn init(scene: scene_mod.Scene) Lighting {
-        const light = scene.light orelse return .{ .eye = scene.camera.eye(), .ambient = scene.ambient, .to_light = .zero, .light = .zero, .point_lights = scene.point_lights };
+        const light = scene.light orelse return .{ .eye = scene.camera.eye(), .ambient = scene.ambient, .ambient_ground = scene.ambient_ground orelse scene.ambient, .to_light = .zero, .light = .zero, .point_lights = scene.point_lights };
         return .{
             .eye = scene.camera.eye(),
             .ambient = scene.ambient,
+            .ambient_ground = scene.ambient_ground orelse scene.ambient,
             .to_light = light.direction.normalize().scale(-1),
             .light = light.color,
             .point_lights = scene.point_lights,
@@ -105,7 +107,7 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     const normal = bendNormal(material, s.normal.normalize(), s, footprint).scale(if (front) 1 else -1);
     const brdf: Brdf = .init(material.shading, color, metallic, roughness, normal, to_eye);
 
-    var light = brdf.ambient().mul(lighting.ambient);
+    var light = brdf.ambient().mul(lighting.ambient_ground.lerp(lighting.ambient, normal.y * 0.5 + 0.5));
     light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light));
     for (lighting.point_lights) |l| {
         const offset = l.position.sub(s.position);

@@ -856,6 +856,22 @@ test "spot lights end at their cone" {
     }
 }
 
+test "ambient light can differ between up and down" {
+    for ([_]f32{ 0.7, 0, -0.7 }) |upward| {
+        var fb = try renderTest(9, .{
+            .camera = front_camera,
+            .ambient = blue,
+            .ambient_ground = red,
+            .instances = &.{.{ .mesh = &square, .transform = .{ .rotation = .fromAxisAngle(.init(-1, 0, 0), upward) } }},
+        });
+        defer fb.deinit(testing.allocator);
+        const share = 0.5 + 0.5 * @sin(upward);
+        const pixel = Framebuffer.decode(fb.pixel(4, 4));
+        try testing.expectApproxEqAbs(share, pixel.z, 0.01);
+        try testing.expectApproxEqAbs(1 - share, pixel.x, 0.01);
+    }
+}
+
 test "empty scenes and collapsed objects leave the background" {
     var fb = try renderTest(8, .{ .camera = front_camera, .background = green, .instances = &.{
         .{ .mesh = &meshes.cube, .transform = .{ .scale = .zero } },

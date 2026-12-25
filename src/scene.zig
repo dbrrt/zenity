@@ -304,6 +304,9 @@ pub const Scene = struct {
     point_lights: []const PointLight = &.{},
     /// Light that reaches every surface. The default with no `light` shows plain colours.
     ambient: Vec3 = .one,
+    /// If set, this is what surfaces facing down receive instead, and `ambient` is for those facing
+    /// up. Others get a mix.
+    ambient_ground: ?Vec3 = null,
     background: Vec3 = .zero,
     instances: []const Instance = &.{},
 
@@ -312,6 +315,7 @@ pub const Scene = struct {
         if (scene.point_lights.len > max_point_lights) return error.TooManyLights;
         for (scene.point_lights) |l| try l.validate();
         try validateColor(scene.ambient);
+        if (scene.ambient_ground) |c| try validateColor(c);
         try validateColor(scene.background);
         const light = scene.light orelse return;
         if (!light.direction.isFinite() or light.direction.maxAbs() == 0) return error.InvalidLight;

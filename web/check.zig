@@ -192,6 +192,7 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .position = .init(-1, 3, 1), .color = .init(6, 4, 2), .cone = .{ .direction = .init(0.1, -1, -0.2), .inner_angle = 0.2, .outer_angle = 0.4 } },
         .{ .position = .init(1.8, 2, 1.5), .color = .init(1, 3, 6), .range = 6, .cone = .{ .direction = .init(-1, -1.2, -1) } },
     } } },
+    .{ .name = "sky and ground light", .scene = .{ .camera = camera, .ambient = .init(0.4, 0.6, 0.9), .ambient_ground = .init(0.3, 0.2, 0.1), .instances = &room } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,

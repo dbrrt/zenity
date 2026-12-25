@@ -14,6 +14,7 @@ pub const Uniforms = extern struct {
     view_proj: math.Mat4,
     eye: math.Vec4,
     ambient: math.Vec4,
+    ambient_ground: math.Vec4,
     to_light: math.Vec4,
     light: math.Vec4,
     point_light_count: u32,
@@ -50,6 +51,7 @@ pub const Uniforms = extern struct {
             .view_proj = try scene.camera.viewProjection(aspect),
             .eye = scene.camera.eye(),
             .ambient = pad(scene.ambient),
+            .ambient_ground = pad(scene.ambient_ground orelse scene.ambient),
             .to_light = pad(light.direction.normalize().scale(-1)),
             .light = pad(light.color),
             .point_light_count = @intCast(scene.point_lights.len),
@@ -162,7 +164,7 @@ const transform_offset = @offsetOf(Instance, "transform");
 const testing = std.testing;
 
 test "uniform layout matches WGSL alignment" {
-    try testing.expectEqual(144, @offsetOf(Uniforms, "point_lights"));
+    try testing.expectEqual(160, @offsetOf(Uniforms, "point_lights"));
     try testing.expectEqual(80, @offsetOf(Uniforms, "ambient"));
 }
 
