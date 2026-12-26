@@ -81,7 +81,7 @@ export async function load(canvas, wasmUrl, { powerPreference = "high-performanc
   /** Draws one frame at the canvas's current size. */
   app.frame = (seconds) => {
     readGamepads(wasm);
-    wasm.zenity_frame(seconds, canvas.width, canvas.height);
+    wasm.zenity_frame(seconds, canvas.width, canvas.height, canvas.width / canvas.clientWidth || 1);
     if (app.error) throw app.error;
   };
   wasm.zenity_init();
@@ -135,6 +135,11 @@ function listen(app) {
   window.addEventListener("mouseup", (e) => wasm.zenity_button(e.button, false));
   canvas.addEventListener("pointerdown", (e) => {
     move(e);
+    if (e.pointerType === "touch") {
+      // Browsers would send a mouse click as well, and focus the canvas only then.
+      e.preventDefault();
+      canvas.focus();
+    }
     if (document.pointerLockElement === canvas) return;
     // Browsers allow this only while handling a click, and the user can refuse.
     if (app.wantsPointer) return Promise.resolve(canvas.requestPointerLock()).catch(() => {});

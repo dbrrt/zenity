@@ -1014,6 +1014,8 @@ pub const Frame = struct {
     /// Canvas size in pixels.
     width: u32,
     height: u32,
+    /// How many canvas pixels there are to a pixel of the page, for the size of texts and widgets.
+    scale: f32 = 1,
     /// Positions are in canvas pixels.
     input: *const Input,
 };
@@ -1040,8 +1042,8 @@ pub fn exportApp(comptime App: type) void {
             app.init(gpa, &renderer) catch |err| report(err);
         }
 
-        fn frame(time: f64, width: u32, height: u32) callconv(.c) void {
-            app.frame(&renderer, .{ .time = time, .width = width, .height = height, .input = &input }) catch |err| report(err);
+        fn frame(time: f64, width: u32, height: u32, scale: f32) callconv(.c) void {
+            app.frame(&renderer, .{ .time = time, .width = width, .height = height, .scale = scale, .input = &input }) catch |err| report(err);
             input.endFrame();
         }
 

@@ -10,6 +10,8 @@ keys: std.EnumSet(Key) = .empty,
 /// Went down or up since the last frame. A quick tap is in both.
 keys_pressed: std.EnumSet(Key) = .empty,
 keys_released: std.EnumSet(Key) = .empty,
+/// Went down since the last frame, or repeated because it is held. For editing text.
+keys_typed: std.EnumSet(Key) = .empty,
 buttons: std.EnumSet(Button) = .empty,
 buttons_pressed: std.EnumSet(Button) = .empty,
 buttons_released: std.EnumSet(Button) = .empty,
@@ -218,7 +220,10 @@ pub const Event = union(enum) {
 
 pub fn handle(in: *Input, event: Event) void {
     switch (event) {
-        .key => |e| change(&in.keys, &in.keys_pressed, &in.keys_released, e.key, e.down),
+        .key => |e| {
+            change(&in.keys, &in.keys_pressed, &in.keys_released, e.key, e.down);
+            if (e.down) in.keys_typed.insert(e.key);
+        },
         .button => |e| change(&in.buttons, &in.buttons_pressed, &in.buttons_released, e.button, e.down),
         .pointer => |e| {
             in.pointer = e.position;
@@ -314,6 +319,7 @@ fn change(held: anytype, pressed: anytype, released: anytype, item: anytype, dow
 pub fn endFrame(in: *Input) void {
     in.keys_pressed = .empty;
     in.keys_released = .empty;
+    in.keys_typed = .empty;
     in.buttons_pressed = .empty;
     in.buttons_released = .empty;
     in.movement = .{ 0, 0 };
@@ -353,7 +359,7 @@ test "keys are held until released, and pressed for one frame" {
     try testing.expectEqual(1, in.axis(.KeyA, .KeyD));
     in.endFrame();
     in.handle(.{ .key = .{ .key = .KeyD, .down = true } });
-    try testing.expect(in.keys.contains(.KeyD) and !in.keys_pressed.contains(.KeyD));
+    try testing.expect(in.keys.contains(.KeyD) and !in.keys_pressed.contains(.KeyD) and in.keys_typed.contains(.KeyD));
     in.handle(.{ .key = .{ .key = .KeyD, .down = false } });
     in.handle(.{ .button = .{ .button = .left, .down = true } });
     in.handle(.{ .button = .{ .button = .left, .down = false } });
