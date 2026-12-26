@@ -93,7 +93,10 @@ pub fn renderOn(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene, threads:
     @memset(sample_pixels, Framebuffer.encode(scene.background));
     @memset(sample_depth, std.math.inf(f32));
     @memset(light, scene.background.min(.splat(finish.max_light)));
-    const lighting: shading.Lighting = .init(scene, list, maps[0..list.len]);
+    var grid: @import("LightGrid.zig") = .{};
+    defer grid.deinit(gpa);
+    if (scene.point_lights.len > 0) try grid.fill(gpa, scene.camera, aspect, scene.point_lights);
+    const lighting: shading.Lighting = .init(scene, &list, maps[0..list.len], &grid);
     const target: Target = .{
         .width = fb.width,
         .height = fb.height,
@@ -1154,6 +1157,36 @@ test "spot lights project pictures the right way round" {
     _ = try scene.lightPictures();
     for (&lights, &all) |*l, *t| l.cone.?.picture = t;
     try testing.expectError(error.TooManyLights, scene.lightPictures());
+}
+
+test "many lights make the same picture as adding each" {
+    const gpa = testing.allocator;
+    var lights: [200]scene_mod.PointLight = undefined;
+    for (&lights, 0..) |*l, i| {
+        const t: f32 = @floatFromInt(i);
+        l.* = .{ .position = .init(@sin(t * 1.7) * 9, 0.4, @cos(t * 2.3) * 9), .range = 2, .color = .init(0.03, 0.01 + 0.0001 * t, 0.04) };
+    }
+    var scene: Scene = .{
+        .camera = .{ .position = .init(3, 5, 9) },
+        .ambient = .splat(0.02),
+        .point_lights = &lights,
+        .instances = &.{.{ .mesh = &meshes.plane, .transform = .{ .scale = .splat(20) } }},
+    };
+    var fb = try renderTest(64, scene);
+    defer fb.deinit(gpa);
+    const sum = try gpa.alloc(Vec3, fb.pixels.len);
+    defer gpa.free(sum);
+    @memset(sum, .splat(0.02));
+    scene.ambient = .zero;
+    for (0..lights.len / 25) |i| {
+        scene.point_lights = lights[i * 25 ..][0..25];
+        var part = try renderTest(64, scene);
+        defer part.deinit(gpa);
+        for (sum, part.pixels) |*s, p| s.* = s.add(Framebuffer.decode(p));
+    }
+    for (sum, fb.pixels, fb.depth) |s, p, depth| {
+        if (!std.math.isInf(depth)) try testing.expect(s.distance(Framebuffer.decode(p)) < 0.03);
+    }
 }
 
 test "added light brightens what is behind, up to white, in any order, and fades in fog" {

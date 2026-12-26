@@ -9,6 +9,7 @@ const Material = scene_mod.Material;
 const Texture = @import("Texture.zig");
 const shadows = @import("shadows.zig");
 const area = @import("area.zig");
+const LightGrid = @import("LightGrid.zig");
 
 /// A point on a surface, interpolated from the corners of its triangle.
 pub const Surface = extern struct {
@@ -75,11 +76,12 @@ pub const Lighting = struct {
     /// The first `light_shadows` belong to `light`.
     shadows: []const shadows.Map,
     light_shadows: usize,
-    shadow_of_point_light: [scene_mod.Scene.max_point_lights]?u8,
+    shadow_of_point_light: []const ?u8,
+    grid: *const LightGrid,
     position: Vec3,
     fog: ?scene_mod.Fog,
 
-    pub fn init(scene: scene_mod.Scene, list: shadows.List, maps: []const shadows.Map) Lighting {
+    pub fn init(scene: scene_mod.Scene, list: *const shadows.List, maps: []const shadows.Map, grid: *const LightGrid) Lighting {
         const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
         return .{
             .eye = scene.camera.eye(),
@@ -92,7 +94,8 @@ pub const Lighting = struct {
             .area_lights = scene.area_lights,
             .shadows = maps,
             .light_shadows = list.of_light,
-            .shadow_of_point_light = list.of_point_light,
+            .shadow_of_point_light = &list.of_point_light,
+            .grid = grid,
             .position = scene.camera.position,
             .fog = scene.fog,
         };
@@ -158,13 +161,17 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     if (material.occlusion_texture) |t| light = light.scale(1 + material.occlusion_strength * (sample(t.*, s, footprint).x - 1));
     const lit = shadows.lightVisibility(lighting.shadows[0..lighting.light_shadows], s.position, normal, footprint.face);
     light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light).scale(lit));
-    for (lighting.point_lights, lighting.shadow_of_point_light[0..lighting.point_lights.len]) |l, shadow| {
+    if (lighting.point_lights.len > 0) for (lighting.grid.at(s.position)) |some| for (some) |index| {
+        const l = lighting.point_lights[index];
+        const shadow = lighting.shadow_of_point_light[index];
         const offset = l.position.sub(s.position);
+        const strength = falloff(l, offset.length());
+        if (strength == 0) continue;
         const to_light = offset.normalize();
         const cone = if (l.cone) |c| c.tint(to_light.negate()) else Vec3.one;
         const visible = if (shadow) |i| lighting.shadows[if (l.cone == null) i + shadows.faceOf(offset.negate()) else i].visibility(s.position, normal, footprint.face) else 1;
-        light = light.add(brdf.reflect(to_light).mul(l.color).mul(cone).scale(falloff(l, offset.length()) * visible));
-    }
+        light = light.add(brdf.reflect(to_light).mul(l.color).mul(cone).scale(strength * visible));
+    };
     for (lighting.area_lights) |l| light = light.add(area.reflect(brdf, s.position, l));
     return finish(lighting, material, s, light.add(emissive), alpha);
 }

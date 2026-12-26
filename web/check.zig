@@ -92,6 +92,16 @@ const room = [_]Instance{
     .{ .mesh = &cube, .transform = .{ .translation = .init(-1.5, 0.5, 0) } },
     .{ .mesh = &sphere, .color = .init(0.8, 0.8, 0.8), .material = &.{ .shading = .physical, .roughness = 0.4 }, .transform = .{ .translation = .init(0.5, 0.5, 0) } },
 };
+const many_lights: [300]zenity.PointLight = blk: {
+    @setEvalBranchQuota(20000);
+    var out: [300]zenity.PointLight = undefined;
+    for (&out, 0..) |*l, i| l.* = .{
+        .position = .init(@as(f32, i % 20) * 0.5 - 5, 0.1 + 0.2 * @as(f32, i % 3), @as(f32, i / 20) * 0.6 - 5),
+        .color = .init(0.1 * @as(f32, i % 2), 0.1 * @as(f32, i % 5) / 4, 0.1 * @as(f32, i % 3) / 2),
+        .range = if (i == 150) std.math.inf(f32) else 1.2,
+    };
+    break :blk out;
+};
 const area_lights = [_]zenity.AreaLight{
     .{ .position = .init(-0.4, 1.4, 1.5), .rotation = .fromAxisAngle(.init(0, 1, 0), 2.9), .size = .{ 1.5, 0.5 }, .color = .init(3, 1, 0.5) },
     .{ .position = .init(2, 0.4, 0.3), .rotation = .fromAxisAngle(.init(0, 1, 0), -1.4), .size = .{ 1, 2 }, .color = .init(0.5, 1, 3) },
@@ -222,6 +232,8 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .position = .init(1.8, 2, 1.5), .color = .init(6, 6, 6), .cone = .{ .direction = .init(-1, -1.2, -1), .picture = &nearest_texture, .picture_up = .init(1, 1, 0) } },
         .{ .position = .init(0, 1, 3), .color = .init(3, 3, 3), .cone = .{ .direction = .init(0, -0.2, -1), .outer_angle = 0.3, .picture = &small_texture } },
     } } },
+    .{ .name = "many lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &many_lights } },
+    .{ .name = "many lights, orthographic", .scene = .{ .camera = .{ .position = .init(3, 4, 5), .orthographic_height = 6 }, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &many_lights } },
     .{ .name = "area lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .area_lights = &area_lights } },
     .{ .name = "area lights on metal", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &physical_spheres, .area_lights = &area_lights } },
     .{ .name = "spot lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &.{
@@ -436,7 +448,7 @@ const refused = [_]struct { err: anyerror, scene: zenity.Scene }{
     .{ .err = error.UnknownEnvironment, .scene = .{ .camera = camera, .surroundings = .{ .map = &unknown_surroundings } } },
     .{ .err = error.InvalidCamera, .scene = .{ .camera = .{ .position = .zero } } },
     .{ .err = error.InvalidLight, .scene = .{ .camera = camera, .light = .{ .direction = .zero } } },
-    .{ .err = error.TooManyLights, .scene = .{ .camera = camera, .point_lights = &@as([33]zenity.PointLight, @splat(.{ .position = .zero })) } },
+    .{ .err = error.TooManyLights, .scene = .{ .camera = camera, .point_lights = &@as([zenity.Scene.max_point_lights + 1]zenity.PointLight, @splat(.{ .position = .zero })) } },
     .{ .err = error.InvalidColor, .scene = .{ .camera = camera, .instances = &.{.{ .mesh = &cube, .color = .init(-1, 0, 0) }} } },
     .{ .err = error.InvalidTransform, .scene = .{ .camera = camera, .instances = &.{.{
         .mesh = &cube,

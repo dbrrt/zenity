@@ -17,15 +17,15 @@ struct Frame {
     ambient_ground: vec4f,
     to_light: vec4f,
     light: vec4f,
-    point_light_count: u32,
     // How many of the first shadows belong to it, from the smallest to the largest.
     light_shadows: u32,
     sky_lights: u32,
     area_light_count: u32,
     viewport: vec2f,
+    grid_scale: f32,
+    grid_offset: f32,
     harmonics: array<vec4f, 9>,
     shadows: array<Shadow, 20>,
-    point_lights: array<PointLight, 32>,
     area_lights: array<AreaLight, 8>,
 }
 
@@ -72,6 +72,9 @@ struct PointLight {
 @group(0) @binding(9) var picture_2: texture_2d<f32>;
 @group(0) @binding(10) var picture_sampler_3: sampler;
 @group(0) @binding(11) var picture_3: texture_2d<f32>;
+@group(0) @binding(12) var<storage, read> point_lights: array<PointLight>;
+// See LightGrid.zig.
+@group(0) @binding(13) var<storage, read> light_grid: array<u32>;
 // While drawing a shadow, the light's view.
 @group(0) @binding(0) var<uniform> shadow: Shadow;
 
@@ -236,6 +239,19 @@ fn ambient_specular(b: Brdf) -> vec3f {
     let r = b.roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
     let a004 = min(r.x * r.x, exp2(-9.28 * b.n_dot_v)) * r.x + r.y;
     return b.specular * (-1.04 * a004 + r.z) + b.grazing * (1.04 * a004 + r.w);
+}
+
+// See LightGrid.zig.
+const GRID = vec3f(16.0, 8.0, 16.0);
+const CELLS = 2048u;
+
+fn light_cell(world: vec3f) -> u32 {
+    let c = frame.view_proj * vec4f(world, 1.0);
+    let w = max(c.w, 1e-30);
+    let depth = select(c.z * GRID.z, log2(w) * frame.grid_scale + frame.grid_offset, frame.eye.w == 1.0);
+    let place = vec3f((c.x / w * 0.5 + 0.5) * GRID.x, (0.5 - c.y / w * 0.5) * GRID.y, depth);
+    let cell = vec3u(clamp(place, vec3f(0.0), GRID - 1.0));
+    return (cell.z * 8u + cell.y) * 16u + cell.x;
 }
 
 // See Cone.tint in scene.zig.
@@ -750,12 +766,24 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         lit = light_visibility(in.world, normal, face);
     }
     light += reflect_light(brdf, frame.to_light.xyz) * frame.light.xyz * lit;
-    for (var i = 0u; POINT_LIGHTS && i < frame.point_light_count; i++) {
-        let l = frame.point_lights[i];
+    var everywhere = 0u;
+    var here = 0u;
+    var found = 0u;
+    if (POINT_LIGHTS) {
+        let cell = light_cell(in.world);
+        everywhere = light_grid[0] - (CELLS + 1u);
+        here = light_grid[cell];
+        found = everywhere + light_grid[cell + 1u] - here;
+    }
+    for (var i = 0u; i < found; i++) {
+        let l = point_lights[light_grid[select(here + i - everywhere, CELLS + 1u + i, i < everywhere)]];
         let offset = l.position - in.world;
         let d2 = max(dot(offset, offset), 1e-4);
         let part = d2 * l.inverse_range * l.inverse_range;
         let window = saturate(1.0 - part * part);
+        if (window == 0.0) {
+            continue;
+        }
         let to_light = offset / max(length(offset), 1e-30);
         var visible = 1.0;
         if (POINT_SHADOWS) {

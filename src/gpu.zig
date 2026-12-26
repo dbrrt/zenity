@@ -28,17 +28,18 @@ pub const Uniforms = extern struct {
     ambient_ground: math.Vec4,
     to_light: math.Vec4,
     light: math.Vec4,
-    point_light_count: u32,
     light_shadows: u32,
     sky_lights: u32,
     area_light_count: u32,
+    padding: u32 = 0,
     /// In pixels.
     viewport: [2]f32 = .{ 1, 1 },
-    more_padding: [2]u32 = @splat(0),
+    /// Of `LightGrid`.
+    grid_scale: f32 = 0,
+    grid_offset: f32 = 0,
     /// `Environment.harmonics`.
     harmonics: [9]math.Vec4,
     shadows: [shadows.max_shadows]shadows.Projection,
-    point_lights: [Scene.max_point_lights]PointLight,
     area_lights: [Scene.max_area_lights]AreaLight,
 
     /// Matches `PointLight` in shader.wgsl.
@@ -63,12 +64,11 @@ pub const Uniforms = extern struct {
     /// Matches `AreaLight` in shader.wgsl.
     pub const AreaLight = extern struct { corners: [4]math.Vec4, color: math.Vec4 };
 
-    /// `scene` must have passed `validateLighting`.
-    pub fn init(scene: Scene, aspect: f32, list: shadows.List) error{ InvalidCamera, TooManyLights }!Uniforms {
+    /// What the GPU knows of each of `scene.point_lights`. `scene` must have passed `validateLighting`.
+    pub fn pointLights(gpa: std.mem.Allocator, scene: Scene, list: *const shadows.List) (std.mem.Allocator.Error || error{TooManyLights})![]PointLight {
         const pictures = try scene.lightPictures();
-        const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
-        var point_lights = std.mem.zeroes([Scene.max_point_lights]PointLight);
-        for (point_lights[0..scene.point_lights.len], scene.point_lights, 0..) |*to, from, i| {
+        const out = try gpa.alloc(PointLight, scene.point_lights.len);
+        for (out, scene.point_lights, 0..) |*to, from, i| {
             const cone = if (from.cone) |c| c.scaleAndOffset() else .{ 0, 1 };
             to.* = .{
                 .position = from.position,
@@ -88,6 +88,12 @@ pub const Uniforms = extern struct {
                 to.picture_up = pad(up);
             };
         }
+        return out;
+    }
+
+    /// `scene` must have passed `validateLighting`.
+    pub fn init(scene: Scene, aspect: f32, list: *const shadows.List) error{InvalidCamera}!Uniforms {
+        const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
         var area_lights = std.mem.zeroes([Scene.max_area_lights]AreaLight);
         for (area_lights[0..scene.area_lights.len], scene.area_lights) |*to, from| {
             to.color = pad(from.color);
@@ -117,8 +123,6 @@ pub const Uniforms = extern struct {
             .ambient_ground = pad(scene.ambient_ground orelse scene.ambient),
             .to_light = pad(light.direction.normalize().scale(-1)),
             .light = pad(light.color),
-            .point_light_count = @intCast(scene.point_lights.len),
-            .point_lights = point_lights,
             .area_light_count = @intCast(scene.area_lights.len),
             .area_lights = area_lights,
             .light_shadows = @intCast(list.of_light),
@@ -334,7 +338,7 @@ const testing = std.testing;
 
 test "uniform layout matches WGSL alignment" {
     try testing.expectEqual(0, @offsetOf(Uniforms, "harmonics") % 16);
-    try testing.expectEqual(0, @offsetOf(Uniforms, "point_lights") % 16);
+    try testing.expectEqual(0, @offsetOf(Uniforms.PointLight, "picture_right") % 16);
     try testing.expectEqual(160, @offsetOf(Uniforms, "ambient"));
 }
 

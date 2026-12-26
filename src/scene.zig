@@ -528,7 +528,7 @@ pub const Surroundings = struct {
 };
 
 pub const Scene = struct {
-    pub const max_point_lights = 32;
+    pub const max_point_lights = 1024;
     pub const max_area_lights = 8;
     pub const max_light_pictures = 4;
     pub const max_spot_shadows = 4;
@@ -538,6 +538,7 @@ pub const Scene = struct {
 
     camera: Camera,
     light: ?DirectionalLight = null,
+    /// Many of them are fast if each has a `range` that keeps it to a small part of the view.
     point_lights: []const PointLight = &.{},
     area_lights: []const AreaLight = &.{},
     /// Light that reaches every surface. The default with no `light` shows plain colours.

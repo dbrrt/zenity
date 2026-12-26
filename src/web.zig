@@ -13,6 +13,7 @@ const Gatherer = @import("gather.zig").Gatherer;
 const Packed = @import("gather.zig").Packed;
 const View = @import("arrange.zig").View;
 const shadows = @import("shadows.zig");
+const LightGrid = @import("LightGrid.zig");
 const skinning = @import("skinning.zig");
 const Actor = @import("Actor.zig");
 const Spray = @import("Spray.zig");
@@ -93,6 +94,10 @@ pub const Renderer = struct {
     environments: std.AutoHashMapUnmanaged(*const Environment, GpuTexture) = .empty,
     /// What `bind_group` refers to; null for a blank one.
     bound_environment: ?*const Environment = null,
+    light_grid: LightGrid = .{},
+    /// `gpu.Uniforms.PointLight`s, and the words of `light_grid`.
+    point_lights: GrowingBuffer = .{},
+    light_words: GrowingBuffer = .{},
     /// `Scene.lightPictures` in `bind_group`.
     bound_pictures: [Scene.max_light_pictures]?*const Texture = @splat(null),
     blank_environment: GpuTexture,
@@ -222,7 +227,7 @@ pub const Renderer = struct {
         }
     };
 
-    /// Vertex data that is written anew every frame.
+    /// Vertices or other data that is written anew every frame.
     const GrowingBuffer = struct {
         handle: Handle = .none,
         capacity: usize = 0,
@@ -233,7 +238,7 @@ pub const Renderer = struct {
             const capacity = @max(size, b.capacity * 2);
             const handle = try js.create(gpa, "createBuffer", .{
                 .size = capacity,
-                .usage = js.buffer_usage.vertex | js.buffer_usage.copy_dst,
+                .usage = js.buffer_usage.vertex | js.buffer_usage.storage | js.buffer_usage.copy_dst,
             });
             if (b.handle != .none) js.release(b.handle);
             b.* = .{ .handle = handle, .capacity = capacity };
@@ -312,6 +317,8 @@ pub const Renderer = struct {
             .{ .binding = 9, .visibility = picture.visibility, .texture = picture.texture },
             .{ .binding = 10, .visibility = picture_sampler.visibility, .sampler = picture_sampler.sampler },
             .{ .binding = 11, .visibility = picture.visibility, .texture = picture.texture },
+            .{ .binding = 12, .visibility = js.stage.fragment, .buffer = .{ .type = "read-only-storage" } },
+            .{ .binding = 13, .visibility = js.stage.fragment, .buffer = .{ .type = "read-only-storage" } },
         } });
         const shadow_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
             .{ .binding = 0, .visibility = js.stage.vertex, .buffer = .{ .type = "uniform" } },
@@ -437,6 +444,9 @@ pub const Renderer = struct {
     /// Makes the bindings that everything in a frame shares, after something they refer to changed.
     fn bindFrame(r: *Renderer) Allocator.Error!void {
         const environment = if (r.bound_environment) |e| r.environments.get(e).? else r.blank_environment;
+        // Bindings cannot be empty.
+        _ = try r.point_lights.reserve(r.gpa, @sizeOf(gpu.Uniforms.PointLight));
+        _ = try r.light_words.reserve(r.gpa, @sizeOf(u32));
         var samplers: [Scene.max_light_pictures]Handle = undefined;
         var views: [Scene.max_light_pictures]Handle = undefined;
         for (r.bound_pictures, &samplers, &views) |picture, *s, *view| {
@@ -456,6 +466,8 @@ pub const Renderer = struct {
             .{ .binding = 9, .resource = views[2] },
             .{ .binding = 10, .resource = samplers[3] },
             .{ .binding = 11, .resource = views[3] },
+            .{ .binding = 12, .resource = .{ .buffer = r.point_lights.handle } },
+            .{ .binding = 13, .resource = .{ .buffer = r.light_words.handle } },
         } });
         if (r.bind_group != .none) js.release(r.bind_group);
         r.bind_group = group;
@@ -1031,7 +1043,7 @@ pub const Renderer = struct {
         const aspect = @as(f32, @floatFromInt(frame.width)) / @as(f32, @floatFromInt(frame.height));
         try scene.validateLighting();
         const list: shadows.List = try .init(scene);
-        var uniforms: gpu.Uniforms = try .init(scene, aspect, list);
+        var uniforms: gpu.Uniforms = try .init(scene, aspect, &list);
         uniforms.viewport = .{ @floatFromInt(frame.width), @floatFromInt(frame.height) };
         for (scene.overlay) |rect| {
             try rect.validate();
@@ -1060,6 +1072,18 @@ pub const Renderer = struct {
         try r.resize(frame.width, frame.height, if (scene.antialias) 4 else 1, scene.finish);
         if (list.len > 0) try r.resizeShadowMaps(scene.shadow_map_size, list.len);
 
+        if (scene.point_lights.len > 0) {
+            try r.light_grid.fill(r.gpa, scene.camera, aspect, scene.point_lights);
+            uniforms.grid_scale = r.light_grid.scale;
+            uniforms.grid_offset = r.light_grid.offset;
+            const lights = try gpu.Uniforms.pointLights(r.gpa, scene, &list);
+            defer r.gpa.free(lights);
+            const words = r.light_grid.words.items;
+            const new = [_]bool{ try r.point_lights.reserve(r.gpa, std.mem.sliceAsBytes(lights).len), try r.light_words.reserve(r.gpa, std.mem.sliceAsBytes(words).len) };
+            if (new[0] or new[1]) try r.bindFrame();
+            js.writeBuffer(r.point_lights.handle, 0, std.mem.sliceAsBytes(lights));
+            js.writeBuffer(r.light_words.handle, 0, std.mem.sliceAsBytes(words));
+        }
         if (!std.meta.eql(pictures, r.bound_pictures)) {
             r.bound_pictures = pictures;
             try r.bindFrame();
