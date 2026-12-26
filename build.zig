@@ -51,7 +51,14 @@ pub fn build(b: *std.Build) void {
     b.step("window", "Show a scene in a window on Linux: zig build window -Doptimize=ReleaseFast").dependOn(&b.addRunArtifact(window).step);
 
     const unit_step = b.step("unit", "Run only the tests, without compiling the programs");
-    unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
+    // Several at once, because one after the other takes long.
+    const tests = b.addTest(.{ .root_module = mod, .test_runner = .{ .path = b.path("tools/test_runner.zig"), .mode = .server } });
+    const parts = 8;
+    for (0..parts) |part| {
+        const run_part = b.addRunArtifact(tests);
+        run_part.addArg(b.fmt("--part={d}/{d}", .{ part, parts }));
+        unit_step.dependOn(&run_part.step);
+    }
     unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = command.root_module })).step);
     const tower = b.addExecutable(.{
         .name = "zenity-tower",
