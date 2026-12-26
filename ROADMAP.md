@@ -84,8 +84,8 @@ A wave may change the API of an earlier one until version 1.0.
 | 068 | TrueType text | yes |
 | 069 | Buttons, sliders and labels over the scene | yes |
 | **Physics** | | |
-| 070 | Rigid body motion | |
-| 071 | Broad phase: find pairs that may touch | |
+| 070 | Rigid body motion | yes |
+| 071 | Broad phase: find pairs that may touch | yes |
 | 072 | Contacts between spheres, boxes and capsules | |
 | 073 | Contact response with friction and bounce | |
 | 074 | Stable stacks and sleeping bodies | |

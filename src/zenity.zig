@@ -65,6 +65,7 @@ pub const Font = @import("Font.zig");
 pub const text = @import("text.zig");
 pub const truetype = @import("truetype.zig");
 pub const Ui = @import("Ui.zig");
+pub const physics = @import("physics.zig");
 pub const hdr = @import("hdr.zig");
 pub const stl = @import("stl.zig");
 pub const ply = @import("ply.zig");
@@ -114,6 +115,7 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = physics;
     _ = Ui;
     _ = truetype;
     _ = Font;
