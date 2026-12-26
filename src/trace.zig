@@ -38,10 +38,9 @@ pub const Options = struct {
     threads: usize = 1,
     /// Another number gives other noise.
     seed: u32 = 0,
-    /// Half the angle that `Scene.light` covers in the sky, in radians. The default is that of the sun. More
-    /// gives softer shadows.
+    /// Stands in for `DirectionalLight.angle` if that is 0. The default is that of the sun.
     light_angle: f32 = 0.00465,
-    /// The size of point lights, for soft shadows.
+    /// Stands in for `PointLight.radius` if that is 0.
     light_radius: f32 = 0,
     /// Of the lens of the camera. More than 0 blurs what is nearer or further than `focus`.
     lens_radius: f32 = 0,
@@ -648,7 +647,7 @@ const World = struct {
         if (w.scene.light) |l| {
             const r = onDisk(dice.two());
             const frame: Frame = .init(l.direction.normalize().negate());
-            const wide = @tan(@min(1.5, w.options.light_angle));
+            const wide = @tan(@min(1.5, if (l.angle > 0) l.angle else w.options.light_angle));
             const d = frame.out(.init(r[0] * wide, r[1] * wide, 1)).normalize();
             sum = sum.add(w.arriving(p, b, d, std.math.inf(f32), true, l.color));
         }
@@ -658,7 +657,8 @@ const World = struct {
             const r = onDisk(dice.two());
             const offset = l.position.sub(p.surface.position);
             const frame: Frame = .init(offset.normalize());
-            const to = offset.add(frame.x.scale(r[0] * w.options.light_radius)).add(frame.y.scale(r[1] * w.options.light_radius));
+            const radius = if (l.radius > 0) l.radius else w.options.light_radius;
+            const to = offset.add(frame.x.scale(r[0] * radius)).add(frame.y.scale(r[1] * radius));
             const cone = if (l.cone) |c| c.strength(frame.z.negate()) else 1;
             const strength = shading.falloff(l, offset.length()) * cone * @as(f32, @floatFromInt(count));
             sum = sum.add(w.arriving(p, b, to.normalize(), to.length(), true, l.color.scale(strength)));

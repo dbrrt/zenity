@@ -47,6 +47,7 @@ draws the moment. [src/window.zig](../src/window.zig) does the same in a window,
 | keep a tree of objects | `Graph` |
 | light a scene with a panorama | `hdr`, `Environment`, `Scene.surroundings` |
 | light it by the sun and sky at some time of day | `sky` |
+| make shadows softer further from what casts them | `DirectionalLight.angle`, `PointLight.radius` |
 | make it look like a photo | `Scene.finish`, `trace` |
 | read keyboard, mouse, touch and gamepads | `Input`, `controls` for ready-made cameras |
 | find what is under the pointer | `Picker`, `picking` |

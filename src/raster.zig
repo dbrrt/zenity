@@ -549,6 +549,8 @@ fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
         along = shading.alongUv(.{ a.position, b.position, c.position }, .{ a.uv, b.uv, c.uv });
     }
 
+    const face: Vec3 = .faceNormal(toSurface(v[0].varyings).position, toSurface(v[1].varyings).position, toSurface(v[2].varyings).position);
+
     // The change of the edges' values from a pixel's centre to each of its samples.
     var offsets: [four_samples.len][3]i64 = undefined;
     for (offsets[0..target.samples.len], target.samples) |*offset, s| {
@@ -601,6 +603,7 @@ fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
                 .ddy = .{ (uv_dy[0] - surface.uv[0] * uv_dy[2]) * w, (uv_dy[1] - surface.uv[1] * uv_dy[2]) * w },
                 .along_u = along[0],
                 .along_v = along[1],
+                .face = face,
             };
             const colors = target.colors orelse {
                 if (shading.alphaAt(paint.material, surface, footprint) != null) target.depth[first] = depths[0];
@@ -1362,6 +1365,33 @@ test "spot lights cast shadows that grow with distance" {
     try testing.expect(Framebuffer.decode(fb.pixel(28, 40)).x > 0.5);
 }
 
+test "wide lights leave tilted and round surfaces that nothing shadows evenly lit" {
+    const gpa = testing.allocator;
+    const ball = try @import("shapes.zig").sphere(gpa, .{ .segments = 24, .rings = 12 });
+    defer ball.deinit(gpa);
+    const lamp: scene_mod.PointLight = .{ .position = .init(2, 3, 1), .color = .splat(8), .radius = 0.3 };
+    for ([_]Instance{
+        .{ .mesh = &meshes.plane, .transform = .{ .scale = .splat(6), .rotation = .fromAxisAngle(.init(1, 0, 0.5), 0.5) } },
+        .{ .mesh = &ball, .transform = .{ .scale = .splat(3) } },
+    }) |instance| for ([_]bool{ false, true }) |sun| {
+        var scene = shadowScene(&.{instance});
+        if (sun) scene.light.?.angle = 0.2 else {
+            scene.light = null;
+            scene.point_lights = &.{lamp};
+        }
+        if (sun) scene.light.?.shadow = null;
+        var plain = try renderTest(80, scene);
+        defer plain.deinit(gpa);
+        if (sun) scene.light.?.shadow = .{ .size = 12 };
+        var shadowed = lamp;
+        shadowed.casts_shadow = true;
+        if (!sun) scene.point_lights = &.{shadowed};
+        var fb = try renderTest(80, scene);
+        defer fb.deinit(gpa);
+        for (plain.pixels, fb.pixels) |a, b| try testing.expect(@max(a[0], b[0]) - @min(a[0], b[0]) <= 24);
+    };
+}
+
 test "surroundings fill the background and show through glass" {
     const gpa = testing.allocator;
     // Ahead is red, right green, behind blue and left white.
@@ -1535,7 +1565,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     const inf = std.math.inf(f32);
     const ok: Scene = .{ .camera = front_camera, .background = red };
 
-    var cases: [25]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
+    var cases: [27]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
     cases[0][0].camera.target = ok.camera.position;
     cases[1][0].camera.up = .init(0, 0, 2);
     cases[2][0].camera.near = 0;
@@ -1583,6 +1613,11 @@ test "invalid scenes are refused and leave the image unchanged" {
     cases[21][0].shadow_map_size = 0;
     cases[22] = .{ ok, error.InvalidShadow };
     cases[22][0].light = .{ .direction = .one, .shadow = .{ .size = nan } };
+
+    cases[25] = .{ ok, error.InvalidLight };
+    cases[25][0].light = .{ .direction = .one, .angle = 1.6 };
+    cases[26] = .{ ok, error.InvalidLight };
+    cases[26][0].point_lights = &.{.{ .position = .zero, .radius = -1 }};
 
     cases[24] = .{ ok, error.InvalidLine };
     cases[24][0].lines = &.{.{ .from = .zero, .to = .one, .width = 0 }};

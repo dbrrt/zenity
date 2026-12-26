@@ -350,6 +350,10 @@ pub const DirectionalLight = struct {
     /// The direction the light travels in.
     direction: Vec3,
     color: Vec3 = .one,
+    /// Half the angle that the light covers in the sky, in radians, below a quarter turn. That of the sun is
+    /// 0.00465. More than 0 makes shadows softer the further they are from what casts them, up to a
+    /// sixteenth of the area's width to either side.
+    angle: f32 = 0,
     /// Makes objects cast shadows. Blended objects never do.
     shadow: ?Shadow = null,
 
@@ -372,6 +376,8 @@ pub const PointLight = struct {
     color: Vec3 = .one,
     /// Where the light has faded to nothing.
     range: f32 = std.math.inf(f32),
+    /// The size of the lamp. Has the same effect on shadows as `DirectionalLight.angle`.
+    radius: f32 = 0,
     /// Makes this a spot light.
     cone: ?Cone = null,
     /// Makes objects cast shadows all around it. Costs as much as six spot lights with shadows. Those have
@@ -405,6 +411,7 @@ pub const PointLight = struct {
 
     pub fn validate(l: PointLight) error{ InvalidColor, InvalidLight }!void {
         if (!l.position.isFinite() or !(l.range > 0)) return error.InvalidLight;
+        if (!(l.radius >= 0 and std.math.isFinite(l.radius))) return error.InvalidLight;
         if (l.cone) |c| {
             if (!c.direction.isFinite() or c.direction.maxAbs() == 0) return error.InvalidLight;
             const angles_ok = c.inner_angle >= 0 and c.inner_angle <= c.outer_angle and c.outer_angle <= std.math.pi / 2.0;
@@ -486,7 +493,7 @@ pub const Scene = struct {
     /// Width and height in pixels of the image behind each shadow.
     shadow_map_size: u32 = 1024,
     /// How far shadow edges blend to either side, in pixels of that image. At most 4, and 0 for
-    /// hard edges.
+    /// hard edges. Lights with a size blend them further.
     shadow_softness: f32 = 1,
     instances: []const Instance = &.{},
     lines: []const Line = &.{},
@@ -523,6 +530,7 @@ pub const Scene = struct {
             if (s.cascades == 0 or s.cascades > DirectionalLight.Shadow.max_cascades) return error.InvalidShadow;
         }
         if (!light.direction.isFinite() or light.direction.maxAbs() == 0) return error.InvalidLight;
+        if (!(light.angle >= 0 and light.angle < std.math.pi / 2.0)) return error.InvalidLight;
         try validateColor(light.color);
     }
 };

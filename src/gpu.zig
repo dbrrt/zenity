@@ -238,6 +238,8 @@ pub const Traits = struct {
     SUN_SHADOW: bool = false,
     POINT_LIGHTS: bool = false,
     POINT_SHADOWS: bool = false,
+    /// Whether a light with shadows has a size.
+    WIDE_LIGHTS: bool = false,
 
     /// Only what the scene decides.
     pub fn ofScene(scene: Scene) Traits {
@@ -247,8 +249,11 @@ pub const Traits = struct {
             .SUN_SHADOW = if (scene.light) |l| l.shadow != null else false,
             .POINT_LIGHTS = scene.point_lights.len > 0,
         };
+        if (scene.light) |l| t.WIDE_LIGHTS = l.shadow != null and l.angle > 0;
         for (scene.point_lights) |l| {
-            t.POINT_SHADOWS = t.POINT_SHADOWS or if (l.cone) |c| c.casts_shadow else l.casts_shadow;
+            const shadow = if (l.cone) |c| c.casts_shadow else l.casts_shadow;
+            t.WIDE_LIGHTS = t.WIDE_LIGHTS or (shadow and l.radius > 0);
+            t.POINT_SHADOWS = t.POINT_SHADOWS or shadow;
         }
         return t;
     }
@@ -356,6 +361,9 @@ test "shader variants depend on what matters, and name constants that exist" {
     try testing.expectEqual(Traits{ .FOG = false }, plain);
     const lit: Traits = .ofScene(.{ .camera = camera, .light = .{ .direction = .one, .shadow = .{} }, .point_lights = &.{ .{ .position = .one, .cone = .{ .direction = .one, .casts_shadow = true } }, .{ .position = .one } } });
     try testing.expect(lit.SUN_SHADOW and lit.POINT_LIGHTS and lit.POINT_SHADOWS);
+    try testing.expect(!lit.WIDE_LIGHTS);
+    try testing.expect(Traits.ofScene(.{ .camera = camera, .light = .{ .direction = .one, .angle = 0.1, .shadow = .{} } }).WIDE_LIGHTS);
+    try testing.expect(!Traits.ofScene(.{ .camera = camera, .point_lights = &.{.{ .position = .one, .radius = 1 }} }).WIDE_LIGHTS);
     try testing.expectEqual(plain.with(.{ .shading = .unlit }), lit.with(.{ .shading = .unlit }));
     const leaf = lit.with(.{ .alpha = .{ .cutout = 0.5 }, .normal_texture = &texture });
     try testing.expect(leaf.CUTOUT and leaf.TEXTURES == 8);
@@ -363,7 +371,7 @@ test "shader variants depend on what matters, and name constants that exist" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try std.json.Stringify.value(leaf, .{}, &out.writer);
-    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1}", out.written());
+    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1,\"WIDE_LIGHTS\":0}", out.written());
     const shader = @embedFile("web/shader.wgsl");
     inline for (@typeInfo(Traits).@"struct".fields) |field| {
         try testing.expect(std.mem.indexOf(u8, shader, "\noverride " ++ field.name ++ " = ") != null);

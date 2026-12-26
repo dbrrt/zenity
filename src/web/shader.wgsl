@@ -34,6 +34,8 @@ struct Shadow {
     matrix: mat4x4f,
     texel: f32,
     softness: f32,
+    spread: f32,
+    reach: f32,
 }
 
 struct PointLight {
@@ -92,6 +94,7 @@ override SKY_LIGHTS = true;
 override SUN_SHADOW = true;
 override POINT_LIGHTS = true;
 override POINT_SHADOWS = true;
+override WIDE_LIGHTS = true;
 
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var color_sampler: sampler;
@@ -238,12 +241,84 @@ fn finish(color: vec3f, alpha: f32, world: vec3f) -> vec4f {
 }
 
 // See Map in shadows.zig.
-fn shadow_compare(index: u32, pixel: vec2f, depth: f32) -> f32 {
+fn shadow_at(index: u32, pixel: vec2f) -> f32 {
     let size = f32(textureDimensions(shadow_maps).x);
     if (!(all(pixel >= vec2f(0.0)) && all(pixel < vec2f(size)))) {
         return 1.0;
     }
-    return select(0.0, 1.0, depth <= textureLoad(shadow_maps, vec2u(pixel), index, 0));
+    return textureLoad(shadow_maps, vec2u(pixel), index, 0);
+}
+
+fn shadow_compare(index: u32, pixel: vec2f, depth: f32) -> f32 {
+    return select(0.0, 1.0, depth <= shadow_at(index, pixel));
+}
+
+fn shadow_change(index: u32, c: vec4f, d: vec3f) -> vec3f {
+    let e = frame.shadows[index].matrix * vec4f(d, 0.0);
+    return vec3f(e.x * c.w - c.x * e.w, c.y * e.w - e.y * c.w, e.z * c.w - c.z * e.w);
+}
+
+fn shadow_slope(index: u32, c: vec4f, face: vec3f) -> vec2f {
+    let t = normalize(cross(face, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(face.x) < 0.6)));
+    let a = shadow_change(index, c, t);
+    let b = shadow_change(index, c, cross(face, t));
+    let det = a.x * b.y - b.x * a.y;
+    if (!(abs(det) > 1e-4 * length(a.xy) * length(b.xy))) {
+        return vec2f(0.0);
+    }
+    let half_size = 0.5 * f32(textureDimensions(shadow_maps).x);
+    return vec2f(a.z * b.y - b.z * a.y, b.z * a.x - a.z * b.x) / (det * half_size);
+}
+
+const TAPS = 32u;
+
+fn tap_distance(i: u32) -> f32 {
+    return sqrt((f32(i) + 0.5) / f32(TAPS));
+}
+
+fn next_tap(d: vec2f) -> vec2f {
+    const COS = -0.73736888;
+    const SIN = 0.67549029;
+    return vec2f(d.x * COS - d.y * SIN, d.x * SIN + d.y * COS);
+}
+
+fn wide_visibility(index: u32, p: vec2f, depth: f32, along: vec2f) -> f32 {
+    let s = frame.shadows[index];
+    let search = min(s.reach, s.spread * depth);
+    let most = max(search, s.softness) + 1.0;
+    if (!(all(p > vec2f(-most)) && all(p < vec2f(f32(textureDimensions(shadow_maps).x) + most)))) {
+        return 1.0;
+    }
+    var gap = 0.0;
+    var hits = 0.0;
+    var direction = vec2f(1.0, 0.0);
+    for (var i = 0u; i < TAPS; i++) {
+        let share = tap_distance(i) * tap_distance(i);
+        let from_here = share * share * search;
+        let pixel = floor(p + direction * from_here);
+        let stored = shadow_at(index, pixel);
+        if (stored < min(1.0, depth + dot(along, pixel + 0.5 - p)) && s.spread * (depth - stored) >= from_here) {
+            gap += depth - stored;
+            hits += 1.0;
+        }
+        direction = next_tap(direction);
+    }
+    let r = max(s.softness, min(s.reach, s.spread * gap / max(hits, 1.0)));
+    var sum = 0.0;
+    direction = vec2f(1.0, 0.0);
+    for (var i = 0u; i < TAPS; i++) {
+        let t = p + direction * (tap_distance(i) * r) - 0.5;
+        let corner = floor(t);
+        let f = t - corner;
+        for (var j = 0u; j < 4u; j++) {
+            let n = vec2f(f32(j & 1u), f32(j >> 1u));
+            let share = mix(1.0 - f, f, n);
+            let pixel = corner + n;
+            sum += share.x * share.y * shadow_compare(index, pixel, min(1.0, depth + dot(along, pixel + 0.5 - p)));
+        }
+        direction = next_tap(direction);
+    }
+    return sum / f32(TAPS);
 }
 
 // See faceOf in shadows.zig.
@@ -258,7 +333,7 @@ fn face_of(d: vec3f) -> u32 {
     return select(5u, 4u, d.z >= 0.0);
 }
 
-fn shadow_visibility(index: u32, position: vec3f, normal: vec3f) -> f32 {
+fn shadow_visibility(index: u32, position: vec3f, normal: vec3f, face: vec3f) -> f32 {
     let s = frame.shadows[index];
     let w = (s.matrix * vec4f(position, 1.0)).w;
     let c = s.matrix * vec4f(position + normal * ((1.5 + s.softness) * s.texel * w), 1.0);
@@ -270,6 +345,11 @@ fn shadow_visibility(index: u32, position: vec3f, normal: vec3f) -> f32 {
     let depth = c.z / c.w;
     if (depth > 1.0) {
         return 1.0;
+    }
+    if (WIDE_LIGHTS) {
+        if (s.spread > 0.0) {
+            return wide_visibility(index, p, depth, shadow_slope(index, c, face));
+        }
     }
     let r = s.softness;
     if (r == 0.0) {
@@ -290,16 +370,16 @@ fn shadow_visibility(index: u32, position: vec3f, normal: vec3f) -> f32 {
 }
 
 // See lightVisibility in shadows.zig.
-fn light_visibility(position: vec3f, normal: vec3f) -> f32 {
+fn light_visibility(position: vec3f, normal: vec3f, face: vec3f) -> f32 {
     var i = 0u;
     for (; i + 1u < frame.light_shadows; i++) {
         let c = abs((frame.shadows[i].matrix * vec4f(position, 1.0)).xy);
-        let border = 2.0 * (2.5 + 2.0 * frame.shadows[i].softness) / f32(textureDimensions(shadow_maps).x);
+        let border = 2.0 * (2.5 + 2.0 * frame.shadows[i].softness + frame.shadows[i].reach) / f32(textureDimensions(shadow_maps).x);
         if (max(c.x, c.y) < 1.0 - border) {
             break;
         }
     }
-    return shadow_visibility(i, position, normal);
+    return shadow_visibility(i, position, normal, face);
 }
 
 // See shading.zig.
@@ -522,6 +602,14 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     if ((TEXTURES & OCCLUSION_TEXTURE) != 0u) {
         open = mix(1.0, textureSample(occlusion_texture, occlusion_sampler, in.uv).r, material.occlusion_strength);
     }
+    var face = vec3f(0.0, 1.0, 0.0);
+    if (WIDE_LIGHTS) {
+        // Scaled first, because the square of a small step is too small.
+        let across = dpdx(in.world);
+        let down = dpdy(in.world);
+        let d = cross(across / max(length(across), 1e-30), down / max(length(down), 1e-30));
+        face = d / max(length(d), 1e-30);
+    }
     // After every texture has been read, because that needs all neighbouring pixels.
     if (CUTOUT) {
         if (alpha < material.alpha_cutoff) {
@@ -544,7 +632,7 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     light *= open;
     var lit = 1.0;
     if (SUN_SHADOW) {
-        lit = light_visibility(in.world, normal);
+        lit = light_visibility(in.world, normal, face);
     }
     light += reflect_light(brdf, frame.to_light.xyz) * frame.light.xyz * lit;
     for (var i = 0u; POINT_LIGHTS && i < frame.point_light_count; i++) {
@@ -558,8 +646,8 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         if (POINT_SHADOWS) {
             if (l.shadow >= 0) {
                 // Without a cone there are six views.
-                let face = select(0u, face_of(in.world - l.position), l.cone_scale == 0.0);
-                visible = shadow_visibility(u32(l.shadow) + face, in.world, normal);
+                let side = select(0u, face_of(in.world - l.position), l.cone_scale == 0.0);
+                visible = shadow_visibility(u32(l.shadow) + side, in.world, normal, face);
             }
         }
         let cone = saturate(dot(l.cone_direction, -to_light) * l.cone_scale + l.cone_offset);

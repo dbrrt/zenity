@@ -25,6 +25,8 @@ pub const Footprint = struct {
     /// The directions in space in which U and V grow. Zero if there is none.
     along_u: Vec3 = .zero,
     along_v: Vec3 = .zero,
+    /// At a right angle to the triangle, on either side. Only for shadows of lights with a size.
+    face: Vec3 = .zero,
 };
 
 /// The directions for a triangle with these corners.
@@ -151,13 +153,13 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     var light = brdf.diffuse.mul(ambientLight(lighting, normal));
     if (material.shading == .physical) light = light.add(brdf.ambientSpecular().mul(mirrored(lighting, brdf)));
     if (material.occlusion_texture) |t| light = light.scale(1 + material.occlusion_strength * (sample(t.*, s, footprint).x - 1));
-    const lit = shadows.lightVisibility(lighting.shadows[0..lighting.light_shadows], s.position, normal);
+    const lit = shadows.lightVisibility(lighting.shadows[0..lighting.light_shadows], s.position, normal, footprint.face);
     light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light).scale(lit));
     for (lighting.point_lights, lighting.shadow_of_point_light[0..lighting.point_lights.len]) |l, shadow| {
         const offset = l.position.sub(s.position);
         const to_light = offset.normalize();
         const cone = if (l.cone) |c| c.strength(to_light.negate()) else 1;
-        const visible = if (shadow) |i| lighting.shadows[if (l.cone == null) i + shadows.faceOf(offset.negate()) else i].visibility(s.position, normal) else 1;
+        const visible = if (shadow) |i| lighting.shadows[if (l.cone == null) i + shadows.faceOf(offset.negate()) else i].visibility(s.position, normal, footprint.face) else 1;
         light = light.add(brdf.reflect(to_light).mul(l.color).scale(falloff(l, offset.length()) * cone * visible));
     }
     return finish(lighting, material, s, light.add(emissive), alpha);

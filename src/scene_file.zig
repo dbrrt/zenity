@@ -57,6 +57,8 @@ pub const SceneFile = struct {
     pub const Light = struct {
         direction: Triple,
         color: Triple = .{ 1, 1, 1 },
+        /// Half the angle that it covers in the sky.
+        angle: f32 = 0,
         /// The size of the area with shadows.
         shadow: ?f32 = null,
         shadow_center: Triple = .{ 0, 0, 0 },
@@ -67,6 +69,7 @@ pub const SceneFile = struct {
         position: Triple,
         color: Triple = .{ 1, 1, 1 },
         range: ?f32 = null,
+        radius: f32 = 0,
         casts_shadow: bool = false,
         cone: ?struct { direction: Triple, inner_angle: f32 = 0, outer_angle: f32 = 45, casts_shadow: bool = false } = null,
     };
@@ -215,6 +218,7 @@ const Loader = struct {
         if (f.light) |v| scene.light = .{
             .direction = vec(v.direction),
             .color = vec(v.color),
+            .angle = radians(v.angle),
             .shadow = if (v.shadow) |size| .{ .size = size, .center = vec(v.shadow_center), .cascades = v.shadow_cascades } else null,
         };
         if (f.finish) |v| {
@@ -230,6 +234,7 @@ const Loader = struct {
             .position = vec(v.position),
             .color = vec(v.color),
             .range = v.range orelse std.math.inf(f32),
+            .radius = v.radius,
             .casts_shadow = v.casts_shadow,
             .cone = if (v.cone) |k| .{
                 .direction = vec(k.direction),
@@ -355,7 +360,7 @@ const example =
     \\.{
     \\    // A camera is all that is needed.
     \\    .camera = .{ .position = .{ 0, 2, 5 }, .fov_y = 90 },
-    \\    .light = .{ .direction = .{ -1, -2, -1 }, .shadow = 10 },
+    \\    .light = .{ .direction = .{ -1, -2, -1 }, .angle = 3, .shadow = 10 },
     \\    .point_lights = .{ .{ .position = .{ 0, 3, 0 }, .cone = .{ .direction = .{ 0, -1, 0 }, .outer_angle = 30 } } },
     \\    .finish = .{ .tone_mapping = .filmic, .tint = .{ 1, 0.9, 0.8 } },
     \\    .materials = .{
@@ -384,6 +389,7 @@ fn loadExample(gpa: Allocator) !void {
     const s = loaded.scene;
     try testing.expectApproxEqAbs(std.math.pi / 2.0, s.camera.fov_y, 1e-6);
     try testing.expect(s.light.?.shadow.?.size == 10 and s.finish.?.tone_mapping == .filmic and s.finish.?.tint.z == 0.8);
+    try testing.expectApproxEqAbs(std.math.pi / 60.0, s.light.?.angle, 1e-6);
     try testing.expectApproxEqAbs(std.math.pi / 6.0, s.point_lights[0].cone.?.outer_angle, 1e-6);
     try testing.expectEqual(4, s.instances.len);
     try testing.expect(s.instances[0].material.?.alpha == .blend and s.instances[1].material == null);

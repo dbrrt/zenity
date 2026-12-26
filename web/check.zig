@@ -250,6 +250,24 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .shadow_map_size = 256,
         .instances = &room,
     } },
+    .{ .name = "shadows of wide lights", .scene = .{
+        .camera = camera,
+        .light = .{ .direction = .init(0.7, -1, -0.3), .angle = 0.12, .shadow = .{ .size = 24, .cascades = 2 } },
+        .ambient = ambient,
+        .shadow_map_size = 512,
+        .instances = &room,
+    } },
+    .{ .name = "shadows of wide lamps", .scene = .{
+        .camera = camera,
+        .ambient = .init(0.05, 0.05, 0.05),
+        .shadow_map_size = 512,
+        .instances = &room,
+        .point_lights = &.{
+            .{ .position = .init(0.3, 1.9, 1.4), .radius = 0.15, .color = .init(3, 2, 1), .casts_shadow = true },
+            .{ .position = .init(2.5, 2.5, 1), .radius = 0.2, .color = .init(1, 3, 6), .cone = .{ .direction = .init(-1, -1, -0.5), .casts_shadow = true } },
+            .{ .position = .init(-2.5, 2.5, 1), .color = .init(4, 3, 1), .cone = .{ .direction = .init(1, -1, -0.5), .casts_shadow = true } },
+        },
+    } },
     .{ .name = "round shadows", .scene = .{
         .camera = camera,
         .ambient = .init(0.05, 0.05, 0.05),
