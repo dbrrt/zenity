@@ -9,7 +9,8 @@ const Mixer = @import("Mixer.zig");
 const Handle = js.Handle;
 const geometry = @import("geometry.zig");
 const Aabb = geometry.Aabb;
-const Arranger = @import("arrange.zig").Arranger;
+const Gatherer = @import("gather.zig").Gatherer;
+const Packed = @import("gather.zig").Packed;
 const View = @import("arrange.zig").View;
 const shadows = @import("shadows.zig");
 const finish_mod = @import("finish.zig");
@@ -108,9 +109,9 @@ pub const Renderer = struct {
     rect_pipeline: Handle = .none,
     /// One for each texture that rectangles have used. Null is for those without.
     rect_groups: std.AutoHashMapUnmanaged(?*const Texture, Handle) = .empty,
-    arranger: Arranger = .{},
+    gatherer: Gatherer = .{},
     /// Finds what casts each shadow.
-    casters: [shadows.max_shadows]Arranger = @splat(.{}),
+    casters: [shadows.max_shadows]Gatherer = @splat(.{}),
     /// What the last frame drew.
     stats: Stats = .{},
 
@@ -214,11 +215,16 @@ pub const Renderer = struct {
         const Layer = struct { view: Handle, uniforms: Handle, group: Handle };
     };
 
-    const Bounds = struct {
-        meshes: *const std.AutoHashMapUnmanaged(*const Mesh, GpuMesh),
+    /// What gathering needs to know.
+    const Known = struct {
+        renderer: *Renderer,
 
-        pub fn get(b: Bounds, mesh: *const Mesh) geometry.Sphere {
-            return b.meshes.getPtr(mesh).?.bounds;
+        pub fn mesh(k: Known, m: *const Mesh) RenderError!geometry.Sphere {
+            return (k.renderer.meshes.getPtr(m) orelse return error.UnknownMesh).bounds;
+        }
+
+        pub fn material(k: Known, m: ?*const Material) RenderError!void {
+            return k.renderer.validateMaterial(m);
         }
     };
 
@@ -668,7 +674,10 @@ pub const Renderer = struct {
             }
             try runs.append(r.gpa, .{ .run = run, .bounds = bounds });
         }
-        const buffer = try r.upload(js.buffer_usage.vertex, std.mem.sliceAsBytes(instances));
+        const small = try r.gpa.alloc(Packed, instances.len);
+        defer r.gpa.free(small);
+        for (small, instances) |*to, *from| to.* = .init(from);
+        const buffer = try r.upload(js.buffer_usage.vertex, std.mem.sliceAsBytes(small));
         errdefer js.release(buffer);
         return .{ .runs = try runs.toOwnedSlice(r.gpa), .instances = buffer };
     }
@@ -694,7 +703,6 @@ pub const Renderer = struct {
         const list: shadows.List = try .init(scene);
         var uniforms: gpu.Uniforms = try .init(scene, aspect, list);
         uniforms.viewport = .{ @floatFromInt(frame.width), @floatFromInt(frame.height) };
-        try r.validateInstances(scene.instances);
         for (scene.overlay) |rect| {
             try rect.validate();
             if (rect.texture) |t| if (!r.textures.contains(t)) return error.UnknownTexture;
@@ -708,15 +716,13 @@ pub const Renderer = struct {
         }
 
         const view = try scene.camera.view(aspect);
-        const arranged = try r.arranger.arrange(r.gpa, view, Bounds{ .meshes = &r.meshes }, scene.instances);
-        const instances = arranged.instances;
-
-        var cast: [shadows.max_shadows][]const Instance = undefined;
+        const seen = &r.gatherer;
+        try seen.gather(r.gpa, view, Known{ .renderer = r }, scene.instances, true);
+        const casters = r.casters[0..list.len];
         var shadow_views: [shadows.max_shadows]View = undefined;
         for (list.slice(), 0..) |shadow, i| {
             shadow_views[i] = shadow.camera.view(1) catch return error.InvalidShadow;
-            const found = try r.casters[i].arrange(r.gpa, shadow_views[i], Bounds{ .meshes = &r.meshes }, scene.instances);
-            cast[i] = found.instances[0..found.solid_count];
+            try casters[i].gather(r.gpa, shadow_views[i], Known{ .renderer = r }, scene.instances, false);
         }
 
         try r.resize(frame.width, frame.height, if (scene.antialias) 4 else 1, scene.finish);
@@ -747,11 +753,8 @@ pub const Renderer = struct {
         for (batches) |batch| {
             for (batch.runs) |b| try r.prepare(b.run);
         }
-        for ([_][]const Instance{instances} ++ cast, 0..) |group, i| {
-            if (i > list.len) break;
-            var used: gpu.RunIterator = .{ .instances = group };
-            while (used.next()) |run| try r.prepare(run);
-        }
+        for (seen.runs.items) |run| try r.prepare(run);
+        for (casters) |c| for (c.runs.items) |run| try r.prepare(run);
         // The sky and lines borrow the default material's bindings.
         if (scene.surroundings != null or scene.lines.len > 0) try r.prepare(.{ .mesh = undefined, .material = null, .mirrored = false, .first = 0, .count = 0 });
         r.dropUnusedMaterials();
@@ -759,16 +762,17 @@ pub const Renderer = struct {
         r.stats = .{};
         js.writeBuffer(r.uniforms, 0, std.mem.asBytes(&uniforms));
         // One buffer holds the visible instances and then those that cast each shadow.
-        var total = instances.len;
-        for (cast[0..list.len]) |group| total += group.len;
-        try r.instances.reserve(r.gpa, total * @sizeOf(Instance));
-        js.writeBuffer(r.instances.handle, 0, std.mem.sliceAsBytes(instances));
+        var total = seen.instances.items.len;
+        for (casters) |c| total += c.instances.items.len;
+        try r.instances.reserve(r.gpa, total * @sizeOf(Packed));
+        js.writeBuffer(r.instances.handle, 0, std.mem.sliceAsBytes(seen.instances.items));
 
-        var base = instances.len;
+        var base = seen.instances.items.len;
         for (list.slice(), 0..) |shadow, i| {
             const layer = r.shadow_maps.layers[i];
             js.writeBuffer(layer.uniforms, 0, std.mem.asBytes(&shadow.projection));
-            js.writeBuffer(r.instances.handle, base * @sizeOf(Instance), std.mem.sliceAsBytes(cast[i]));
+            const cast = casters[i].instances.items;
+            js.writeBuffer(r.instances.handle, base * @sizeOf(Packed), std.mem.sliceAsBytes(cast));
             try js.beginPass(r.gpa, .{ .colorAttachments = [0]u32{}, .depthStencilAttachment = .{
                 .view = layer.view,
                 .depthClearValue = 1,
@@ -784,11 +788,10 @@ pub const Renderer = struct {
                     r.draw(b.run, shadowPipelineKey(material), 0);
                 }
             }
-            if (cast[i].len > 0) js.setVertexBuffer(1, r.instances.handle);
-            var runs: gpu.RunIterator = .{ .instances = cast[i] };
-            while (runs.next()) |run| r.draw(run, shadowPipelineKey(if (run.material) |m| m.* else .{}), @intCast(base));
+            if (cast.len > 0) js.setVertexBuffer(1, r.instances.handle);
+            for (casters[i].runs.items) |run| r.draw(run, shadowPipelineKey(if (run.material) |m| m.* else .{}), @intCast(base));
             js.endPass();
-            base += cast[i].len;
+            base += cast.len;
         }
         r.stats = .{};
 
@@ -812,7 +815,6 @@ pub const Renderer = struct {
             },
         });
         js.setBindGroup(0, r.bind_group);
-        var runs: gpu.RunIterator = .{ .instances = instances, .split = @intCast(arranged.solid_count) };
         for ([_]bool{ false, true }) |blend| {
             if (blend and scene.lines.len > 0) {
                 js.setPipeline(r.pipelines.get(r.specialPipelineKey(.line)).?);
@@ -833,8 +835,9 @@ pub const Renderer = struct {
                     if (run_blends == blend and view.frustum.overlapsBox(b.bounds)) r.drawVisible(b.run);
                 }
             }
-            if (instances.len > 0) js.setVertexBuffer(1, r.instances.handle);
-            while (blend or runs.next_index < arranged.solid_count) r.drawVisible(runs.next() orelse break);
+            const runs = if (blend) seen.runs.items[seen.solid_runs..] else seen.runs.items[0..seen.solid_runs];
+            if (runs.len > 0) js.setVertexBuffer(1, r.instances.handle);
+            for (runs) |run| r.drawVisible(run);
         }
         js.endPass();
         if (scene.finish) |f| try r.finish(f, canvas);

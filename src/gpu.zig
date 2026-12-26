@@ -154,15 +154,7 @@ pub const MaterialUniforms = extern struct {
     }
 };
 
-/// Consecutive instances that one draw call can cover.
-pub const Run = struct {
-    mesh: *const Mesh,
-    material: ?*const Material,
-    /// Turned inside out by its scale, which reverses the winding.
-    mirrored: bool,
-    first: u32,
-    count: u32,
-};
+pub const Run = @import("gather.zig").Run;
 
 pub const RunIterator = struct {
     instances: []const Instance,
@@ -195,7 +187,8 @@ pub const RunIterator = struct {
 pub const Attribute = struct { shaderLocation: u32, format: []const u8, offset: usize };
 pub const VertexBuffer = struct { arrayStride: usize, stepMode: []const u8 = "vertex", attributes: []const Attribute };
 
-/// How the vertex shader reads `Vertex` and `Instance` slices.
+const Packed = @import("gather.zig").Packed;
+/// How the vertex shader reads `Vertex` and `Packed` slices.
 pub const vertex_buffers = [_]VertexBuffer{
     .{ .arrayStride = @sizeOf(Vertex), .attributes = &.{
         .{ .shaderLocation = 0, .format = "float32x3", .offset = @offsetOf(Vertex, "position") },
@@ -203,11 +196,11 @@ pub const vertex_buffers = [_]VertexBuffer{
         .{ .shaderLocation = 6, .format = "float32x2", .offset = @offsetOf(Vertex, "uv") },
         .{ .shaderLocation = 7, .format = "unorm8x4", .offset = @offsetOf(Vertex, "color") },
     } },
-    .{ .arrayStride = @sizeOf(Instance), .stepMode = "instance", .attributes = &.{
-        .{ .shaderLocation = 2, .format = "float32x3", .offset = transform_offset + @offsetOf(Transform, "translation") },
-        .{ .shaderLocation = 3, .format = "float32x4", .offset = transform_offset + @offsetOf(Transform, "rotation") },
-        .{ .shaderLocation = 4, .format = "float32x3", .offset = transform_offset + @offsetOf(Transform, "scale") },
-        .{ .shaderLocation = 5, .format = "float32x3", .offset = @offsetOf(Instance, "color") },
+    .{ .arrayStride = @sizeOf(Packed), .stepMode = "instance", .attributes = &.{
+        .{ .shaderLocation = 2, .format = "float32x3", .offset = @offsetOf(Packed, "translation") },
+        .{ .shaderLocation = 3, .format = "snorm16x4", .offset = @offsetOf(Packed, "small") + @offsetOf(Packed.Small, "rotation") },
+        .{ .shaderLocation = 4, .format = "float32x3", .offset = @offsetOf(Packed, "scale") },
+        .{ .shaderLocation = 5, .format = "float16x4", .offset = @offsetOf(Packed, "small") + @offsetOf(Packed.Small, "color") },
     } },
 };
 /// One rectangle for each line. See `line_vertex` in shader.wgsl.
@@ -229,8 +222,6 @@ pub const rect_buffers = [_]VertexBuffer{.{ .arrayStride = @sizeOf(Rect), .stepM
     .{ .shaderLocation = 6, .format = "float32", .offset = @offsetOf(Rect, "radius") },
 } }};
 const Line = scene_mod.Line;
-const Transform = scene_mod.Transform;
-const transform_offset = @offsetOf(Instance, "transform");
 
 /// `Finish` in finish.wgsl.
 /// What has an effect on the pixels of a material in a scene. Each combination has a shader of its own.

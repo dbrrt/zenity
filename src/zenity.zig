@@ -127,6 +127,7 @@ test {
     _ = geometry;
     _ = scene;
     _ = @import("arrange.zig");
+    _ = @import("gather.zig");
     _ = Texture;
     _ = Environment;
     _ = LineList;

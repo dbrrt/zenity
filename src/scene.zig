@@ -198,7 +198,6 @@ pub const Transform = extern struct {
     }
 };
 
-/// Has a fixed layout so that an instance slice can be uploaded to a GPU as it is.
 /// A rectangle over the picture, in pixels from the top left. `text.zig` makes them for texts.
 pub const Rect = extern struct {
     min: [2]f32,

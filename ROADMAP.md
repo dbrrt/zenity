@@ -127,7 +127,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 104 | TGA, BMP and QOI images | yes |
 | 105 | Specular strength and index of refraction, also from glTF | yes |
 | **Speed in the browser** | | |
-| 106 | Smaller instances, so that less is uploaded each frame | |
+| 106 | Smaller instances, so that less is uploaded each frame | yes |
 | 107 | Only changed instances are uploaded | |
 | 108 | Skinning and morphing on the GPU | |
 | 109 | Culling on the GPU | |
