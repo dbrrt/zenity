@@ -8,6 +8,7 @@ const Polytope = @import("Polytope.zig");
 const shape_mod = @import("shape.zig");
 const Shape = shape_mod.Shape;
 const Pose = shape_mod.Pose;
+const Surface = @import("Surface.zig");
 
 pub const Point = struct {
     /// Halfway between both surfaces.
@@ -38,7 +39,7 @@ pub const Manifold = struct {
         return out;
     }
 
-    fn flipped(m: Manifold) Manifold {
+    pub fn flipped(m: Manifold) Manifold {
         var out = m;
         out.normal = m.normal.negate();
         return out;
@@ -69,11 +70,12 @@ const Round = struct {
 fn polytope(shape: Shape, buffer: *Polytope.Buffer) Polytope {
     return switch (shape) {
         .box => |half| .fromBox(half, buffer),
-        .sphere, .capsule => unreachable,
+        .hull => |h| h.polytope,
+        .sphere, .capsule, .surface => unreachable,
     };
 }
 
-/// Where the shapes touch or are nearer than `margin`, in the world.
+/// Where the shapes touch or are nearer than `margin`, in the world. Neither may be a surface.
 pub fn collide(a: Shape, pose_a: Pose, b: Shape, pose_b: Pose, margin: f32) Manifold {
     // Everything is seen from the first shape, which keeps numbers small far from the origin.
     const relative = pose_a.inverse().mul(pose_b);
@@ -274,8 +276,10 @@ fn polytopes(a: Polytope, b: Polytope, margin: f32) Manifold {
         m.add(p.lerp(q, 0.5), edges.separation);
         return m;
     }
-    if (from_b.separation > from_a.separation + slack) return faceContact(b, from_b.index, a, margin).flipped();
-    return faceContact(a, from_a.index, b, margin);
+    if (from_b.separation > from_a.separation + slack) {
+        return (faceContact(b, from_b.index, a, margin) orelse besideFace(b, from_b.index, a)).flipped();
+    }
+    return faceContact(a, from_a.index, b, margin) orelse besideFace(a, from_a.index, b);
 }
 
 /// Of two lines that are not parallel.
@@ -288,8 +292,18 @@ fn nearestOnLines(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) [2]Vec3 {
     return .{ a0.add(d.scale(s)), b0.add(e.scale(t)) };
 }
 
-/// The part of `b` that is over a face of `a`.
-fn faceContact(a: Polytope, f: usize, b: Polytope, margin: f32) Manifold {
+/// For shapes that only touch beside the face.
+fn besideFace(a: Polytope, f: usize, b: Polytope) Manifold {
+    const n = a.normals[f];
+    const v = gjk.furthest(b.vertices, n.negate());
+    const s = v.dot(n) - a.offsets[f];
+    var m: Manifold = .{ .normal = n };
+    m.add(v.sub(n.scale(s / 2)), s);
+    return m;
+}
+
+/// The part of `b` that is over a face of `a`. Null if there is none.
+fn faceContact(a: Polytope, f: usize, b: Polytope, margin: f32) ?Manifold {
     const n = a.normals[f];
     const facing = b.face(mostAligned(b, n.negate()));
     var buffers: [2][2 * Polytope.max_vertices]Vec3 = undefined;
@@ -324,13 +338,7 @@ fn faceContact(a: Polytope, f: usize, b: Polytope, margin: f32) Manifold {
         found[count] = .{ .position = v.sub(n.scale(s / 2)), .separation = s };
         count += 1;
     }
-    if (count == 0) {
-        // They only touch beside the face.
-        const v = gjk.furthest(b.vertices, n.negate());
-        const s = v.dot(n) - a.offsets[f];
-        found[0] = .{ .position = v.sub(n.scale(s / 2)), .separation = s };
-        count = 1;
-    }
+    if (count == 0) return null;
     return choose(found[0..count], n);
 }
 
@@ -375,6 +383,193 @@ fn choose(found: []const Point, normal: Vec3) Manifold {
         if (std.mem.indexOfScalar(usize, chosen[0..i], c) == null) m.add(found[c].position, found[c].separation);
     }
     return m;
+}
+
+/// A part of a surface.
+pub const Triangle = struct {
+    corners: [3]Vec3,
+    /// Out of the solid side, from which the corners are counter-clockwise.
+    normal: Vec3,
+    /// Which edges stick out, so that something can touch them from the side.
+    sharp: u3,
+
+    const starts = [_]u16{ 0, 3 };
+    const loop = [_]u8{ 0, 1, 2 };
+
+    /// Only the front.
+    fn front(t: *const Triangle, offset: *[1]f32) Polytope {
+        offset[0] = t.normal.dot(t.corners[0]);
+        return .{ .vertices = &t.corners, .normals = (&t.normal)[0..1], .offsets = offset, .starts = &starts, .corners = &loop, .edges = &.{} };
+    }
+
+    /// Whether the surface can be touched here by something in this direction. Elsewhere the
+    /// triangle next to this one is in the way.
+    fn allows(t: Triangle, direction: Vec3) bool {
+        const up = t.normal.dot(direction);
+        if (up > 0.999999) return true;
+        if (up < -0.01) return false;
+        var reach: [3]f32 = undefined;
+        for (&reach, t.corners) |*r, c| r.* = c.sub(t.corners[0]).dot(direction);
+        const most = @max(reach[0], reach[1], reach[2]);
+        const tolerance = 1e-3 * @max(t.corners[0].distance(t.corners[1]), t.corners[0].distance(t.corners[2]));
+        var near: u3 = 0;
+        for (reach, 0..) |r, i| {
+            if (r > most - tolerance) near |= @as(u3, 1) << @intCast(i);
+        }
+        return switch (near) {
+            0b011 => t.sharp & 0b001 != 0,
+            0b110 => t.sharp & 0b010 != 0,
+            0b101 => t.sharp & 0b100 != 0,
+            // Edge i starts at corner i.
+            0b001 => t.sharp & 0b101 != 0,
+            0b010 => t.sharp & 0b011 != 0,
+            0b100 => t.sharp & 0b110 != 0,
+            else => true,
+        };
+    }
+};
+
+/// Contacts with a surface, with one manifold for each direction.
+pub const Manifolds = struct {
+    items: [16]Cluster = undefined,
+    len: usize = 0,
+
+    const Cluster = struct { normal: Vec3, points: [16]Point, len: usize };
+
+    fn add(ms: *Manifolds, m: Manifold) void {
+        const cluster = for (ms.items[0..ms.len]) |*c| {
+            if (c.normal.dot(m.normal) > 0.999) break c;
+        } else blk: {
+            if (ms.len == ms.items.len) return;
+            ms.len += 1;
+            const c = &ms.items[ms.len - 1];
+            c.* = .{ .normal = m.normal, .points = undefined, .len = 0 };
+            break :blk c;
+        };
+        for (m.points()) |p| {
+            const known = for (cluster.points[0..cluster.len]) |q| {
+                if (q.position.distance(p.position) < 1e-3) break true;
+            } else false;
+            if (known) continue;
+            if (cluster.len == cluster.points.len) {
+                const kept = choose(&cluster.points, cluster.normal);
+                @memcpy(cluster.points[0..kept.len], kept.points());
+                cluster.len = kept.len;
+            }
+            cluster.points[cluster.len] = p;
+            cluster.len += 1;
+        }
+    }
+
+    pub fn get(ms: *const Manifolds, index: usize) Manifold {
+        const c = &ms.items[index];
+        return choose(c.points[0..c.len], c.normal);
+    }
+};
+
+/// Like `collide`, for a surface. The normals point away from it.
+pub fn collideSurface(surface: *const Surface, pose: Pose, other: Shape, other_pose: Pose, margin: f32) Manifolds {
+    var out: Manifolds = .{};
+    const relative = pose.inverse().mul(other_pose);
+    var buffers: [2]Polytope.Buffer = undefined;
+    const round = Round.from(other, relative);
+    const solid = if (round == null) polytope(other, &buffers[0]).moved(relative, &buffers[1]) else undefined;
+    const box = other.bounds(relative).expand(margin);
+    var it = surface.tree.bvh.overlapping(box);
+    while (it.next()) |i| {
+        const t = surface.triangle(i) orelse continue;
+        // What is behind a triangle is not held by it.
+        if (relative.position.sub(t.corners[0]).dot(t.normal) < 0) continue;
+        const m = if (round) |r| roundTriangle(r, &t, margin) else polytopeTriangle(solid, &t, margin);
+        if (m.len > 0) out.add(m.moved(pose));
+    }
+    return out;
+}
+
+/// The normal points away from the triangle.
+fn roundTriangle(a: Round, t: *const Triangle, margin: f32) Manifold {
+    const core = a.points();
+    const near = gjk.distance(core, &t.corners);
+    if (near.distance - a.radius > margin) return .{};
+    const deep = near.distance < 1e-4;
+    var out = if (deep) t.normal else near.a.sub(near.b).scale(1 / near.distance);
+    if (!t.allows(out)) {
+        // Over a smooth edge, each side pushes in its own direction. Together they leave no gap.
+        if (out.dot(t.normal) < 0.995) return .{};
+        out = t.normal;
+    }
+    var m: Manifold = .{ .normal = out };
+    var offset: [1]f32 = undefined;
+    const front = t.front(&offset);
+    if (core.len == 2 and out.dot(t.normal) > 0.999) {
+        var line: [2]Vec3 = a.ends;
+        if (clipLine(front, 0, &line)) {
+            for (line) |v| {
+                const s = v.dot(t.normal) - offset[0] - a.radius;
+                if (s <= margin) m.add(v.sub(t.normal.scale(a.radius + s / 2)), s);
+            }
+            m.normal = t.normal;
+            if (m.len > 0) return m;
+        }
+    }
+    const from = if (deep) gjk.furthest(core, out.negate()) else near.a;
+    const s = (if (deep) from.dot(out) - offset[0] else near.distance) - a.radius;
+    m.normal = out;
+    m.add(from.sub(out.scale(a.radius + s / 2)), s);
+    return m;
+}
+
+/// The normal points away from the triangle.
+fn polytopeTriangle(p: Polytope, t: *const Triangle, margin: f32) Manifold {
+    if (gjk.distance(p.vertices, &t.corners).distance > margin) return .{};
+    var offset: [1]f32 = undefined;
+    const front = t.front(&offset);
+    const above = faceAxis(front, p).separation;
+
+    // The sides of the triangle, as if it had some thickness.
+    var normals: [4]Vec3 = undefined;
+    normals[0] = t.normal;
+    var edge_buffer: [3]Polytope.Edge = undefined;
+    var edge_count: usize = 0;
+    var beside: Axis = .{};
+    for (0..3) |i| {
+        if (t.sharp & @as(u3, 1) << @intCast(i) == 0) continue;
+        const next = (i + 1) % 3;
+        const n = t.corners[next].sub(t.corners[i]).cross(t.normal).normalize();
+        normals[1 + i] = n;
+        edge_buffer[edge_count] = .{ .from = @intCast(i), .to = @intCast(next), .left = 0, .right = @intCast(1 + i) };
+        edge_count += 1;
+        const s = gjk.furthest(p.vertices, n.negate()).dot(n) - n.dot(t.corners[i]);
+        if (s > beside.separation) beside = .{ .separation = s, .normal = n };
+    }
+    var sides = front;
+    sides.normals = &normals;
+    sides.edges = edge_buffer[0..edge_count];
+    const edges = edgeAxis(sides, p);
+    var face: Axis = .{};
+    for (p.normals, p.offsets, 0..) |n, d, i| {
+        const s = gjk.furthest(&t.corners, n.negate()).dot(n) - d;
+        if (s > face.separation and t.allows(n.negate())) face = .{ .separation = s, .index = i, .normal = n.negate() };
+    }
+    const slack = 0.002;
+    if (edges.separation > @max(above, face.separation, beside.separation) + slack) {
+        const ea, const eb = .{ sides.edges[edges.index], p.edges[edges.other] };
+        const q, const r = nearestOnLines(t.corners[ea.from], t.corners[ea.to], p.vertices[eb.from], p.vertices[eb.to]);
+        var m: Manifold = .{ .normal = edges.normal };
+        m.add(q.lerp(r, 0.5), edges.separation);
+        return m;
+    }
+    if (face.separation > @max(above, beside.separation - 2 * slack) + slack) {
+        return (faceContact(p, face.index, front, margin) orelse return .{}).flipped();
+    }
+    if (beside.separation > above + slack) {
+        const n = beside.normal;
+        const v = gjk.furthest(p.vertices, n.negate());
+        var m: Manifold = .{ .normal = n };
+        m.add(v.sub(n.scale(beside.separation / 2)), beside.separation);
+        return m;
+    }
+    return faceContact(front, 0, p, margin) orelse .{};
 }
 
 const testing = std.testing;

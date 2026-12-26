@@ -6,6 +6,8 @@ const Vec3 = math.Vec3;
 const Quat = math.Quat;
 const Aabb = @import("../geometry.zig").Aabb;
 const Mat3 = @import("Mat3.zig");
+const Hull = @import("Hull.zig");
+const Surface = @import("Surface.zig");
 
 /// Where a body is.
 pub const Pose = struct {
@@ -24,6 +26,10 @@ pub const Pose = struct {
     /// Where something is that is at `child` as seen from here.
     pub fn mul(p: Pose, child: Pose) Pose {
         return .{ .position = p.apply(child.position), .rotation = p.rotation.mul(child.rotation).normalize() };
+    }
+
+    pub fn matrix(p: Pose) math.Mat4 {
+        return (@import("../scene.zig").Transform{ .translation = p.position, .rotation = p.rotation }).matrix();
     }
 
     pub fn inverse(p: Pose) Pose {
@@ -45,12 +51,17 @@ pub const Shape = union(enum) {
     box: Vec3,
     /// A cylinder along Y with round ends. `half_height` is from the centre to where they start.
     capsule: struct { radius: f32, half_height: f32 },
+    /// Borrowed, and may be shared by many bodies.
+    hull: *const Hull,
+    /// Borrowed. Not for free bodies, as it has no inside.
+    surface: *const Surface,
 
     pub fn validate(s: Shape) error{InvalidShape}!void {
         const ok = switch (s) {
             .sphere => |v| usable(v.radius),
             .box => |h| usable(h.x) and usable(h.y) and usable(h.z),
             .capsule => |v| usable(v.radius) and usable(v.half_height),
+            .hull, .surface => true,
         };
         if (!ok) return error.InvalidShape;
     }
@@ -60,6 +71,16 @@ pub const Shape = union(enum) {
     }
 
     pub fn bounds(s: Shape, pose: Pose) Aabb {
+        if (s == .surface) {
+            const tree = s.surface.tree.bvh;
+            return if (tree.nodes.len == 0) .empty else tree.nodes[0].box.transform(pose.matrix());
+        }
+        if (s == .hull) {
+            const r = Mat3.fromQuat(pose.rotation);
+            var box: Aabb = .empty;
+            for (s.hull.polytope.vertices) |v| box = box.including(r.apply(v).add(pose.position));
+            return box;
+        }
         const half: Vec3 = switch (s) {
             .sphere => |v| .splat(v.radius),
             .box => |h| blk: {
@@ -67,6 +88,7 @@ pub const Shape = union(enum) {
                 break :blk absolute(r[0]).scale(h.x).add(absolute(r[1]).scale(h.y)).add(absolute(r[2]).scale(h.z));
             },
             .capsule => |v| absolute(pose.rotation.rotate(.init(0, v.half_height, 0))).add(.splat(v.radius)),
+            .hull, .surface => unreachable,
         };
         return .fromCenter(pose.position, half);
     }
@@ -75,7 +97,7 @@ pub const Shape = union(enum) {
         return .init(@abs(v.x), @abs(v.y), @abs(v.z));
     }
 
-    /// `density` is in kilograms per cubic metre.
+    /// Not for surfaces. `density` is in kilograms per cubic metre.
     pub fn mass(s: Shape, density: f32) Mass {
         const pi = std.math.pi;
         switch (s) {
@@ -97,6 +119,8 @@ pub const Shape = union(enum) {
                 const side = cylinder * (r * r / 4 + h * h / 3) + ball * (0.4 * r * r + h * h + 0.75 * h * r);
                 return .{ .mass = cylinder + ball, .inertia = .diagonal(.init(side, (cylinder / 2 + 0.4 * ball) * r * r, side)) };
             },
+            .hull => |v| return .{ .mass = density * v.volume, .inertia = v.inertia.scale(density) },
+            .surface => unreachable,
         }
     }
 };

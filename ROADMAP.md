@@ -89,7 +89,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 072 | Contacts between spheres, boxes and capsules | yes |
 | 073 | Contact response with friction and bounce | yes |
 | 074 | Stable stacks and sleeping bodies | yes |
-| 075 | Convex hull shapes | |
+| 075 | Convex hull shapes | yes |
 | 076 | Joints | |
 | 077 | Ray casts and overlap queries | |
 | 078 | Triggers, layers and contact events | |

@@ -74,10 +74,10 @@ pub fn findEdges(starts: []const u16, corners: []const u8, buffer: []Edge) ?[]Ed
                 if (e.from == to and e.to == from) break e;
             } else null;
             if (known) |e| {
-                e.right = f;
+                e.right = @intCast(f);
             } else {
                 if (count == buffer.len) return null;
-                buffer[count] = .{ .from = from, .to = to, .left = f, .right = 255 };
+                buffer[count] = .{ .from = from, .to = to, .left = @intCast(f), .right = 255 };
                 count += 1;
             }
         }

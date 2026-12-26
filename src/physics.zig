@@ -3,11 +3,15 @@
 
 pub const World = @import("physics/World.zig");
 pub const Shape = @import("physics/shape.zig").Shape;
+pub const Hull = @import("physics/Hull.zig");
+pub const Surface = @import("physics/Surface.zig");
 pub const Body = World.Body;
 pub const Id = World.Id;
 
 test {
     _ = World;
+    _ = Hull;
+    _ = Surface;
     _ = @import("physics/Mat3.zig");
     _ = @import("physics/shape.zig");
     _ = @import("physics/gjk.zig");

@@ -13,7 +13,7 @@ const Mat3 = @import("Mat3.zig");
 const shape_mod = @import("shape.zig");
 const Shape = shape_mod.Shape;
 const Pose = shape_mod.Pose;
-const collide = @import("collide.zig").collide;
+const collide_mod = @import("collide.zig");
 const solver = @import("solver.zig");
 const Contact = solver.Contact;
 const Mover = solver.Mover;
@@ -31,7 +31,7 @@ boxes: std.ArrayList(Aabb) = .empty,
 tree: Bvh = .{ .nodes = &.{}, .items = &.{} },
 pairs: std.ArrayList(Pair) = .empty,
 contacts: std.ArrayList(Contact) = .empty,
-/// Those of the last step, and where each pair is in them.
+/// Those of the last step, and where the first of each pair is in them.
 last_contacts: std.ArrayList(Contact) = .empty,
 known: std.AutoHashMapUnmanaged(Pair, u32) = .empty,
 /// Shared by all free bodies that touch, directly or not. Refers to another slot, up to the first.
@@ -176,6 +176,7 @@ pub fn add(w: *World, body: Body, options: Options) AddError!Id {
     b.inverse_mass = 0;
     b.inverse_inertia = .zero;
     if (b.kind == .free) {
+        if (b.shape == .surface) return error.InvalidBody;
         const unit = b.shape.mass(1);
         const mass = options.mass orelse options.density * unit.mass;
         if (!(mass > 0 and std.math.isFinite(mass) and std.math.isFinite(1 / mass))) return error.InvalidBody;
@@ -281,21 +282,40 @@ fn mover(w: *World, index: u32) Mover {
 fn findContacts(w: *World, seconds: f32) Allocator.Error!bool {
     w.contacts.clearRetainingCapacity();
     w.known.clearRetainingCapacity();
-    for (w.last_contacts.items, 0..) |c, i| try w.known.put(w.gpa, .{ .a = c.a, .b = c.b }, @intCast(i));
+    for (w.last_contacts.items, 0..) |*c, i| {
+        for (c.points()) |*p| p.used = false;
+        const entry = try w.known.getOrPut(w.gpa, .{ .a = c.a, .b = c.b });
+        if (!entry.found_existing) entry.value_ptr.* = @intCast(i);
+    }
     var woke = false;
     for (w.pairs.items) |pair| {
         const a, const b = .{ w.mover(pair.a), w.mover(pair.b) };
         // Looking ahead as far as they move keeps fast bodies from passing through thin ones.
         const way = b.body.velocity.sub(a.body.velocity).length() * seconds;
-        const m = collide(a.body.shape, a.body.pose(), b.body.shape, b.body.pose(), nearness + way);
-        if (m.len == 0) continue;
+        const margin = nearness + way;
+        const first = w.contacts.items.len;
+        if (a.body.shape == .surface or b.body.shape == .surface) {
+            const flip = b.body.shape == .surface;
+            const ground, const other = if (flip) .{ b.body, a.body } else .{ a.body, b.body };
+            const found = collide_mod.collideSurface(ground.shape.surface, ground.pose(), other.shape, other.pose(), margin);
+            for (0..found.len) |i| {
+                const m = found.get(i);
+                try w.contacts.append(w.gpa, .init(pair.a, pair.b, a, b, if (flip) m.flipped() else m));
+            }
+        } else {
+            const m = collide_mod.collide(a.body.shape, a.body.pose(), b.body.shape, b.body.pose(), margin);
+            if (m.len > 0) try w.contacts.append(w.gpa, .init(pair.a, pair.b, a, b, m));
+        }
+        const new = w.contacts.items[first..];
+        if (new.len == 0) continue;
         for ([_]u32{ pair.a, pair.b }) |i| if (w.slots.items[i].body.?.asleep) {
             w.wakeSlot(i);
             woke = true;
         };
-        var c: Contact = .init(pair.a, pair.b, a, b, m);
-        if (w.known.get(pair)) |i| c.continueFrom(&w.last_contacts.items[i]);
-        try w.contacts.append(w.gpa, c);
+        if (w.known.get(pair)) |start| for (w.last_contacts.items[start..]) |*old| {
+            if (old.a != pair.a or old.b != pair.b) break;
+            for (new) |*c| c.continueFrom(old);
+        };
     }
     return woke;
 }
@@ -653,4 +673,94 @@ test "a sleeping body notices pushes and platforms" {
     w.get(id).?.applyImpulse(.init(0, 9000, 0), w.get(id).?.position);
     try run(&w, 0.1);
     try testing.expect(!w.get(id).?.asleep and w.get(id).?.velocity.y > 5);
+}
+
+test "hulls stack like boxes" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    _ = try w.add(floor, .{});
+    var points: [12]Vec3 = undefined;
+    for (&points, 0..) |*p, i| {
+        const a = std.math.tau * @as(f32, @floatFromInt(i % 6)) / 6;
+        p.* = .init(@cos(a) * 0.5, if (i < 6) 0 else 0.4, @sin(a) * 0.5);
+    }
+    const hull: @import("Hull.zig") = try .init(testing.allocator, &points);
+    defer hull.deinit(testing.allocator);
+    try testing.expectEqual(8, hull.polytope.normals.len);
+    var ids: [5]Id = undefined;
+    for (&ids, 0..) |*id, i| id.* = try w.add(.{ .shape = .{ .hull = &hull }, .position = .init(0, 0.25 + 0.42 * @as(f32, @floatFromInt(i)), 0), .rotation = .fromAxisAngle(.init(0, 1, 0), @floatFromInt(i)) }, .{});
+    try run(&w, 4);
+    for (ids, 0..) |id, i| {
+        const b = w.get(id).?;
+        try testing.expect(b.asleep);
+        try testing.expect(b.position.distance(.init(0, 0.2 + 0.4 * @as(f32, @floatFromInt(i)), 0)) < 0.05);
+    }
+}
+
+test "nothing trips over the inner edges of a surface" {
+    const gpa = testing.allocator;
+    const mesh = try @import("../shapes.zig").grid(gpa, .{ .width = 40, .depth = 40, .columns = 37, .rows = 41 });
+    defer mesh.deinit(gpa);
+    const surface: @import("Surface.zig") = try .init(gpa, mesh);
+    defer surface.deinit(gpa);
+    const shapes = [_]Shape{ ball, .{ .box = .init(0.4, 0.2, 0.3) }, .{ .capsule = .{ .radius = 0.2, .half_height = 0.4 } } };
+    for (shapes, [_]f32{ 0.5, 0.2, 0.2 }) |s, height| {
+        var w: World = .init(gpa);
+        defer w.deinit();
+        _ = try w.add(.{ .shape = .{ .surface = &surface }, .kind = .fixed, .friction = 0 }, .{});
+        const id = try w.add(.{
+            .shape = s,
+            .position = .init(-8, height - 0.004, 0.3),
+            .rotation = if (s == .capsule) .fromAxisAngle(.init(0, 0, 1), std.math.pi / 2.0) else .identity,
+            .velocity = .init(5, 0, 1.3),
+        }, .{});
+        for (0..180) |_| {
+            try w.step(1.0 / 60.0);
+            const b = w.get(id).?;
+            try testing.expect(b.velocity.distance(.init(5, 0, 1.3)) < 0.02);
+            try testing.expectApproxEqAbs(height, b.position.y, 0.006);
+        }
+    }
+}
+
+test "bodies land on the outside of a surface, and rest on its edges" {
+    const gpa = testing.allocator;
+    const surface: @import("Surface.zig") = try .init(gpa, @import("../zenity.zig").meshes.cube);
+    defer surface.deinit(gpa);
+    for ([_]Shape{ ball, .{ .box = .splat(0.3) }, .{ .capsule = .{ .radius = 0.2, .half_height = 0.4 } } }, [_]f32{ 0.5, 0.3, 0.6 }) |s, height| {
+        var w: World = .init(gpa);
+        defer w.deinit();
+        w.gravity = .init(0, -5, 0);
+        _ = try w.add(.{ .shape = .{ .surface = &surface }, .kind = .fixed }, .{});
+        const id = try w.add(.{ .shape = s, .position = .init(0.05, 1.5, 0.1) }, .{});
+        try run(&w, 1.5);
+        try testing.expectApproxEqAbs(0.5 + height, w.get(id).?.position.y, 0.02);
+        // From the side it is stopped as well.
+        const side = try w.add(.{ .shape = s, .position = .init(-3, 0.4, 0), .velocity = .init(6, 0, 0), .gravity_scale = 0 }, .{});
+        for (0..60) |_| {
+            try w.step(1.0 / 60.0);
+            try testing.expect(w.get(side).?.position.x < -0.6);
+        }
+    }
+    var w: World = .init(gpa);
+    defer w.deinit();
+    try testing.expectError(error.InvalidBody, w.add(.{ .shape = .{ .surface = &surface } }, .{}));
+}
+
+test "a ball rolls over a gently rounded hill without sinking in" {
+    const gpa = testing.allocator;
+    const mesh = try @import("../shapes.zig").sphere(gpa, .{ .radius = 20, .segments = 128, .rings = 64 });
+    defer mesh.deinit(gpa);
+    const surface: @import("Surface.zig") = try .init(gpa, mesh);
+    defer surface.deinit(gpa);
+    var w: World = .init(gpa);
+    defer w.deinit();
+    _ = try w.add(.{ .shape = .{ .surface = &surface }, .kind = .fixed }, .{});
+    const id = try w.add(.{ .shape = ball, .position = .init(0.3, 20.48, 0.2), .velocity = .init(1, 0, 0.7) }, .{});
+    for (0..180) |_| {
+        try w.step(1.0 / 60.0);
+        // The flat parts are up to 0.03 below the round ones.
+        const height = w.get(id).?.position.length();
+        try testing.expect(height > 20.45 and height < 20.52);
+    }
 }

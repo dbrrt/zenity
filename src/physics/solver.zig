@@ -66,6 +66,8 @@ pub const Contact = struct {
         impulse: f32 = 0,
         tangent_impulses: [2]f32 = .{ 0, 0 },
         most_impulse: f32 = 0,
+        /// Whether a point of the next step has gone on from this one.
+        used: bool = false,
     };
 
     pub fn init(a: u32, b: u32, ma: Mover, mb: Mover, m: Manifold) Contact {
@@ -99,12 +101,15 @@ pub const Contact = struct {
     }
 
     /// Starts with the impulses that the same places needed in the last step.
-    pub fn continueFrom(c: *Contact, old: *const Contact) void {
+    pub fn continueFrom(c: *Contact, old: *Contact) void {
+        if (c.normal.dot(old.normal) < 0.9) return;
         for (c.points()) |*p| {
-            var best: ?*const Point = null;
+            if (p.impulse > 0) continue;
+            var best: ?*Point = null;
             // Further than this, it is another place.
             var nearest: f32 = 0.02;
-            for (old.buffer[0..old.len]) |*q| {
+            for (old.points()) |*q| {
+                if (q.used) continue;
                 const d = @min(p.local[0].distance(q.local[0]), p.local[1].distance(q.local[1]));
                 if (d < nearest) {
                     nearest = d;
@@ -112,6 +117,7 @@ pub const Contact = struct {
                 }
             }
             const q = best orelse continue;
+            q.used = true;
             p.impulse = q.impulse;
             const sideways = old.tangents[0].scale(q.tangent_impulses[0]).add(old.tangents[1].scale(q.tangent_impulses[1]));
             for (&p.tangent_impulses, c.tangents) |*to, t| to.* = sideways.dot(t);
