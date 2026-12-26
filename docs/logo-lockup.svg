@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 140" role="img" aria-label="zenity">
+  <path fill="#141414" fill-rule="evenodd" d="M 22.35 50.26 L 57.27 70.42 L 57.27 110.74 L 22.35 90.58 Z M 26.90 58.14 L 52.73 73.04 L 52.73 82.07 L 35.66 72.22 L 52.73 93.83 L 52.73 102.86 L 26.90 87.95 L 26.90 78.92 L 43.97 88.78 L 26.90 67.17 Z"/>
+  <path fill="#141414" fill-rule="evenodd" d="M 58.73 70.42 L 93.65 50.26 L 93.65 90.58 L 58.73 110.74 Z M 89.10 58.14 L 63.27 73.04 L 63.27 82.07 L 80.34 72.22 L 63.27 93.83 L 63.27 102.86 L 89.10 87.95 L 89.10 78.92 L 72.03 88.78 L 89.10 67.17 Z"/>
+  <path fill="#141414" fill-rule="evenodd" d="M 58.00 28.84 L 92.92 49.00 L 58.00 69.16 L 23.08 49.00 Z M 58.00 34.72 L 82.73 49.00 L 75.54 53.15 L 58.86 43.53 L 65.19 59.13 L 58.00 63.28 L 33.27 49.00 L 40.46 44.85 L 57.14 54.47 L 50.81 38.87 Z"/>
+  <text x="112.4" y="88.4" fill="#141414" font-family="Avenir Next, Avenir, Helvetica Neue, Helvetica, sans-serif" font-weight="600" font-size="54" letter-spacing="-1.2">zenity</text>
+</svg>
