@@ -270,7 +270,8 @@ const MeshBounds = struct {
 /// Far beyond any useful scene, yet small enough that clipping cannot overflow.
 const max_clip_coordinate = 1e18;
 
-fn validate(scene: Scene, view_proj: Mat4) RenderError!void {
+/// Checks everything about a scene, given what `Camera.viewProjection` returns.
+pub fn validate(scene: Scene, view_proj: Mat4) RenderError!void {
     for (scene.overlay) |r| {
         try r.validate();
         if (r.texture) |t| try t.validate();

@@ -40,7 +40,8 @@ pub fn alongUv(p: [3]Vec3, uv: [3][2]f32) [2]Vec3 {
     };
 }
 
-fn bendNormal(material: Material, normal: Vec3, s: Surface, footprint: Footprint) Vec3 {
+/// The normal that a normal map gives a surface whose own is `normal`.
+pub fn bendNormal(material: Material, normal: Vec3, s: Surface, footprint: Footprint) Vec3 {
     const t = material.normal_texture orelse return normal;
     const flat = footprint.along_u.sub(normal.scale(normal.dot(footprint.along_u)));
     if (flat.maxAbs() < 1e-6) return normal;
@@ -162,7 +163,8 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     return finish(lighting, material, s, light.add(emissive), alpha);
 }
 
-fn falloff(l: scene_mod.PointLight, distance: f32) f32 {
+/// The share of a lamp's light that arrives from this far away.
+pub fn falloff(l: scene_mod.PointLight, distance: f32) f32 {
     const d2 = @max(distance * distance, 1e-4);
     const part = d2 / (l.range * l.range);
     const window = std.math.clamp(1 - part * part, 0, 1);

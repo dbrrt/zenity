@@ -42,6 +42,9 @@ pub const Material = struct {
     specular: f32 = 1,
     /// Tints what a material that is not metal mirrors when seen straight on.
     specular_color: Vec3 = .one,
+    /// The share of light that gets through a material that is not metal, bent by `ior` and tinted by its colour,
+    /// as with glass and water. For closed shapes. Only `trace` shows it; the other renderers draw it solid.
+    transmission: f32 = 0,
     /// How many shades `toon` shading has on the lit side, from 1.
     bands: u32 = 3,
     /// Multiplies `roughness` by its green and `metallic` by its blue channel. Must be `linear`.
@@ -102,7 +105,7 @@ pub const Material = struct {
 
     pub fn validate(m: Material) error{ InvalidMaterial, InvalidTexture }!void {
         validateColor(m.emissive) catch return error.InvalidMaterial;
-        for ([_]f32{ m.opacity, m.metallic, m.roughness, m.occlusion_strength }) |v| if (!(v >= 0 and v <= 1)) return error.InvalidMaterial;
+        for ([_]f32{ m.opacity, m.metallic, m.roughness, m.occlusion_strength, m.transmission }) |v| if (!(v >= 0 and v <= 1)) return error.InvalidMaterial;
         if (!std.math.isFinite(m.normal_scale)) return error.InvalidMaterial;
         validateColor(m.specular_color) catch return error.InvalidMaterial;
         if (!(m.ior >= 1 and m.ior <= 100 and m.specular >= 0 and m.specular <= 1)) return error.InvalidMaterial;
