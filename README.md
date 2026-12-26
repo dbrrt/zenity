@@ -141,7 +141,7 @@ const App = struct {
 };
 ```
 
-Then load it next to [zenity.js](src/web/zenity.js), as [web/index.html](web/index.html) does.
+Then load it next to [zenity.js](src/web/zenity.js), as [web/demo.js](web/demo.js) does.
 
 Objects outside the view are skipped. For speed, keep instances that share a mesh next to each other, and put those that never change in a
 batch with `createBatch`.
@@ -165,3 +165,7 @@ drawn.
 - Matrices are column-major and multiply column vectors.
 - Front faces are counter-clockwise; back faces are not drawn.
 - Colours are linear RGB, encoded to sRGB in the framebuffer.
+
+## License
+
+[Apache License 2.0](LICENSE)
