@@ -25,7 +25,8 @@ It has:
 - physically based, matt, toon and unlit materials, with textures and transparency
 - directional, point and spot lights, shadows, fog, and light and reflections from panoramic images
 - antialiasing, tone mapping and bloom
-- models from glTF, OBJ, STL and PLY files, and images from PNG, JPEG and Radiance HDR files
+- models from glTF, OBJ, STL and PLY files, and images from PNG, JPEG, TGA, BMP, QOI and Radiance HDR
+  files
 - animation with skins, morph targets, blending and inverse kinematics
 - keyboard, mouse, touch and gamepad input, orbit and fly cameras, and picking
 - physics with stacks, joints, meshes, sensors, queries and a walking character

@@ -87,8 +87,8 @@ fn fail(comptime format: []const u8, args: anytype) noreturn {
 
 fn kindOf(name: []const u8) ?Kind {
     const ends = [_]struct { []const u8, Kind }{
-        .{ ".png", .image }, .{ ".jpg", .image }, .{ ".hdr", .hdr },  .{ ".obj", .obj }, .{ ".stl", .stl },   .{ ".ply", .ply },
-        .{ ".glb", .gltf },  .{ ".gltf", .gltf }, .{ ".ttf", .font }, .{ ".wav", .wav }, .{ ".zon", .scene },
+        .{ ".png", .image }, .{ ".jpg", .image }, .{ ".qoi", .image }, .{ ".bmp", .image }, .{ ".tga", .image }, .{ ".hdr", .hdr }, .{ ".obj", .obj }, .{ ".stl", .stl }, .{ ".ply", .ply },
+        .{ ".glb", .gltf },  .{ ".gltf", .gltf }, .{ ".ttf", .font },  .{ ".wav", .wav },   .{ ".zon", .scene },
     };
     for (ends) |e| if (std.ascii.endsWithIgnoreCase(name, e[0])) return e[1];
     return null;
@@ -279,6 +279,13 @@ fn addExamples(a: Allocator, seeds: *std.ArrayList(Seed)) !void {
     }
     try seeds.append(a, .{ .kind = .obj, .bytes = triangle_obj });
     // As the library that the obj file names, this is read as one.
+    for ([_][]const u8{
+        "qoif\x00\x00\x00\x05\x00\x00\x00\x02\x04\x00\xfe\x0a\x14\x1e\xc1\x7b\xaa\x9a\xff\x01\x02\x03\x04\x08\x09\xc0\xc0\x00\x00\x00\x00\x00\x00\x00\x01",
+        "\x00\x01\x01\x00\x00\x02\x00\x18\x00\x00\x00\x00\x02\x00\x02\x00\x08\x20\x00\x00\xff\x00\xff\x00\x00\x01\x01\x00",
+        "\x00\x00\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x02\x00\x20\x08\x82\x00\x00\xff\x09\x00\xff\x00\x00\x08",
+        "BM" ++ "\x00" ** 8 ++ "\x46\x00\x00\x00\x28\x00\x00\x00\x02\x00\x00\x00\x02\x00\x00\x00\x01\x00\x04\x00\x02\x00\x00\x00" ++ "\x00" ** 12 ++ "\x04" ++ "\x00" ** 7 ++ "\x01\x02\x03\x04" ** 4 ++ "\x02\x12\x00\x00\x00\x02\x01\x01\x00\x03\x12\x30\x00\x01",
+        "BM" ++ "\x00" ** 8 ++ "\x42\x00\x00\x00\x28\x00\x00\x00\x02\x00\x00\x00\xff\xff\xff\xff\x01\x00\x10\x00\x03" ++ "\x00" ** 23 ++ "\x00\xf8\x00\x00\xe0\x07\x00\x00\x1f\x00\x00\x00\x12\x34\x56\x78",
+    }) |bytes| try seeds.append(a, .{ .kind = .image, .bytes = bytes });
     try seeds.append(a, .{ .kind = .obj, .bytes = "mtllib a.mtl\nnewmtl red\nKd 1 0 0\nmap_Kd -s 1 1 1 a.png\nd 0.5\nNs 20\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0.1 0.2 0\nusemtl red\nf 1 2 3 4\nf -1 -2 -3\n" });
 
     const ball = try zenity.shapes.sphere(a, .{ .segments = 6, .rings = 4 });

@@ -26,7 +26,10 @@ pub const DecodeError = error{
 pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Image {
     if (std.mem.startsWith(u8, bytes, "\x89PNG")) return @import("png.zig").decode(gpa, bytes);
     if (std.mem.startsWith(u8, bytes, "\xff\xd8")) return @import("jpeg.zig").decode(gpa, bytes);
-    return error.InvalidImage;
+    if (std.mem.startsWith(u8, bytes, "qoif")) return @import("qoi.zig").decode(gpa, bytes);
+    if (std.mem.startsWith(u8, bytes, "BM")) return @import("bmp.zig").decode(gpa, bytes);
+    // Has no first bytes of its own.
+    return @import("tga.zig").decode(gpa, bytes);
 }
 
 pub fn deinit(image: Image, gpa: Allocator) void {
