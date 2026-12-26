@@ -252,6 +252,22 @@ pub const Camera = struct {
         return .{ right.scale(half * aspect), right.cross(forward).scale(half), forward };
     }
 
+    /// What is seen at a place in a window of the given size, in pixels from the top left.
+    pub fn ray(c: Camera, x: f32, y: f32, width: u32, height: u32) geometry.Ray {
+        const w: f32 = @floatFromInt(width);
+        const h: f32 = @floatFromInt(height);
+        const right = 2 * x / w - 1;
+        const up = 1 - 2 * y / h;
+        const forward = c.target.sub(c.position).normalize();
+        if (c.orthographic_height) |size| {
+            const side = forward.cross(c.up.normalize()).normalize();
+            const offset = side.scale(right * size / 2 * w / h).add(side.cross(forward).scale(up * size / 2));
+            return .{ .origin = c.position.add(offset), .direction = forward };
+        }
+        const axes = c.rays(w / h);
+        return .{ .origin = c.position, .direction = axes[0].scale(right).add(axes[1].scale(up)).add(axes[2]).normalize() };
+    }
+
     pub fn viewProjection(c: Camera, aspect: f32) error{InvalidCamera}!Mat4 {
         // Written so that NaN fails every comparison.
         const range_ok = c.near < c.far and std.math.isFinite(c.near) and std.math.isFinite(c.far);
