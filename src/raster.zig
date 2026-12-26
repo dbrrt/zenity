@@ -33,7 +33,7 @@ pub const RenderError = error{
     InvalidOverlay,
     /// The area or the map has an unusable size.
     InvalidShadow,
-    /// More than `Scene.max_point_lights`, or too many with shadows: see
+    /// More than `Scene.max_point_lights` or `Scene.max_area_lights`, or too many with shadows: see
     /// `Scene.max_spot_shadows` and `Scene.max_round_shadows`.
     TooManyLights,
     /// A colour is negative or not finite.
@@ -1565,7 +1565,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     const inf = std.math.inf(f32);
     const ok: Scene = .{ .camera = front_camera, .background = red };
 
-    var cases: [27]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
+    var cases: [28]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
     cases[0][0].camera.target = ok.camera.position;
     cases[1][0].camera.up = .init(0, 0, 2);
     cases[2][0].camera.near = 0;
@@ -1617,6 +1617,8 @@ test "invalid scenes are refused and leave the image unchanged" {
     cases[25] = .{ ok, error.InvalidLight };
     cases[25][0].light = .{ .direction = .one, .angle = 1.6 };
     cases[26] = .{ ok, error.InvalidLight };
+    cases[27] = .{ ok, error.InvalidLight };
+    cases[27][0].area_lights = &.{.{ .position = .zero, .size = .{ 1, 0 } }};
     cases[26][0].point_lights = &.{.{ .position = .zero, .radius = -1 }};
 
     cases[24] = .{ ok, error.InvalidLine };

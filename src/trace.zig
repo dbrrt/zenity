@@ -641,7 +641,7 @@ const World = struct {
         return (w.scene.ambient_ground orelse w.scene.ambient).lerp(w.scene.ambient, d.y * 0.5 + 0.5);
     }
 
-    /// The light of `Scene.light` and `Scene.point_lights` that `b` sends on.
+    /// The light of `Scene.light`, `Scene.point_lights` and `Scene.area_lights` that `b` sends on.
     fn fromLamps(w: *const World, p: Point, b: Bounce, dice: *Dice) Vec3 {
         var sum: Vec3 = .zero;
         if (w.scene.light) |l| {
@@ -662,6 +662,18 @@ const World = struct {
             const cone = if (l.cone) |c| c.strength(frame.z.negate()) else 1;
             const strength = shading.falloff(l, offset.length()) * cone * @as(f32, @floatFromInt(count));
             sum = sum.add(w.arriving(p, b, to.normalize(), to.length(), true, l.color.scale(strength)));
+        }
+        const areas = w.scene.area_lights;
+        if (areas.len > 0) {
+            const l = areas[@min(areas.len - 1, @as(usize, @intFromFloat(dice.one() * @as(f32, @floatFromInt(areas.len)))))];
+            const r = dice.two();
+            const c = l.corners();
+            const offset = c[0].add(c[1].sub(c[0]).scale(r[0])).add(c[3].sub(c[0]).scale(r[1])).sub(p.surface.position);
+            const distance = offset.length();
+            const d = offset.normalize();
+            const cos = -l.normal().dot(d);
+            const share = l.size[0] * l.size[1] * cos * @as(f32, @floatFromInt(areas.len)) / (std.math.pi * @max(1e-6, distance * distance));
+            if (cos > 0) sum = sum.add(w.arriving(p, b, d, distance, true, l.color.scale(share)));
         }
         return sum;
     }
@@ -869,6 +881,7 @@ test "lamps shine as in the other renderers" {
             .camera = .{ .position = .init(0, 2, 0.4), .fov_y = 0.4 },
             .light = .{ .direction = .init(-1, -2, -1), .color = .init(0.5, 0.4, 0.3) },
             .point_lights = &.{ .{ .position = .init(1, 2, 0), .color = .init(1, 1, 0.5) }, .{ .position = .init(0, 2, -1), .cone = .{ .direction = .init(0, -1, 0.4) } } },
+            .area_lights = &.{.{ .position = .init(-1, 1.5, 0.5), .rotation = .lookRotation(.init(-1, 1.5, 0.5), .init(0, 1, 0)), .size = .{ 1, 0.6 }, .color = if (m.shading == .matt) .splat(3) else .zero }},
             .ambient = .zero,
             .instances = &.{tilted},
         };

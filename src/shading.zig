@@ -8,6 +8,7 @@ const scene_mod = @import("scene.zig");
 const Material = scene_mod.Material;
 const Texture = @import("Texture.zig");
 const shadows = @import("shadows.zig");
+const area = @import("area.zig");
 
 /// A point on a surface, interpolated from the corners of its triangle.
 pub const Surface = extern struct {
@@ -70,6 +71,7 @@ pub const Lighting = struct {
     to_light: Vec3,
     light: Vec3,
     point_lights: []const scene_mod.PointLight,
+    area_lights: []const scene_mod.AreaLight,
     /// The first `light_shadows` belong to `light`.
     shadows: []const shadows.Map,
     light_shadows: usize,
@@ -87,6 +89,7 @@ pub const Lighting = struct {
             .to_light = light.direction.normalize().scale(-1),
             .light = light.color,
             .point_lights = scene.point_lights,
+            .area_lights = scene.area_lights,
             .shadows = maps,
             .light_shadows = list.of_light,
             .shadow_of_point_light = list.of_point_light,
@@ -162,6 +165,7 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
         const visible = if (shadow) |i| lighting.shadows[if (l.cone == null) i + shadows.faceOf(offset.negate()) else i].visibility(s.position, normal, footprint.face) else 1;
         light = light.add(brdf.reflect(to_light).mul(l.color).scale(falloff(l, offset.length()) * cone * visible));
     }
+    for (lighting.area_lights) |l| light = light.add(area.reflect(brdf, s.position, l));
     return finish(lighting, material, s, light.add(emissive), alpha);
 }
 
@@ -212,7 +216,7 @@ pub const Brdf = struct {
     pub fn reflect(b: Brdf, l: Vec3) Vec3 {
         const n_dot_l = b.normal.dot(l);
         if (n_dot_l <= 0) return .zero;
-        if (!b.physical) return b.diffuse.scale(if (b.bands > 0) banded(n_dot_l, b.bands) else n_dot_l);
+        if (!b.physical) return b.scatter(n_dot_l);
         const h = l.add(b.to_eye).normalize();
         const n_dot_h = std.math.clamp(b.normal.dot(h), 0, 1);
         const v_dot_h = std.math.clamp(b.to_eye.dot(h), 0, 1);
@@ -223,10 +227,20 @@ pub const Brdf = struct {
         const distribution = a2 / (d * d);
         const visibility = 0.5 / (n_dot_l * @sqrt(b.n_dot_v * b.n_dot_v * (1 - a2) + a2) +
             b.n_dot_v * @sqrt(n_dot_l * n_dot_l * (1 - a2) + a2));
-        const grazing = std.math.pow(f32, 1 - v_dot_h, 5);
-        const fresnel = b.specular.scale(1 - grazing).add(.splat(b.grazing * grazing));
+        const fresnel = b.fresnelAt(v_dot_h);
         const kept = Vec3.one.sub(fresnel);
         return b.diffuse.mul(kept).add(fresnel.scale(distribution * visibility)).scale(n_dot_l);
+    }
+
+    /// The share that a matt surface scatters when it receives this share of light.
+    pub fn scatter(b: Brdf, light: f32) Vec3 {
+        return b.diffuse.scale(if (b.bands > 0) banded(light, b.bands) else light);
+    }
+
+    /// The share that is mirrored at an angle with this cosine.
+    pub fn fresnelAt(b: Brdf, cos: f32) Vec3 {
+        const grazing = std.math.pow(f32, 1 - cos, 5);
+        return b.specular.scale(1 - grazing).add(.splat(b.grazing * grazing));
     }
 
     /// The share of light that arrives evenly from everywhere.

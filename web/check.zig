@@ -92,6 +92,10 @@ const room = [_]Instance{
     .{ .mesh = &cube, .transform = .{ .translation = .init(-1.5, 0.5, 0) } },
     .{ .mesh = &sphere, .color = .init(0.8, 0.8, 0.8), .material = &.{ .shading = .physical, .roughness = 0.4 }, .transform = .{ .translation = .init(0.5, 0.5, 0) } },
 };
+const area_lights = [_]zenity.AreaLight{
+    .{ .position = .init(-0.4, 1.4, 1.5), .rotation = .fromAxisAngle(.init(0, 1, 0), 2.9), .size = .{ 1.5, 0.5 }, .color = .init(3, 1, 0.5) },
+    .{ .position = .init(2, 0.4, 0.3), .rotation = .fromAxisAngle(.init(0, 1, 0), -1.4), .size = .{ 1, 2 }, .color = .init(0.5, 1, 3) },
+};
 const physical_spheres = [_]Instance{
     .{ .mesh = &sphere, .color = .init(0.9, 0.6, 0.2), .material = &.{ .shading = .physical, .metallic = 1, .roughness = 0.3 }, .transform = .{ .translation = .init(-1.2, 1.1, 0) } },
     .{ .mesh = &sphere, .color = .init(0.8, 0.1, 0.1), .material = &.{ .shading = .physical, .roughness = 0.4 }, .transform = .{ .translation = .init(0, 1.1, 0) } },
@@ -213,6 +217,8 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .position = .init(-0.6, 0.8, 1), .color = .init(1, 0.2, 0.1) },
         .{ .position = .init(1.8, 1.5, 0.5), .color = .init(0.2, 0.5, 2), .range = 2.5 },
     } } },
+    .{ .name = "area lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .area_lights = &area_lights } },
+    .{ .name = "area lights on metal", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &physical_spheres, .area_lights = &area_lights } },
     .{ .name = "spot lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &.{
         .{ .position = .init(-1, 3, 1), .color = .init(6, 4, 2), .cone = .{ .direction = .init(0.1, -1, -0.2), .inner_angle = 0.2, .outer_angle = 0.4 } },
         .{ .position = .init(1.8, 2, 1.5), .color = .init(1, 3, 6), .range = 6, .cone = .{ .direction = .init(-1, -1.2, -1) } },

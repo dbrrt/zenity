@@ -421,6 +421,39 @@ pub const PointLight = struct {
     }
 };
 
+/// A glowing rectangle, such as a window or a lamp with a shade. Casts no shadows, except in `trace`. It is not
+/// drawn itself; for that, add `meshes.quad` with the same place, rotation and size, and an unlit material. Not
+/// for `trace`, where the quad would light the scene a second time.
+pub const AreaLight = struct {
+    /// Of the middle.
+    position: Vec3,
+    /// Without it, it faces +Z, and is upright. It shines to the front only.
+    rotation: Quat = .identity,
+    /// Width and height.
+    size: [2]f32 = .{ 1, 1 },
+    /// How bright the rectangle itself is.
+    color: Vec3 = .one,
+
+    pub fn normal(l: AreaLight) Vec3 {
+        return l.rotation.rotate(.init(0, 0, 1));
+    }
+
+    /// Counter-clockwise seen from the front.
+    pub fn corners(l: AreaLight) [4]Vec3 {
+        const x = l.rotation.rotate(.init(l.size[0] / 2, 0, 0));
+        const y = l.rotation.rotate(.init(0, l.size[1] / 2, 0));
+        const low, const high = .{ l.position.sub(y), l.position.add(y) };
+        return .{ low.sub(x), low.add(x), high.add(x), high.sub(x) };
+    }
+
+    pub fn validate(l: AreaLight) error{ InvalidColor, InvalidLight }!void {
+        const q = l.rotation.lengthSquared();
+        if (!l.position.isFinite() or !(q >= std.math.floatMin(f32) and q <= std.math.floatMax(f32))) return error.InvalidLight;
+        for (l.size) |s| if (!(s > 0 and std.math.isFinite(s))) return error.InvalidLight;
+        try validateColor(l.color);
+    }
+};
+
 /// Hides distant objects. Does not affect the background, which should have a similar colour.
 pub const Fog = struct {
     color: Vec3,
@@ -467,6 +500,7 @@ pub const Surroundings = struct {
 
 pub const Scene = struct {
     pub const max_point_lights = 32;
+    pub const max_area_lights = 8;
     pub const max_spot_shadows = 4;
     /// Of lights without a cone.
     pub const max_round_shadows = 2;
@@ -475,6 +509,7 @@ pub const Scene = struct {
     camera: Camera,
     light: ?DirectionalLight = null,
     point_lights: []const PointLight = &.{},
+    area_lights: []const AreaLight = &.{},
     /// Light that reaches every surface. The default with no `light` shows plain colours.
     ambient: Vec3 = .one,
     /// If set, this is what surfaces facing down receive instead, and `ambient` is for those facing
@@ -507,7 +542,8 @@ pub const Scene = struct {
         if (scene.surroundings) |s| {
             if (!(s.intensity >= 0 and std.math.isFinite(s.intensity) and std.math.isFinite(s.rotation))) return error.InvalidEnvironment;
         }
-        if (scene.point_lights.len > max_point_lights) return error.TooManyLights;
+        for (scene.area_lights) |l| try l.validate();
+        if (scene.point_lights.len > max_point_lights or scene.area_lights.len > max_area_lights) return error.TooManyLights;
         var spot_shadows: usize = 0;
         var round_shadows: usize = 0;
         for (scene.point_lights) |l| {

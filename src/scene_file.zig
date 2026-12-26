@@ -32,6 +32,7 @@ pub const SceneFile = struct {
     camera: Camera,
     light: ?Light = null,
     point_lights: []const PointLight = &.{},
+    area_lights: []const AreaLight = &.{},
     ambient: Triple = .{ 1, 1, 1 },
     ambient_ground: ?Triple = null,
     background: Triple = .{ 0, 0, 0 },
@@ -73,6 +74,8 @@ pub const SceneFile = struct {
         casts_shadow: bool = false,
         cone: ?struct { direction: Triple, inner_angle: f32 = 0, outer_angle: f32 = 45, casts_shadow: bool = false } = null,
     };
+
+    pub const AreaLight = struct { position: Triple, rotation: Triple = .{ 0, 0, 0 }, size: [2]f32 = .{ 1, 1 }, color: Triple = .{ 1, 1, 1 } };
 
     pub const Surroundings = struct {
         /// A Radiance HDR file, or a picture.
@@ -244,6 +247,9 @@ const Loader = struct {
             } else null,
         };
         scene.point_lights = lights;
+        const areas = try l.a.alloc(scene_mod.AreaLight, f.area_lights.len);
+        for (areas, f.area_lights) |*to, v| to.* = .{ .position = vec(v.position), .rotation = .fromEuler(.init(radians(v.rotation[0]), radians(v.rotation[1]), radians(v.rotation[2]))), .size = v.size, .color = vec(v.color) };
+        scene.area_lights = areas;
         if (f.surroundings) |s| {
             const map = try l.a.create(Environment);
             map.* = try l.environment(s.file);

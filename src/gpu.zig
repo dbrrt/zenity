@@ -31,7 +31,7 @@ pub const Uniforms = extern struct {
     point_light_count: u32,
     light_shadows: u32,
     sky_lights: u32,
-    padding: u32 = 0,
+    area_light_count: u32,
     /// In pixels.
     viewport: [2]f32 = .{ 1, 1 },
     more_padding: [2]u32 = @splat(0),
@@ -39,6 +39,7 @@ pub const Uniforms = extern struct {
     harmonics: [9]math.Vec4,
     shadows: [shadows.max_shadows]shadows.Projection,
     point_lights: [Scene.max_point_lights]PointLight,
+    area_lights: [Scene.max_area_lights]AreaLight,
 
     /// Matches `PointLight` in shader.wgsl.
     pub const PointLight = extern struct {
@@ -53,6 +54,9 @@ pub const Uniforms = extern struct {
         shadow: i32,
         padding: [3]u32 = @splat(0),
     };
+
+    /// Matches `AreaLight` in shader.wgsl.
+    pub const AreaLight = extern struct { corners: [4]math.Vec4, color: math.Vec4 };
 
     /// `scene` must have passed `validateLighting`.
     pub fn init(scene: Scene, aspect: f32, list: shadows.List) error{InvalidCamera}!Uniforms {
@@ -69,6 +73,11 @@ pub const Uniforms = extern struct {
                 .cone_offset = cone[1],
                 .shadow = if (list.of_point_light[i]) |s| s else -1,
             };
+        }
+        var area_lights = std.mem.zeroes([Scene.max_area_lights]AreaLight);
+        for (area_lights[0..scene.area_lights.len], scene.area_lights) |*to, from| {
+            to.color = pad(from.color);
+            for (&to.corners, from.corners()) |*c, p| c.* = pad(p);
         }
         const rays = scene.camera.rays(aspect);
         const sky_intensity, const sky_rotation = if (scene.surroundings) |s| .{ s.intensity, s.rotation } else .{ 0, 0 };
@@ -96,6 +105,8 @@ pub const Uniforms = extern struct {
             .light = pad(light.color),
             .point_light_count = @intCast(scene.point_lights.len),
             .point_lights = point_lights,
+            .area_light_count = @intCast(scene.area_lights.len),
+            .area_lights = area_lights,
             .light_shadows = @intCast(list.of_light),
             .shadows = projections,
             .sky_lights = if (scene.surroundings) |s| @intFromBool(s.lights) else 0,
@@ -240,6 +251,7 @@ pub const Traits = struct {
     POINT_SHADOWS: bool = false,
     /// Whether a light with shadows has a size.
     WIDE_LIGHTS: bool = false,
+    AREA_LIGHTS: bool = false,
 
     /// Only what the scene decides.
     pub fn ofScene(scene: Scene) Traits {
@@ -248,6 +260,7 @@ pub const Traits = struct {
             .SKY_LIGHTS = if (scene.surroundings) |s| s.lights else false,
             .SUN_SHADOW = if (scene.light) |l| l.shadow != null else false,
             .POINT_LIGHTS = scene.point_lights.len > 0,
+            .AREA_LIGHTS = scene.area_lights.len > 0,
         };
         if (scene.light) |l| t.WIDE_LIGHTS = l.shadow != null and l.angle > 0;
         for (scene.point_lights) |l| {
@@ -371,9 +384,41 @@ test "shader variants depend on what matters, and name constants that exist" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try std.json.Stringify.value(leaf, .{}, &out.writer);
-    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1,\"WIDE_LIGHTS\":0}", out.written());
+    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1,\"WIDE_LIGHTS\":0,\"AREA_LIGHTS\":0}", out.written());
     const shader = @embedFile("web/shader.wgsl");
     inline for (@typeInfo(Traits).@"struct".fields) |field| {
         try testing.expect(std.mem.indexOf(u8, shader, "\noverride " ++ field.name ++ " = ") != null);
+    }
+}
+
+test "shaders do not use names that WGSL reserves" {
+    // From "Reserved Words" in the WGSL specification.
+    const reserved =
+        \\NULL Self abstract active alignas alignof as asm asm_fragment async attribute auto await become cast
+        \\catch class co_await co_return co_yield coherent column_major common compile compile_fragment
+        \\concept const_cast consteval constexpr constinit crate debugger decltype delete demote
+        \\demote_to_helper do dynamic_cast enum explicit export extends extern external fallthrough filter
+        \\final finally friend from fxgroup get goto groupshared highp impl implements import inline
+        \\instanceof interface layout lowp macro macro_rules match mediump meta mod module move mut mutable
+        \\namespace new nil noexcept noinline nointerpolation non_coherent noncoherent noperspective null
+        \\nullptr of operator package packoffset partial pass patch pixelfragment precise precision premerge
+        \\priv protected pub public readonly ref regardless register reinterpret_cast require resource
+        \\restrict self set shared sizeof smooth snorm static static_assert static_cast std subroutine super
+        \\target template this thread_local throw trait try type typedef typeid typename typeof union unless
+        \\unorm unsafe unsized use using varying virtual volatile wgsl where with writeonly yield
+    ;
+    inline for (.{ "shader", "finish", "deform", "cull", "spray" }) |name| {
+        var lines = std.mem.splitScalar(u8, @embedFile("web/" ++ name ++ ".wgsl"), '\n');
+        while (lines.next()) |line| {
+            const code = line[0 .. std.mem.indexOf(u8, line, "//") orelse line.len];
+            var words = std.mem.tokenizeAny(u8, code, " \t.,;:()[]{}<>+-*/%&|!=@");
+            while (words.next()) |word| {
+                var bad = std.mem.tokenizeAny(u8, reserved, " \n");
+                while (bad.next()) |r| if (std.mem.eql(u8, word, r)) {
+                    std.debug.print("{s}.wgsl uses {s}: {s}\n", .{ name, word, line });
+                    return error.TestUnexpectedResult;
+                };
+            }
+        }
     }
 }

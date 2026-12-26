@@ -21,10 +21,17 @@ struct Frame {
     // How many of the first shadows belong to it, from the smallest to the largest.
     light_shadows: u32,
     sky_lights: u32,
+    area_light_count: u32,
     viewport: vec2f,
     harmonics: array<vec4f, 9>,
     shadows: array<Shadow, 20>,
     point_lights: array<PointLight, 32>,
+    area_lights: array<AreaLight, 8>,
+}
+
+struct AreaLight {
+    corners: array<vec4f, 4>,
+    color: vec4f,
 }
 
 // max_light in finish.zig.
@@ -95,6 +102,7 @@ override SUN_SHADOW = true;
 override POINT_LIGHTS = true;
 override POINT_SHADOWS = true;
 override WIDE_LIGHTS = true;
+override AREA_LIGHTS = true;
 
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var color_sampler: sampler;
@@ -179,17 +187,25 @@ fn make_brdf(color: vec3f, metallic: f32, roughness_in: f32, normal: vec3f, to_e
     return b;
 }
 
+fn scatter(b: Brdf, light: f32) -> vec3f {
+    if (material.bands > 0.0) {
+        let x = light * material.bands;
+        return b.diffuse * ((floor(x) + min(1.0, fract(x) * 20.0)) / material.bands);
+    }
+    return b.diffuse * light;
+}
+
+fn fresnel_at(b: Brdf, cos: f32) -> vec3f {
+    return mix(b.specular, vec3f(b.grazing), pow(1.0 - cos, 5.0));
+}
+
 fn reflect_light(b: Brdf, l: vec3f) -> vec3f {
     let n_dot_l = dot(b.normal, l);
     if (n_dot_l <= 0.0) {
         return vec3f(0.0);
     }
     if (!b.physical) {
-        if (material.bands > 0.0) {
-            let x = n_dot_l * material.bands;
-            return b.diffuse * ((floor(x) + min(1.0, fract(x) * 20.0)) / material.bands);
-        }
-        return b.diffuse * n_dot_l;
+        return scatter(b, n_dot_l);
     }
     let h = normalize(l + b.to_eye);
     let n_dot_h = saturate(dot(b.normal, h));
@@ -199,7 +215,7 @@ fn reflect_light(b: Brdf, l: vec3f) -> vec3f {
     let distribution = a2 / (d * d);
     let visibility = 0.5 / (n_dot_l * sqrt(b.n_dot_v * b.n_dot_v * (1.0 - a2) + a2) +
         b.n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2));
-    let fresnel = mix(b.specular, vec3f(b.grazing), pow(1.0 - v_dot_h, 5.0));
+    let fresnel = fresnel_at(b, v_dot_h);
     return (b.diffuse * (1.0 - fresnel) + fresnel * distribution * visibility) * n_dot_l;
 }
 
@@ -207,6 +223,79 @@ fn ambient_specular(b: Brdf) -> vec3f {
     let r = b.roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
     let a004 = min(r.x * r.x, exp2(-9.28 * b.n_dot_v)) * r.x + r.y;
     return b.specular * (-1.04 * a004 + r.z) + b.grazing * (1.04 * a004 + r.w);
+}
+
+// See area.zig for these.
+struct Polygon {
+    points: array<vec3f, 6>,
+    len: u32,
+}
+
+fn clip(in: Polygon, normal: vec3f) -> Polygon {
+    var given = in;
+    var out: Polygon;
+    for (var i = 0u; i < given.len; i++) {
+        let a = given.points[i];
+        let b = given.points[select(i + 1u, 0u, i + 1u == given.len)];
+        let da = dot(a, normal);
+        let db = dot(b, normal);
+        if (da > 0.0) {
+            out.points[out.len] = a;
+            out.len++;
+        }
+        if ((da > 0.0) != (db > 0.0) && out.len < 6u) {
+            out.points[out.len] = mix(a, b, da / (da - db));
+            out.len++;
+        }
+    }
+    return out;
+}
+
+fn cosine_share(in: Polygon, axis: vec3f) -> f32 {
+    var p = in;
+    var sum = 0.0;
+    for (var i = 0u; i < p.len; i++) {
+        let a = p.points[i] / max(length(p.points[i]), 1e-30);
+        let next = p.points[select(i + 1u, 0u, i + 1u == p.len)];
+        let b = next / max(length(next), 1e-30);
+        let c = cross(a, b);
+        let s = length(c);
+        sum += dot(c, axis) * select(1.0, atan2(s, dot(a, b)) / max(s, 1e-30), s > 1e-4);
+    }
+    return min(1.0, abs(sum) / 6.283185307);
+}
+
+fn reflect_area(b: Brdf, position: vec3f, index: u32) -> vec3f {
+    var rectangle: Polygon;
+    rectangle.len = 4u;
+    for (var i = 0u; i < 4u; i++) {
+        rectangle.points[i] = frame.area_lights[index].corners[i].xyz - position;
+    }
+    let color = frame.area_lights[index].color.rgb;
+    let to_center = (rectangle.points[0] + rectangle.points[2]) * 0.5;
+    let facing = cross(rectangle.points[1] - rectangle.points[0], rectangle.points[3] - rectangle.points[0]);
+    if (dot(facing, to_center) >= 0.0) {
+        return vec3f(0.0);
+    }
+    var seen = clip(rectangle, b.normal);
+    if (seen.len == 0u) {
+        return vec3f(0.0);
+    }
+    let scattered = scatter(b, cosine_share(seen, b.normal));
+    if (!b.physical) {
+        return scattered * color;
+    }
+    let mirrored = b.normal * (2.0 * dot(b.normal, b.to_eye)) - b.to_eye;
+    let smooth_part = 1.0 - b.a;
+    let axis = normalize(mix(b.normal, mirrored, smooth_part * (sqrt(smooth_part) + b.a)));
+    let narrow = (1.0 + b.a) / (2.0 * b.a);
+    for (var i = 0u; i < seen.len; i++) {
+        let p = seen.points[i];
+        seen.points[i] = p * narrow + axis * (dot(p, axis) * (1.0 - narrow));
+    }
+    let highlight = cosine_share(clip(seen, axis), axis);
+    let fresnel = fresnel_at(b, saturate(dot(b.to_eye, normalize(b.to_eye + normalize(to_center)))));
+    return (scattered * (1.0 - fresnel) + ambient_specular(b) * highlight) * color;
 }
 
 // See bendNormal and alongUv in shading.zig. Neighbouring pixels stand in for the corners.
@@ -652,6 +741,9 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         }
         let cone = saturate(dot(l.cone_direction, -to_light) * l.cone_scale + l.cone_offset);
         light += reflect_light(brdf, to_light) * l.color * (window / d2 * cone * cone * visible);
+    }
+    for (var i = 0u; AREA_LIGHTS && i < frame.area_light_count; i++) {
+        light += reflect_area(brdf, in.world, i);
     }
     return finish(light + emissive, alpha, in.world);
 }
