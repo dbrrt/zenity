@@ -102,6 +102,18 @@ const many_lights: [300]zenity.PointLight = blk: {
     };
     break :blk out;
 };
+const probes: zenity.Probes = .{ .origin = .init(-2, -1, -2), .spacing = .init(2, 1.5, 1.3), .counts = .{ 3, 2, 4 }, .probes = &probe_values };
+const probe_values: [24]zenity.Probes.Probe = blk: {
+    @setEvalBranchQuota(10000);
+    var out: [24]zenity.Probes.Probe = undefined;
+    for (&out, 0..) |*p, i| for (p, 0..) |*h, k| {
+        h.* = .init(0.1 * @as(f32, (i * 7 + k * 3) % 5), 0.1 * @as(f32, (i * 3 + k) % 4), 0.1 * @as(f32, (i + k) % 3), if (i % 5 == 1) 0 else 1);
+        if (k == 0) h.x += 0.5;
+    };
+    break :blk out;
+};
+// Equal constants could share an address.
+const unknown_probes: zenity.Probes = .{ .origin = .zero, .spacing = .one, .counts = .{ 1, 1, 1 }, .probes = probe_values[0..1] };
 const area_lights = [_]zenity.AreaLight{
     .{ .position = .init(-0.4, 1.4, 1.5), .rotation = .fromAxisAngle(.init(0, 1, 0), 2.9), .size = .{ 1.5, 0.5 }, .color = .init(3, 1, 0.5) },
     .{ .position = .init(2, 0.4, 0.3), .rotation = .fromAxisAngle(.init(0, 1, 0), -1.4), .size = .{ 1, 2 }, .color = .init(0.5, 1, 3) },
@@ -238,6 +250,8 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .position = .init(1.8, 1, 0.5), .color = .init(1, 3, 6), .range = 3, .glow = 1 },
         .{ .position = .init(0, 1.5, 2), .color = .init(3, 3, 3), .glow = 1, .range = 5, .cone = .{ .direction = .init(0, -0.4, -1), .outer_angle = 0.4, .picture = &small_texture } },
     } } },
+    .{ .name = "probes", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &room, .probes = &probes } },
+    .{ .name = "probes with surroundings", .scene = .{ .camera = camera, .surroundings = .{ .map = &surroundings }, .instances = &physical_spheres, .probes = &probes } },
     .{ .name = "many lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &many_lights } },
     .{ .name = "many lights, orthographic", .scene = .{ .camera = .{ .position = .init(3, 4, 5), .orthographic_height = 6 }, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &many_lights } },
     .{ .name = "area lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .area_lights = &area_lights } },
@@ -451,6 +465,7 @@ const refused = [_]struct { err: anyerror, scene: zenity.Scene }{
     .{ .err = error.UnknownTexture, .scene = .{ .camera = camera, .instances = &.{
         .{ .mesh = &cube, .material = &.{ .color_texture = &unknown_texture } },
     } } },
+    .{ .err = error.UnknownProbes, .scene = .{ .camera = camera, .probes = &unknown_probes } },
     .{ .err = error.UnknownEnvironment, .scene = .{ .camera = camera, .surroundings = .{ .map = &unknown_surroundings } } },
     .{ .err = error.InvalidCamera, .scene = .{ .camera = .{ .position = .zero } } },
     .{ .err = error.InvalidLight, .scene = .{ .camera = camera, .light = .{ .direction = .zero } } },
@@ -525,6 +540,9 @@ const App = struct {
         acting[2].transform.translation = .init(0, 40, 0);
         acting[3].transform.translation = .init(0, -40, 0);
         spray = try .init(gpa, 400, 5, .{ .life = .{ 1, 2 }, .velocity = .init(1, 3, 0), .spread = 1.5, .pull = .init(0, -4, 0), .drag = 0.5, .radius = 0.3, .size = .{ 0.4, 0.1 }, .color = .{ .init(1, 0.8, 0.3), .init(0.8, 0.1, 0) }, .spin = 2 });
+        try renderer.addProbes(&probes);
+        try renderer.removeProbes(&probes);
+        try renderer.addProbes(&probes);
         try renderer.addSpray(&spray);
         renderer.removeSpray(&spray);
         try renderer.addSpray(&spray);

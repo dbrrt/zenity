@@ -76,6 +76,7 @@ pub const Particles = @import("Particles.zig");
 pub const parallel = @import("parallel.zig");
 pub const sky = @import("sky.zig");
 pub const trace = @import("trace.zig");
+pub const Probes = @import("Probes.zig");
 pub const Spray = @import("Spray.zig");
 pub const curves = @import("curves.zig");
 pub const triangulate = @import("triangulate.zig");
@@ -169,6 +170,7 @@ test {
     _ = Particles;
     _ = sky;
     _ = trace;
+    _ = Probes;
     _ = @import("area.zig");
     _ = @import("fog.zig");
     _ = @import("LightGrid.zig");

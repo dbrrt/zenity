@@ -14,6 +14,7 @@ const Packed = @import("gather.zig").Packed;
 const View = @import("arrange.zig").View;
 const shadows = @import("shadows.zig");
 const LightGrid = @import("LightGrid.zig");
+const Probes = @import("Probes.zig");
 const skinning = @import("skinning.zig");
 const Actor = @import("Actor.zig");
 const Spray = @import("Spray.zig");
@@ -50,6 +51,9 @@ pub const RenderError = error{
     InvalidEnvironment,
     /// The scene uses an environment that was not passed to `addEnvironment`.
     UnknownEnvironment,
+    InvalidProbes,
+    /// The scene has probes that were not added.
+    UnknownProbes,
     OutOfMemory,
 };
 
@@ -94,6 +98,8 @@ pub const Renderer = struct {
     environments: std.AutoHashMapUnmanaged(*const Environment, GpuTexture) = .empty,
     /// What `bind_group` refers to; null for a blank one.
     bound_environment: ?*const Environment = null,
+    probes: std.AutoHashMapUnmanaged(*const Probes, Handle) = .empty,
+    bound_probes: ?*const Probes = null,
     light_grid: LightGrid = .{},
     /// `gpu.Uniforms.PointLight`s, and the words of `light_grid`.
     point_lights: GrowingBuffer = .{},
@@ -319,6 +325,7 @@ pub const Renderer = struct {
             .{ .binding = 11, .visibility = picture.visibility, .texture = picture.texture },
             .{ .binding = 12, .visibility = js.stage.fragment, .buffer = .{ .type = "read-only-storage" } },
             .{ .binding = 13, .visibility = js.stage.fragment, .buffer = .{ .type = "read-only-storage" } },
+            .{ .binding = 14, .visibility = js.stage.fragment, .buffer = .{ .type = "read-only-storage" } },
         } });
         const shadow_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
             .{ .binding = 0, .visibility = js.stage.vertex, .buffer = .{ .type = "uniform" } },
@@ -446,7 +453,8 @@ pub const Renderer = struct {
         const environment = if (r.bound_environment) |e| r.environments.get(e).? else r.blank_environment;
         // Bindings cannot be empty.
         _ = try r.point_lights.reserve(r.gpa, @sizeOf(gpu.Uniforms.PointLight));
-        _ = try r.light_words.reserve(r.gpa, @sizeOf(u32));
+        // As long as nothing reads probes, any buffer will do.
+        _ = try r.light_words.reserve(r.gpa, @sizeOf([4]f32));
         var samplers: [Scene.max_light_pictures]Handle = undefined;
         var views: [Scene.max_light_pictures]Handle = undefined;
         for (r.bound_pictures, &samplers, &views) |picture, *s, *view| {
@@ -468,6 +476,7 @@ pub const Renderer = struct {
             .{ .binding = 11, .resource = views[3] },
             .{ .binding = 12, .resource = .{ .buffer = r.point_lights.handle } },
             .{ .binding = 13, .resource = .{ .buffer = r.light_words.handle } },
+            .{ .binding = 14, .resource = .{ .buffer = if (r.bound_probes) |p| r.probes.get(p).? else r.light_words.handle } },
         } });
         if (r.bind_group != .none) js.release(r.bind_group);
         r.bind_group = group;
@@ -692,6 +701,25 @@ pub const Renderer = struct {
         const entry = r.environments.fetchRemove(environment).?;
         js.release(entry.value.view);
         js.release(entry.value.texture);
+    }
+
+    /// Copies probes to the GPU so that scenes can use them. They are identified by their address, which must
+    /// stay valid until `removeProbes`. Later changes to them have no effect.
+    pub fn addProbes(r: *Renderer, probes: *const Probes) (error{ InvalidProbes, ProbesAlreadyAdded } || Allocator.Error)!void {
+        try probes.validate();
+        if (r.probes.contains(probes)) return error.ProbesAlreadyAdded;
+        try r.probes.ensureUnusedCapacity(r.gpa, 1);
+        r.probes.putAssumeCapacity(probes, try r.upload(js.buffer_usage.storage, std.mem.sliceAsBytes(probes.probes)));
+    }
+
+    /// Releases the GPU memory of probes. Does nothing if they were not added.
+    pub fn removeProbes(r: *Renderer, probes: *const Probes) Allocator.Error!void {
+        if (!r.probes.contains(probes)) return;
+        if (r.bound_probes == probes) {
+            r.bound_probes = null;
+            try r.bindFrame();
+        }
+        js.release(r.probes.fetchRemove(probes).?.value);
     }
 
     fn createEnvironment(gpa: Allocator, e: Environment) Allocator.Error!GpuTexture {
@@ -1051,6 +1079,7 @@ pub const Renderer = struct {
         }
         const pictures = try scene.lightPictures();
         for (pictures) |picture| if (picture) |t| if (!r.textures.contains(t)) return error.UnknownTexture;
+        if (scene.probes) |p| if (!r.probes.contains(p)) return error.UnknownProbes;
         if (scene.surroundings) |s| if (!r.environments.contains(s.map)) return error.UnknownEnvironment;
         for (batches) |batch| {
             for (batch.runs) |b| {
@@ -1084,6 +1113,10 @@ pub const Renderer = struct {
             js.writeBuffer(r.point_lights.handle, 0, std.mem.sliceAsBytes(lights));
             js.writeBuffer(r.light_words.handle, 0, std.mem.sliceAsBytes(words));
         }
+        if (scene.probes) |p| if (r.bound_probes != p) {
+            r.bound_probes = p;
+            try r.bindFrame();
+        };
         if (!std.meta.eql(pictures, r.bound_pictures)) {
             r.bound_pictures = pictures;
             try r.bindFrame();

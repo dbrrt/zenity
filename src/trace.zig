@@ -25,6 +25,7 @@ const MeshTree = @import("MeshTree.zig");
 const picking = @import("picking.zig");
 const shading = @import("shading.zig");
 const fogs = @import("fog.zig");
+const Probes = @import("Probes.zig");
 const raster = @import("raster.zig");
 const finish = @import("finish.zig");
 const overlay = @import("overlay.zig");
@@ -113,6 +114,50 @@ fn mix(v: u32) u32 {
 
 /// Numbers from 0 to 1 that cover the range more evenly from path to path than chance would: Sobol points,
 /// shuffled and scrambled by hashes, after Brent Burley, "Practical Hash-based Owen Scrambling".
+/// Finds the light that arrives at the points of a grid, evenly spread over `area` with `counts` of them along each
+/// axis, for `Scene.probes`. Light that comes straight from lamps is left out, because other renderers add it. For
+/// indoors, 0.5 to 2 metres between probes work well, and `Options.samples` of 256 or more.
+pub fn probes(gpa: Allocator, scene: Scene, area: geometry.Aabb, counts: [3]u32, options: Options) (Error || error{InvalidProbes})!Probes {
+    const size = area.max.sub(area.min).toArray();
+    var origin = area.min.toArray();
+    var spacing: [3]f32 = undefined;
+    var total: u64 = 1;
+    for (&origin, &spacing, size, counts) |*o, *s, length, count| {
+        total *= count;
+        if (total == 0 or total > Probes.max_probes) return error.InvalidProbes;
+        s.* = if (count == 1) 1 else length / @as(f32, @floatFromInt(count - 1));
+        if (count == 1) o.* += length / 2;
+    }
+    const all = try gpa.alloc(Probes.Probe, @intCast(total));
+    errdefer gpa.free(all);
+    const out: Probes = .{ .origin = .fromArray(origin), .spacing = .fromArray(spacing), .counts = counts, .probes = all };
+    try out.validate();
+
+    // The place of the camera does not matter, and other renderers add fog.
+    var lit = scene;
+    lit.fog = null;
+    try raster.validate(lit, try lit.camera.viewProjection(1));
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const world: World = try .init(arena.allocator(), lit, options);
+    var next: std.atomic.Value(usize) = .init(0);
+    parallel.run(options.threads, struct {
+        world: *const World,
+        out: *const Probes,
+        all: []Probes.Probe,
+        next: *std.atomic.Value(usize),
+
+        pub fn run(c: @This(), _: usize, _: usize) void {
+            while (true) {
+                const i = c.next.fetchAdd(1, .monotonic);
+                if (i >= c.all.len) return;
+                c.all[i] = c.world.probe(c.out.position(i), @intCast(i));
+            }
+        }
+    }{ .world = &world, .out = &out, .all = all, .next = &next });
+    return out;
+}
+
 const Dice = struct {
     index: u32,
     seed: u32,
@@ -481,7 +526,7 @@ const World = struct {
                 ray.origin = ray.origin.add(lens.x.scale(d[0] * w.options.lens_radius)).add(lens.y.scale(d[1] * w.options.lens_radius));
                 ray.direction = sharp.sub(ray.origin).normalize();
             }
-            const found = w.follow(ray, &dice, &out);
+            const found = w.follow(ray, &dice, &out, true);
             out.light = out.light.add(found);
             squares += brightness(found) * brightness(found);
         }
@@ -499,9 +544,39 @@ const World = struct {
         return if (r < 0.5) @sqrt(2 * r) - 1 else 1 - @sqrt(2 - 2 * r);
     }
 
+    fn probe(w: *const World, origin: Vec3, index: u32) Probes.Probe {
+        const count = @max(1, w.options.samples);
+        var sums: [9]Vec3 = @splat(.zero);
+        var inside: f32 = 0;
+        var unused: denoise.Pixel = .{ .light = .zero, .color = .zero, .variance = 0 };
+        for (0..count) |i| {
+            var dice: Dice = .{ .index = @intCast(i), .seed = mix(index ^ mix(w.options.seed)) };
+            const r = dice.two();
+            const z = 1 - 2 * r[0];
+            const side = @sqrt(@max(0, 1 - z * z));
+            const d: Vec3 = .init(side * @cos(std.math.tau * r[1]), side * @sin(std.math.tau * r[1]), z);
+            const ray: Ray = .{ .origin = origin, .direction = d };
+            if (w.nearest(ray)) |p| if (!p.front and !p.placed.material.double_sided) {
+                inside += 1;
+                continue;
+            };
+            const light_ = w.follow(ray, &dice, &unused, false);
+            for (&sums, Environment.basis(d)) |*s, b| s.* = s.add(light_.scale(b));
+        }
+        const n: f32 = @floatFromInt(count);
+        var out: Probes.Probe = undefined;
+        for (&out, sums, Environment.factors) |*o, s, f| {
+            const h = s.scale(@as(f32, @floatCast(f)) / n);
+            o.* = .init(h.x, h.y, h.z, 0);
+        }
+        out[0].w = if (inside > 0.25 * n) 0 else 1;
+        return out;
+    }
+
     /// The light that comes along one path, against the direction of `first`.
     /// Adds the first colour and normal that are not only seen in a mirror or through clear glass to `shown`.
-    fn follow(w: *const World, first: Ray, dice: *Dice, shown: *denoise.Pixel) Vec3 {
+    /// `by_camera` is whether a camera looks, which sees the background and not the ambient light.
+    fn follow(w: *const World, first: Ray, dice: *Dice, shown: *denoise.Pixel, by_camera: bool) Vec3 {
         var ray = first;
         var sum: Vec3 = .zero;
         // The share of light that gets from here to the camera.
@@ -513,7 +588,7 @@ const World = struct {
         // How far things were passed through since the last bounce.
         var before: f32 = 0;
         // Whether the camera looks here, if need be through things.
-        var direct = true;
+        var direct = by_camera;
         var fogged = false;
         var noted = false;
         while (true) {
@@ -971,6 +1046,39 @@ test "colours spread to what is near, and glass casts light" {
     const with = try average(.{ .camera = under, .ambient = .zero, .instances = &.{ floor, glowing, glass } }, .{ .samples = 1024, .most_light = 1000 });
     const without = try average(.{ .camera = under, .ambient = .zero, .instances = &.{ floor, glowing } }, .{ .samples = 256 });
     try testing.expect(with.x > 3 * without.x);
+}
+
+test "probes show other renderers the light that bounces" {
+    const gpa = testing.allocator;
+    // A floor next to a red wall, both lit from above by the sun, seen away from it.
+    const instances = [_]scene_mod.Instance{
+        .{ .mesh = &scene_mod.meshes.plane, .color = .splat(0.6), .transform = .{ .scale = .splat(8) } },
+        .{ .mesh = &scene_mod.meshes.cube, .color = .init(0.8, 0.1, 0.1), .transform = .{ .translation = .init(-2.5, 2, 0), .scale = .init(1, 4, 8) } },
+    };
+    var scene: Scene = .{
+        .camera = .{ .position = .init(1, 4, 5), .target = .init(-0.5, 0.5, 0) },
+        .light = .{ .direction = .init(-1, -1, 0), .color = .splat(0.5) },
+        .ambient = .splat(0.1),
+        .instances = &instances,
+    };
+    const baked = try probes(gpa, scene, .{ .min = .init(-3.5, 0.25, -3.5), .max = .init(3.5, 4.25, 3.5) }, .{ 8, 5, 8 }, .{ .samples = 256, .threads = 4 });
+    defer baked.deinit(gpa);
+    // The wall covers the second column, at x = -2.5.
+    try testing.expectEqual(0, baked.probes[1][0].w);
+    try testing.expectEqual(1, baked.probes[3][0].w);
+
+    var expected: [2]Framebuffer = undefined;
+    for (&expected) |*fb| fb.* = try .init(gpa, 32, 32);
+    defer for (&expected) |*fb| fb.deinit(gpa);
+    try render(gpa, &expected[0], scene, .{ .samples = 128, .threads = 4 });
+    var off: [2]f32 = @splat(0);
+    for (&off, [_]?*const Probes{ null, &baked }) |*o, p| {
+        scene.probes = p;
+        try raster.render(gpa, &expected[1], scene);
+        for (expected[0].pixels, expected[1].pixels) |a, b| o.* += Framebuffer.decode(a).distance(Framebuffer.decode(b)) / (32 * 32);
+    }
+    try testing.expect(off[1] < 0.4 * off[0]);
+    try testing.expectError(error.InvalidProbes, probes(gpa, scene, .{ .min = .zero, .max = .one }, .{ 0, 1, 1 }, .{}));
 }
 
 test "denoising brings a picture closer to one with many samples" {

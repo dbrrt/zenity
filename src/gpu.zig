@@ -43,6 +43,11 @@ pub const Uniforms = extern struct {
     fog_shape: math.Vec4,
     /// Without surroundings.
     background: math.Vec4,
+    /// Of `Probes`.
+    probe_origin: math.Vec4,
+    probe_spacing: math.Vec4,
+    probe_inverse: math.Vec4,
+    probe_counts: [4]u32,
     /// `Scene.glowingLights`.
     glowing: [Scene.max_glowing_lights]u32,
     shadows: [shadows.max_shadows]shadows.Projection,
@@ -128,6 +133,10 @@ pub const Uniforms = extern struct {
             .background = if (scene.surroundings == null) pad(scene.background) else pad(.zero),
             .glowing = glowing.items,
             .glow_count = @intCast(glowing.len),
+            .probe_origin = if (scene.probes) |p| pad(p.origin) else pad(.zero),
+            .probe_spacing = if (scene.probes) |p| pad(p.spacing) else pad(.zero),
+            .probe_inverse = if (scene.probes) |p| pad(p.inverseSpacing()) else pad(.zero),
+            .probe_counts = if (scene.probes) |p| p.counts ++ .{0} else @splat(0),
             .ray_right = rays[0],
             .sky_intensity = sky_intensity,
             .ray_up = rays[1],
@@ -287,11 +296,13 @@ pub const Traits = struct {
     AREA_LIGHTS: bool = false,
     LIGHT_PICTURES: bool = false,
     GLOW: bool = false,
+    PROBES: bool = false,
 
     /// Only what the scene decides.
     pub fn ofScene(scene: Scene) Traits {
         var t: Traits = .{
             .FOG = scene.fog != null,
+            .PROBES = scene.probes != null,
             .GLOW = if (scene.glowingLights()) |g| g.len > 0 else |_| false,
             .SKY_LIGHTS = if (scene.surroundings) |s| s.lights else false,
             .SUN_SHADOW = if (scene.light) |l| l.shadow != null else false,
@@ -421,7 +432,7 @@ test "shader variants depend on what matters, and name constants that exist" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try std.json.Stringify.value(leaf, .{}, &out.writer);
-    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1,\"WIDE_LIGHTS\":0,\"AREA_LIGHTS\":0,\"LIGHT_PICTURES\":0,\"GLOW\":0}", out.written());
+    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1,\"WIDE_LIGHTS\":0,\"AREA_LIGHTS\":0,\"LIGHT_PICTURES\":0,\"GLOW\":0,\"PROBES\":0}", out.written());
     const shader = @embedFile("web/shader.wgsl");
     inline for (@typeInfo(Traits).@"struct".fields) |field| {
         try testing.expect(std.mem.indexOf(u8, shader, "\noverride " ++ field.name ++ " = ") != null);

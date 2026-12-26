@@ -140,9 +140,14 @@ fn makeSamples(roughness: f32, pixel_angle: f32, last_source: f32) [64]Sample {
 }
 
 /// The nine lowest spherical harmonics, without their constant factors.
-fn basis(n: Vec3) [9]f32 {
+pub fn basis(n: Vec3) [9]f32 {
     return .{ 1, n.y, n.z, n.x, n.x * n.y, n.y * n.z, 3 * n.z * n.z - 1, n.x * n.z, n.x * n.x - n.y * n.y };
 }
+
+/// Turns the mean of light times `basis` over all directions into `harmonics`: the squares of the usual constant
+/// factors, times how much of each order is left after averaging over a hemisphere weighted by the cosine
+/// (1, 2/3 and 1/4).
+pub const factors = [9]f64{ 1, 2, 2, 2, 15.0 / 4.0, 15.0 / 4.0, 5.0 / 16.0, 15.0 / 4.0, 15.0 / 16.0 };
 
 fn project(width: u32, height: u32, colors: []const Vec3) [9]Vec3 {
     var sums: [9]@Vector(3, f64) = @splat(@splat(0));
@@ -158,9 +163,6 @@ fn project(width: u32, height: u32, colors: []const Vec3) [9]Vec3 {
             total += weight;
         }
     }
-    // The squares of the usual constant factors, times how much of each order is left after
-    // averaging over a hemisphere weighted by the cosine (1, 2/3 and 1/4).
-    const factors = [9]f64{ 1, 2, 2, 2, 15.0 / 4.0, 15.0 / 4.0, 5.0 / 16.0, 15.0 / 4.0, 15.0 / 16.0 };
     var out: [9]Vec3 = undefined;
     for (&out, sums, factors) |*o, sum, f| {
         const c: @Vector(3, f32) = @floatCast(sum * @as(@Vector(3, f64), @splat(f / total)));

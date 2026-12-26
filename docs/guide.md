@@ -49,6 +49,7 @@ draws the moment. [src/window.zig](../src/window.zig) does the same in a window,
 | light it by windows and lamps with an area | `Scene.area_lights` |
 | project a picture with a spot light | `PointLight.Cone.picture` |
 | let fog lie low, or glow around lamps | `Fog.falloff`, `PointLight.glow` |
+| show light that bounces in real time | `trace.probes`, `Scene.probes` |
 | light it by the sun and sky at some time of day | `sky` |
 | make shadows softer further from what casts them | `DirectionalLight.angle`, `PointLight.radius` |
 | make it look like a photo | `Scene.finish`, `trace` |

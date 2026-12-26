@@ -8,6 +8,7 @@ const Quat = math.Quat;
 const geometry = @import("geometry.zig");
 const Texture = @import("Texture.zig");
 const Environment = @import("Environment.zig");
+const Probes = @import("Probes.zig");
 const Finish = @import("finish.zig").Finish;
 
 /// Tightly packed so that a vertex slice can be uploaded to a GPU as it is.
@@ -552,6 +553,9 @@ pub const Scene = struct {
     background: Vec3 = .zero,
     /// Covers the background. Without perspective, only the colour straight ahead is seen.
     surroundings: ?Surroundings = null,
+    /// Take the place of all even ambient light, and dim reflections of `surroundings` where they are darker. Not
+    /// used by `trace`, which makes them.
+    probes: ?*const Probes = null,
     fog: ?Fog = null,
     /// How to turn light into a picture. Without it, light is shown as it is, and whatever is
     /// brighter than white is cut off.
@@ -603,12 +607,13 @@ pub const Scene = struct {
     }
 
     /// Checks everything except the camera and the instances.
-    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidEnvironment, InvalidFinish, InvalidFog, InvalidLight, InvalidLine, InvalidShadow, InvalidTexture, TooManyLights }!void {
+    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidEnvironment, InvalidFinish, InvalidFog, InvalidLight, InvalidLine, InvalidProbes, InvalidShadow, InvalidTexture, TooManyLights }!void {
         if (scene.finish) |f| try f.validate();
         for (scene.lines) |l| try l.validate();
         if (scene.surroundings) |s| {
             if (!(s.intensity >= 0 and std.math.isFinite(s.intensity) and std.math.isFinite(s.rotation))) return error.InvalidEnvironment;
         }
+        if (scene.probes) |p| try p.validate();
         for (scene.area_lights) |l| try l.validate();
         if (scene.point_lights.len > max_point_lights or scene.area_lights.len > max_area_lights) return error.TooManyLights;
         var spot_shadows: usize = 0;

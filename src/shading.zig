@@ -69,6 +69,7 @@ pub const Lighting = struct {
     ambient: Vec3,
     ambient_ground: Vec3,
     surroundings: ?scene_mod.Surroundings,
+    probes: ?*const @import("Probes.zig"),
     /// Points towards the light.
     to_light: Vec3,
     light: Vec3,
@@ -89,6 +90,7 @@ pub const Lighting = struct {
             .eye = scene.camera.eye(),
             .ambient = scene.ambient,
             .surroundings = scene.surroundings,
+            .probes = scene.probes,
             .ambient_ground = scene.ambient_ground orelse scene.ambient,
             .to_light = light.direction.normalize().scale(-1),
             .light = light.color,
@@ -114,18 +116,27 @@ pub fn alphaAt(material: Material, s: Surface, footprint: Footprint) ?f32 {
     return if (material.alpha == .cutout and alpha < material.alpha.cutout) null else alpha;
 }
 
-fn ambientLight(lighting: Lighting, normal: Vec3) Vec3 {
+fn ambientLight(lighting: Lighting, position: Vec3, normal: Vec3) Vec3 {
+    if (lighting.probes) |p| if (p.at(position, normal)) |light| return light;
+    return evenLight(lighting, normal);
+}
+
+/// The ambient light without probes.
+fn evenLight(lighting: Lighting, normal: Vec3) Vec3 {
     if (lighting.surroundings) |s| if (s.lights) return s.map.irradiance(turn(s, normal)).scale(s.intensity);
     return lighting.ambient_ground.lerp(lighting.ambient, normal.y * 0.5 + 0.5);
 }
 
 /// The ambient light that arrives from the mirrored direction.
-fn mirrored(lighting: Lighting, b: Brdf) Vec3 {
+fn mirrored(lighting: Lighting, b: Brdf, ambient: Vec3) Vec3 {
     if (lighting.surroundings) |s| if (s.lights) {
         const d = b.normal.scale(2 * b.normal.dot(b.to_eye)).sub(b.to_eye).normalize();
-        return s.map.sample(turn(s, d), b.roughness).scale(s.intensity);
+        const seen = s.map.sample(turn(s, d), b.roughness).scale(s.intensity);
+        if (lighting.probes == null) return seen;
+        const weights: Vec3 = .init(0.2126, 0.7152, 0.0722);
+        return seen.scale(@min(1, ambient.dot(weights) / @max(1e-6, evenLight(lighting, b.normal).dot(weights))));
     };
-    return ambientLight(lighting, b.normal);
+    return ambient;
 }
 
 /// The colour of the surroundings in direction `d`.
@@ -160,8 +171,9 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     var brdf: Brdf = .init(material, color, metallic, roughness, normal, to_eye);
     if (material.shading == .toon) brdf.bands = @floatFromInt(material.bands);
 
-    var light = brdf.diffuse.mul(ambientLight(lighting, normal));
-    if (material.shading == .physical) light = light.add(brdf.ambientSpecular().mul(mirrored(lighting, brdf)));
+    const ambient = ambientLight(lighting, s.position, normal);
+    var light = brdf.diffuse.mul(ambient);
+    if (material.shading == .physical) light = light.add(brdf.ambientSpecular().mul(mirrored(lighting, brdf, ambient)));
     if (material.occlusion_texture) |t| light = light.scale(1 + material.occlusion_strength * (sample(t.*, s, footprint).x - 1));
     const lit = shadows.lightVisibility(lighting.shadows[0..lighting.light_shadows], s.position, normal, footprint.face);
     light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light).scale(lit));

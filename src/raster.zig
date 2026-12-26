@@ -23,6 +23,8 @@ pub const RenderError = error{
     InvalidLight,
     /// The brightness or rotation of the surroundings is out of range.
     InvalidEnvironment,
+    /// The number of probes is zero, too large, or not what their grid says.
+    InvalidProbes,
     /// A value of the finish is out of range.
     InvalidFinish,
     /// The density is negative or not finite.

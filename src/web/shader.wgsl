@@ -28,6 +28,10 @@ struct Frame {
     harmonics: array<vec4f, 9>,
     fog_shape: vec4f,
     background: vec4f,
+    probe_origin: vec4f,
+    probe_spacing: vec4f,
+    probe_inverse: vec4f,
+    probe_counts: vec4u,
     glowing: array<vec4u, 4>,
     shadows: array<Shadow, 20>,
     area_lights: array<AreaLight, 8>,
@@ -81,6 +85,8 @@ struct PointLight {
 @group(0) @binding(12) var<storage, read> point_lights: array<PointLight>;
 // See LightGrid.zig.
 @group(0) @binding(13) var<storage, read> light_grid: array<u32>;
+// Nine for each probe.
+@group(0) @binding(14) var<storage, read> probes: array<vec4f>;
 // While drawing a shadow, the light's view.
 @group(0) @binding(0) var<uniform> shadow: Shadow;
 
@@ -126,6 +132,7 @@ override WIDE_LIGHTS = true;
 override AREA_LIGHTS = true;
 override LIGHT_PICTURES = true;
 override GLOW = true;
+override PROBES = true;
 
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var color_sampler: sampler;
@@ -622,7 +629,51 @@ fn irradiance(n: vec3f) -> vec3f {
     return max(sum.xyz, vec3f(0.0));
 }
 
-fn ambient_light(normal: vec3f) -> vec3f {
+// See Probes.at. In w it is 0 if no probe near the place counts.
+fn probe_light(place: vec3f, n: vec3f) -> vec4f {
+    let relative = place - frame.probe_origin.xyz;
+    let last = vec3f(frame.probe_counts.xyz - 1u);
+    let x = clamp(relative * frame.probe_inverse.xyz, vec3f(0.0), last);
+    let base = floor(min(x, max(vec3f(0.0), last - 1.0)));
+    let part = x - base;
+    var sum = vec3f(0.0);
+    var total = 0.0;
+    for (var corner = 0u; corner < 8u; corner++) {
+        let next = vec3f(vec3u(corner, corner >> 1u, corner >> 2u) & vec3u(1u));
+        let shares = mix(1.0 - part, part, next);
+        var weight = shares.x * shares.y * shares.z;
+        if (weight == 0.0) {
+            continue;
+        }
+        let cell = base + next;
+        let c = vec3u(cell);
+        let first = ((c.z * frame.probe_counts.y + c.y) * frame.probe_counts.x + c.x) * 9u;
+        let way = cell * frame.probe_spacing.xyz - relative;
+        let front = 0.5 + 0.5 * dot(way / max(length(way), 1e-30), n);
+        weight *= probes[first].w * (front * front + 0.05);
+        sum += weight * (probes[first].xyz + probes[first + 1u].xyz * n.y + probes[first + 2u].xyz * n.z +
+            probes[first + 3u].xyz * n.x + probes[first + 4u].xyz * n.x * n.y + probes[first + 5u].xyz * n.y * n.z +
+            probes[first + 6u].xyz * (3.0 * n.z * n.z - 1.0) + probes[first + 7u].xyz * n.x * n.z +
+            probes[first + 8u].xyz * (n.x * n.x - n.y * n.y));
+        total += weight;
+    }
+    if (total <= 1e-6) {
+        return vec4f(0.0);
+    }
+    return vec4f(max(sum / total, vec3f(0.0)), 1.0);
+}
+
+fn ambient_light(position: vec3f, normal: vec3f) -> vec3f {
+    if (PROBES) {
+        let light = probe_light(position, normal);
+        if (light.w > 0.0) {
+            return light.rgb;
+        }
+    }
+    return even_light(normal);
+}
+
+fn even_light(normal: vec3f) -> vec3f {
     if (SKY_LIGHTS) {
         return irradiance(turn(normal)) * frame.sky_intensity;
     }
@@ -636,13 +687,18 @@ fn environment_uv(d: vec3f) -> vec2f {
 }
 
 // See shading.zig.
-fn mirrored(b: Brdf) -> vec3f {
+fn mirrored(b: Brdf, ambient: vec3f) -> vec3f {
     if (!SKY_LIGHTS) {
-        return ambient_light(b.normal);
+        return ambient;
     }
     let uv = environment_uv(normalize(reflect(-b.to_eye, b.normal)));
     let lod = b.roughness * f32(textureNumLevels(environment) - 1u);
-    return textureSampleLevel(environment, environment_sampler, uv, lod).rgb * frame.sky_intensity;
+    var seen = textureSampleLevel(environment, environment_sampler, uv, lod).rgb * frame.sky_intensity;
+    if (PROBES) {
+        let weights = vec3f(0.2126, 0.7152, 0.0722);
+        seen *= min(1.0, dot(ambient, weights) / max(1e-6, dot(even_light(b.normal), weights)));
+    }
+    return seen;
 }
 
 struct SkyOut {
@@ -855,9 +911,10 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     normal *= select(-1.0, 1.0, front);
     let to_eye = normalize(frame.eye.xyz - in.world * frame.eye.w);
     let brdf = make_brdf(color, metallic, roughness, normal, to_eye);
-    var light = brdf.diffuse * ambient_light(normal);
+    let ambient = ambient_light(in.world, normal);
+    var light = brdf.diffuse * ambient;
     if (SHADING == PHYSICAL) {
-        light += ambient_specular(brdf) * mirrored(brdf);
+        light += ambient_specular(brdf) * mirrored(brdf, ambient);
     }
     light *= open;
     var lit = 1.0;
