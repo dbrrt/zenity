@@ -129,7 +129,7 @@ const header = "#?RADIANCE\n# made up\nFORMAT=32-bit_rle_rgbe\n\n";
 /// Eight times (1, 0.5, 0), then a row of zeros.
 const channels = header ++ "-Y 2 +X 8\n" ++
     "\x02\x02\x00\x08" ++ "\x88\x80" ++ "\x88\x40" ++ "\x03\x00\x00\x00\x85\x00" ++ "\x88\x81" ++
-    "\x02\x02\x00\x08" ++ "\x88\x00" ** 4;
+    "\x02\x02\x00\x08" ++ "\x88\x00\x88\x00\x88\x00\x88\x00";
 
 fn readChannelsFile(gpa: Allocator) !void {
     const e = try read(gpa, channels);

@@ -55,7 +55,7 @@ pub fn creaseNormals(gpa: Allocator, mesh: Mesh, angle: f32) Allocator.Error!Mes
     var known: std.AutoHashMapUnmanaged([3]u32, u32) = .empty;
     for (places, mesh.vertices, 0..) |*p, v, i| {
         // Adding zero turns -0 into 0.
-        p.* = (try known.getOrPutValue(a, @bitCast(v.position.add(.zero)), @intCast(i))).value_ptr.*;
+        p.* = (try known.getOrPutValue(a, math.sameBytes([3]u32, v.position.add(.zero)), @intCast(i))).value_ptr.*;
     }
     // From the two ends of an edge to the corner where it starts.
     var edges: std.AutoHashMapUnmanaged([2]u32, u32) = .empty;

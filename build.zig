@@ -32,11 +32,11 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(command);
     const run_command = b.addRunArtifact(command);
-    if (b.args) |args| run_command.addArgs(args);
+    run_command.addPassthruArgs();
     b.step("model", "Inspect, convert or render models: zig build model -- info chair.glb").dependOn(&run_command.step);
 
     const run_demo = b.addRunArtifact(demo);
-    if (b.args) |args| run_demo.addArgs(args);
+    run_demo.addPassthruArgs();
     b.step("demo", "Render the demo scene: zig build demo -- out.png").dependOn(&run_demo.step);
 
     const window = b.addExecutable(.{
@@ -70,7 +70,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_tower = b.addRunArtifact(tower);
-    if (b.args) |args| run_tower.addArgs(args);
+    run_tower.addPassthruArgs();
     b.step("tower", "Knock over a tower, and draw it: zig build tower -- tower.png").dependOn(&run_tower.step);
 
     const gallery = b.addExecutable(.{
@@ -83,14 +83,14 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_gallery = b.addRunArtifact(gallery);
-    if (b.args) |args| run_gallery.addArgs(args);
+    run_gallery.addPassthruArgs();
     b.step("gallery", "Draw a scene with the path tracer: zig build gallery -Doptimize=ReleaseFast -- room out.png").dependOn(&run_gallery.step);
 
     const fuzz_module = b.createModule(.{
         .root_source_file = b.path("tools/fuzz.zig"),
         .target = target,
         // Fast, but still with checks, which are the point.
-        .optimize = if (optimize == .Debug) .Debug else .ReleaseSafe,
+        .optimize = if (optimize == .debug) .debug else .safe,
         .imports = &.{.{ .name = "zenity", .module = mod }},
     });
     for ([_][]const u8{ "full.jpg", "gray.jpg", "progressive.jpg", "progressive_restart.jpg", "quarter.jpg", "rgb.jpg" }) |name| {
@@ -101,7 +101,7 @@ pub fn build(b: *std.Build) void {
     }
     const fuzz = b.addExecutable(.{ .name = "zenity-fuzz", .root_module = fuzz_module });
     const run_fuzz = b.addRunArtifact(fuzz);
-    if (b.args) |args| run_fuzz.addArgs(args);
+    run_fuzz.addPassthruArgs();
     b.step("fuzz", "Feed damaged files to every decoder: zig build fuzz -Doptimize=ReleaseSafe").dependOn(&run_fuzz.step);
     unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fuzz_module })).step);
 
@@ -128,7 +128,7 @@ pub fn build(b: *std.Build) void {
 }
 
 /// Steps for the browser target.
-fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) void {
+fn addWeb(b: *std.Build, optimize: std.builtin.Optimize, test_step: *std.Build.Step) void {
     const browser = b.option([]const u8, "browser", "Chrome command for web-check and web-bench") orelse "google-chrome";
     const port = b.option(u16, "port", "Port for serve (default: 8080)") orelse 8080;
     const three = b.option([]const u8, "three", "three.js package directory, for web-bench only");
@@ -166,7 +166,7 @@ fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Bui
             .name = name,
             .root_module = b.createModule(.{
                 .root_source_file = b.path(b.fmt("web/{s}.zig", .{path})),
-                .strip = optimize != .Debug,
+                .strip = optimize != .debug,
                 .target = target,
                 .optimize = optimize,
                 .imports = &.{.{ .name = "zenity", .module = mod }},

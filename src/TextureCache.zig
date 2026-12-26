@@ -56,7 +56,7 @@ fn add(c: *TextureCache, key: Key, bytes: []const u8) Error!*const Texture {
     defer image.deinit(c.temp);
     if (@max(image.width, image.height) > Texture.max_size) return error.ImageTooLarge;
     var t = image.texture();
-    inline for (@typeInfo(Options).@"struct".fields) |field| @field(t, field.name) = @field(key.options, field.name);
+    inline for (@typeInfo(Options).@"struct".field_names) |field_name| @field(t, field_name) = @field(key.options, field_name);
     const out = try c.gpa.create(Texture);
     out.* = try t.withMipmaps(c.gpa);
     try c.known.put(c.temp, key, out);

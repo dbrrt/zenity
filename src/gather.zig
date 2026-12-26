@@ -4,6 +4,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
+const math = @import("math.zig");
 const scene_mod = @import("scene.zig");
 const Instance = scene_mod.Instance;
 const Material = scene_mod.Material;
@@ -44,19 +45,19 @@ pub const Packed = extern struct {
         const rotation: @Vector(4, i32) = @intFromFloat(smaller(v + half, @splat(32767)));
         // One shuffle takes the lower halves of all eight numbers.
         const all: @Vector(16, u16) = @bitCast(@as([2]@Vector(4, u32), .{ @bitCast(rotation), halves(color) }));
-        return @bitCast(@shuffle(u16, all, undefined, [8]i32{ 0, 2, 4, 6, 8, 10, 12, 14 }));
+        return math.sameBytes(Small, @shuffle(u16, all, undefined, [8]i32{ 0, 2, 4, 6, 8, 10, 12, 14 }));
     }
 };
 
 /// The content of `Packed` in registers.
 const Pieces = extern struct {
-    a: @Vector(4, u32) align(4),
-    b: @Vector(4, u32) align(4),
+    a: [4]u32 align(4),
+    b: [4]u32 align(4),
     c: u64 align(4),
 
     fn init(translation: F4, scale: F4, small: Packed.Small) Pieces {
-        const ends: @Vector(2, u64) = @bitCast(small);
-        const wide: F4 = @bitCast(small);
+        const ends: @Vector(2, u64) = math.sameBytes(@Vector(2, u64), small);
+        const wide: F4 = math.sameBytes(F4, small);
         return .{
             .a = @bitCast(@shuffle(f32, translation, scale, [4]i32{ 0, 1, 2, -1 })),
             .b = @bitCast(@shuffle(f32, scale, wide, [4]i32{ 1, 2, -1, -2 })),
@@ -209,7 +210,7 @@ pub const Gatherer = struct {
                 run = .{ .mesh = i.mesh, .material = i.material, .mirrored = b.mirrored, .first = count, .count = 0 };
             }
             const packed_one: Packed = .init(i);
-            g.put(count, @bitCast(packed_one));
+            g.put(count, math.sameBytes(Pieces, packed_one));
             count += 1;
         }
         if (run) |r| try g.endRun(gpa, r, count);
@@ -218,7 +219,11 @@ pub const Gatherer = struct {
 
     fn put(g: *Gatherer, i: u32, new: Pieces) void {
         const old: *align(4) Pieces = @ptrCast(&g.instances.allocatedSlice()[i]);
-        const differs = (old.a ^ new.a) | (old.b ^ new.b);
+        const old_a: @Vector(4, u32) = old.a;
+        const new_a: @Vector(4, u32) = new.a;
+        const old_b: @Vector(4, u32) = old.b;
+        const new_b: @Vector(4, u32) = new.b;
+        const differs = (old_a ^ new_a) | (old_b ^ new_b);
         if (i >= g.copied or @reduce(.Or, differs) != 0 or old.c != new.c) {
             old.* = new;
             g.changed.items[i / block] = true;
@@ -319,7 +324,7 @@ test "packed rotations are close to the original" {
             q = @splat(0);
             q[i] = -1e-15;
         }
-        const instance: Instance = .{ .mesh = undefined, .transform = .{ .rotation = @bitCast(q) } };
+        const instance: Instance = .{ .mesh = undefined, .transform = .{ .rotation = math.sameBytes(math.Quat, q) } };
         const got: Packed = .init(&instance);
         const length = @sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
         for (q, got.small.rotation) |a, b| try testing.expectApproxEqAbs(a / length, @as(f32, @floatFromInt(b)) / 32767, 2e-5);

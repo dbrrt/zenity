@@ -147,9 +147,9 @@ const Input = struct {
 
     fn scene(in: *Input, a: Allocator) !zenity.Scene {
         const text = in.files().read(a, in.name) catch |err| fatal("error: cannot read '{s}': {t}\n", .{ in.path, err });
-        var diagnostics: std.zon.parse.Diagnostics = .{};
-        const file = zenity.scene_file.parse(a, try a.dupeZ(u8, text), &diagnostics) catch |err| switch (err) {
-            error.ParseZon => fatal("error: mistakes in '{s}':\n{f}", .{ in.path, diagnostics }),
+        var diagnostics: std.zon.parse.Diagnostics = undefined;
+        const file = zenity.scene_file.parse(a, a, try a.dupeSentinel(u8, text, 0), &diagnostics) catch |err| switch (err) {
+            error.ParseZon => fatal("error: mistakes in '{s}':\n{f}", .{ in.path, diagnostics.fmt(in.path) }),
             else => return err,
         };
         const loaded = zenity.scene_file.load(a, file, in.files()) catch |err| fatal("error: cannot load what '{s}' needs: {t}\n", .{ in.path, err });

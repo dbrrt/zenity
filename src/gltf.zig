@@ -607,7 +607,7 @@ const Reader = struct {
                 if (from.inverseBindMatrices) |a| {
                     const matrices = try r.readFloats(16, a, @splat(0));
                     if (matrices.len < inverse.len) return error.InvalidModel;
-                    for (inverse, matrices[0..inverse.len]) |*i, m| i.* = @bitCast(m);
+                    for (inverse, matrices[0..inverse.len]) |*i, m| i.* = math.sameBytes(math.Mat4, m);
                 }
                 to.* = .{ .joints = joints, .inverse_bind = inverse };
             }
@@ -620,7 +620,7 @@ const Reader = struct {
         const numbers = try r.readFloats(n, output, @splat(0));
         const values = try r.gpa.alloc(T, numbers.len);
         for (values, numbers, 0..) |*v, number, i| {
-            v.* = @bitCast(number);
+            v.* = math.sameBytes(T, number);
             const is_tangent = interpolation == .cubic and i % 3 != 1;
             if (T == math.Quat and !is_tangent) {
                 if (v.dot(v.*) < 1e-12) return error.InvalidModel;
@@ -821,12 +821,12 @@ const Reader = struct {
 
     fn nodeTransform(node: Document.Node) Error!Transform {
         const t: Transform = if (node.matrix) |m| blk: {
-            const matrix: math.Mat4 = @bitCast(m);
+            const matrix: math.Mat4 = math.sameBytes(math.Mat4, m);
             // Objects that are flattened to nothing are not drawn anyway.
             break :blk Transform.fromMatrix(matrix) orelse .{ .translation = matrix.cols[3].xyz(), .scale = .zero };
         } else .{
             .translation = .fromArray(node.translation),
-            .rotation = @bitCast(node.rotation),
+            .rotation = math.sameBytes(math.Quat, node.rotation),
             .scale = .fromArray(node.scale),
         };
         const r = t.rotation;

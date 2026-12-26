@@ -77,8 +77,8 @@ pub fn Track(comptime T: type) type {
         fn curve(values: [4]T, weights: [4]f32) T {
             const n = @divExact(@sizeOf(T), 4);
             var sum: @Vector(n, f32) = @splat(0);
-            for (values, weights) |v, w| sum += @as(@Vector(n, f32), @as([n]f32, @bitCast(v))) * @as(@Vector(n, f32), @splat(w));
-            const out: T = @bitCast(@as([n]f32, sum));
+            for (values, weights) |v, w| sum += @as(@Vector(n, f32), math.sameBytes([n]f32, v)) * @as(@Vector(n, f32), @splat(w));
+            const out: T = math.sameBytes(T, @as([n]f32, sum));
             return if (T == Quat) out.normalize() else out;
         }
     };

@@ -774,8 +774,8 @@ pub const Renderer = struct {
                 .magFilter = @tagName(key.filter),
                 .minFilter = @tagName(key.filter),
                 .mipmapFilter = @tagName(key.filter),
-                .addressModeU = modes[@intFromEnum(key.wrap_u)],
-                .addressModeV = modes[@intFromEnum(key.wrap_v)],
+                .addressModeU = modes[@backingInt(key.wrap_u)],
+                .addressModeV = modes[@backingInt(key.wrap_v)],
             });
         }
         return entry.value_ptr.*;

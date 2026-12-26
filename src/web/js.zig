@@ -10,7 +10,7 @@ pub const Handle = enum(u32) {
 
     /// How zenity.js recognises objects inside descriptions.
     pub fn jsonStringify(handle: Handle, jw: anytype) !void {
-        try jw.write(.{ .@"$" = @intFromEnum(handle) });
+        try jw.write(.{ .@"$" = @backingInt(handle) });
     }
 };
 

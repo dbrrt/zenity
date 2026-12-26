@@ -138,7 +138,7 @@ const Writer = struct {
                 .name = some(from.name),
                 .children = some(@as([]const usize, c.items)),
                 .translation = from.transform.translation.toArray(),
-                .rotation = @bitCast(from.transform.rotation.normalize()),
+                .rotation = math.sameBytes([4]f32, from.transform.rotation.normalize()),
                 .scale = from.transform.scale.toArray(),
             };
             if (p.items.len == 0) continue;
@@ -315,9 +315,9 @@ const Writer = struct {
     fn addNumbers(w: *Writer, comptime T: type, vertices: []const scene.Vertex, comptime field: []const u8, accessor: Accessor) Allocator.Error!usize {
         const start = w.binary.items.len;
         for (vertices) |v| {
-            const value: T = @bitCast(@field(v, field));
+            const value: T = math.sameBytes(T, @field(v, field));
             for (value) |c| {
-                const Raw = std.meta.Int(.unsigned, @bitSizeOf(@TypeOf(c)));
+                const Raw = @Int(.unsigned, @bitSizeOf(@TypeOf(c)));
                 try w.binary.appendSlice(w.a, &std.mem.toBytes(std.mem.nativeToLittle(Raw, @bitCast(c))));
             }
         }
@@ -407,8 +407,8 @@ fn roundTrip(gpa: Allocator) !void {
             try testing.expectEqualDeep(.{ v.position, v.uv, v.color }, .{ u.position, u.uv, u.color });
         }
         try testing.expectEqual(a.color, b.color);
-        const c: [16]f32 = @bitCast(a.transform.matrix());
-        const d: [16]f32 = @bitCast(b.transform.matrix());
+        const c: [16]f32 = math.sameBytes([16]f32, a.transform.matrix());
+        const d: [16]f32 = math.sameBytes([16]f32, b.transform.matrix());
         for (c, d) |x, y| try testing.expectApproxEqAbs(x, y, 1e-5);
     }
     const first = after.instances[2].material.?;

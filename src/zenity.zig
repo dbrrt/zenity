@@ -103,12 +103,12 @@ pub const renderOn = raster.renderOn;
 pub const RenderError = raster.RenderError;
 
 /// Browser output. Available only when compiling for WebAssembly.
-pub const web = if (builtin.cpu.arch.isWasm()) @import("web.zig") else @compileError("zenity.web needs a WebAssembly target");
+pub const web = if (builtin.target.cpu.arch.isWasm()) @import("web.zig") else @compileError("zenity.web needs a WebAssembly target");
 const gpu = @import("gpu.zig");
 
 comptime {
     // Analysis is lazy, so name what must keep compiling where there is no operating system.
-    if (builtin.os.tag == .freestanding) {
+    if (builtin.target.os.tag == .freestanding) {
         _ = &render;
         _ = &Framebuffer.init;
         _ = &Framebuffer.deinit;

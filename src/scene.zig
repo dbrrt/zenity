@@ -245,7 +245,7 @@ pub const Instance = extern struct {
     pub fn validate(instance: Instance) error{ InvalidColor, InvalidTransform }!void {
         // Runs for every instance on every frame, hence the vectors. Only finite values
         // give zero when multiplied by zero.
-        const t: @Vector(10, f32) = @bitCast(@as([10]f32, @bitCast(instance.transform)));
+        const t: @Vector(10, f32) = math.sameBytes([10]f32, instance.transform);
         const zeros: @Vector(10, f32) = @splat(0);
         const q = instance.transform.rotation.lengthSquared();
         const rotation_ok = q >= std.math.floatMin(f32) and q <= std.math.floatMax(f32);
@@ -739,8 +739,8 @@ test "a transform survives conversion to a matrix and back" {
     const rotation: Quat = .fromAxisAngle(.init(1, 2, 3), 1.1);
     for ([_]Vec3{ .init(1, 2, 3), .init(-1, 2, 3), .init(1, -2, 3), .init(-1, -2, -0.5) }) |s| {
         const m = (Transform{ .translation = .init(4, 5, 6), .rotation = rotation, .scale = s }).matrix();
-        const back: [4][4]f32 = @bitCast(Transform.fromMatrix(m).?.matrix());
-        for (@as([4][4]f32, @bitCast(m)), back) |e, a| for (e, a) |x, y| try std.testing.expectApproxEqAbs(x, y, 1e-5);
+        const back: [4][4]f32 = math.sameBytes([4][4]f32, Transform.fromMatrix(m).?.matrix());
+        for (math.sameBytes([4][4]f32, m), back) |e, a| for (e, a) |x, y| try std.testing.expectApproxEqAbs(x, y, 1e-5);
     }
     try std.testing.expectEqual(null, Transform.fromMatrix((Transform{ .scale = .init(1, 0, 1) }).matrix()));
 }
@@ -767,9 +767,9 @@ test "instance validation" {
     try (Instance{ .mesh = &mesh }).validate();
     // Every float of the transform is checked.
     for (0..10) |i| for ([_]f32{ nan, inf, -inf }) |bad| {
-        var values: [10]f32 = @bitCast(Transform{});
+        var values: [10]f32 = math.sameBytes([10]f32, Transform{});
         values[i] = bad;
-        const instance: Instance = .{ .mesh = &mesh, .transform = @bitCast(values) };
+        const instance: Instance = .{ .mesh = &mesh, .transform = math.sameBytes(Transform, values) };
         try std.testing.expectError(error.InvalidTransform, instance.validate());
     };
     const no_rotation: Quat = .{ .x = 0, .y = 0, .z = 0, .w = 0 };

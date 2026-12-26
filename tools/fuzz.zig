@@ -177,10 +177,12 @@ fn decode(gpa: Allocator, kind: Kind, bytes: []const u8) !void {
             for (s.samples) |v| if (!std.math.isFinite(v)) return error.WrongResult;
         },
         .scene => {
-            const text = try gpa.dupeZ(u8, bytes);
+            const text = try gpa.dupeSentinel(u8, bytes, 0);
             defer gpa.free(text);
-            const file = try zenity.scene_file.parse(gpa, text, null);
-            defer std.zon.parse.free(gpa, file);
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            var diagnostics: std.zon.parse.Diagnostics = undefined;
+            const file = try zenity.scene_file.parse(gpa, arena.allocator(), text, &diagnostics);
             const l = try zenity.scene_file.load(gpa, file, files.files());
             defer l.deinit(gpa);
             for (l.scene.instances) |i| i.mesh.validate() catch return error.WrongResult;
@@ -283,8 +285,8 @@ fn addExamples(a: Allocator, seeds: *std.ArrayList(Seed)) !void {
         "qoif\x00\x00\x00\x05\x00\x00\x00\x02\x04\x00\xfe\x0a\x14\x1e\xc1\x7b\xaa\x9a\xff\x01\x02\x03\x04\x08\x09\xc0\xc0\x00\x00\x00\x00\x00\x00\x00\x01",
         "\x00\x01\x01\x00\x00\x02\x00\x18\x00\x00\x00\x00\x02\x00\x02\x00\x08\x20\x00\x00\xff\x00\xff\x00\x00\x01\x01\x00",
         "\x00\x00\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x02\x00\x20\x08\x82\x00\x00\xff\x09\x00\xff\x00\x00\x08",
-        "BM" ++ "\x00" ** 8 ++ "\x46\x00\x00\x00\x28\x00\x00\x00\x02\x00\x00\x00\x02\x00\x00\x00\x01\x00\x04\x00\x02\x00\x00\x00" ++ "\x00" ** 12 ++ "\x04" ++ "\x00" ** 7 ++ "\x01\x02\x03\x04" ** 4 ++ "\x02\x12\x00\x00\x00\x02\x01\x01\x00\x03\x12\x30\x00\x01",
-        "BM" ++ "\x00" ** 8 ++ "\x42\x00\x00\x00\x28\x00\x00\x00\x02\x00\x00\x00\xff\xff\xff\xff\x01\x00\x10\x00\x03" ++ "\x00" ** 23 ++ "\x00\xf8\x00\x00\xe0\x07\x00\x00\x1f\x00\x00\x00\x12\x34\x56\x78",
+        "BM" ++ @as([8]u8, @splat(0)) ++ "\x46\x00\x00\x00\x28\x00\x00\x00\x02\x00\x00\x00\x02\x00\x00\x00\x01\x00\x04\x00\x02\x00\x00\x00" ++ @as([12]u8, @splat(0)) ++ "\x04" ++ @as([7]u8, @splat(0)) ++ "\x01\x02\x03\x04\x01\x02\x03\x04\x01\x02\x03\x04\x01\x02\x03\x04" ++ "\x02\x12\x00\x00\x00\x02\x01\x01\x00\x03\x12\x30\x00\x01",
+        "BM" ++ @as([8]u8, @splat(0)) ++ "\x42\x00\x00\x00\x28\x00\x00\x00\x02\x00\x00\x00\xff\xff\xff\xff\x01\x00\x10\x00\x03" ++ @as([23]u8, @splat(0)) ++ "\x00\xf8\x00\x00\xe0\x07\x00\x00\x1f\x00\x00\x00\x12\x34\x56\x78",
     }) |bytes| try seeds.append(a, .{ .kind = .image, .bytes = bytes });
     try seeds.append(a, .{ .kind = .obj, .bytes = "mtllib a.mtl\nnewmtl red\nKd 1 0 0\nmap_Kd -s 1 1 1 a.png\nd 0.5\nNs 20\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0.1 0.2 0\nusemtl red\nf 1 2 3 4\nf -1 -2 -3\n" });
 
@@ -327,11 +329,11 @@ fn addExamples(a: Allocator, seeds: *std.ArrayList(Seed)) !void {
     try seeds.append(a, .{ .kind = .gltf, .bytes = try std.mem.concat(a, u8, &.{ animated, std.base64.standard.Encoder.encode(&text, &binary), "\"}] }" }) });
 
     var wav: Io.Writer.Allocating = .init(a);
-    try zenity.wav.write(&wav.writer, .{ .rate = 8000, .channels = 2, .samples = &(.{0.5} ** 40) });
+    try zenity.wav.write(&wav.writer, .{ .rate = 8000, .channels = 2, .samples = &@as([40]f32, @splat(0.5)) });
     try seeds.append(a, .{ .kind = .wav, .bytes = wav.written() });
     // Rows of 8 with separate channels, and one of single pixels.
-    const run = "\x02\x02\x00\x08" ++ ("\x88\x40" ** 3) ++ "\x08\x80\x81\x82\x83\x80\x80\x80\x80";
-    try seeds.append(a, .{ .kind = .hdr, .bytes = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" ++ run ** 4 });
+    const run = "\x02\x02\x00\x08" ++ "\x88\x40\x88\x40\x88\x40" ++ "\x08\x80\x81\x82\x83\x80\x80\x80\x80";
+    try seeds.append(a, .{ .kind = .hdr, .bytes = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" ++ run ++ run ++ run ++ run });
     try seeds.append(a, .{ .kind = .scene, .bytes =
         \\.{ .camera = .{ .position = .{ 0, 2, 5 }, .fov_y = 40 }, .ambient = .{ 1, 1, 1 }, .finish = .{ .bloom = 0.1, .tone_mapping = .filmic },
         \\ .light = .{ .direction = .{ -1, -2, -1 }, .shadow = 10 }, .surroundings = .{ .file = "a.png" },

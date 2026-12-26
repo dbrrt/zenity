@@ -334,13 +334,14 @@ pub const Traits = struct {
     /// WebGPU wants numbers.
     pub fn jsonStringify(t: Traits, jw: anytype) !void {
         try jw.beginObject();
-        inline for (@typeInfo(Traits).@"struct".fields) |field| {
-            try jw.objectField(field.name);
-            const value = @field(t, field.name);
-            try jw.write(switch (field.type) {
+        const info = @typeInfo(Traits).@"struct";
+        inline for (info.field_names, info.field_types) |field_name, field_type| {
+            try jw.objectField(field_name);
+            const value = @field(t, field_name);
+            try jw.write(switch (field_type) {
                 bool => @intFromBool(value),
                 u32 => value,
-                else => @intFromEnum(value),
+                else => @backingInt(value),
             });
         }
         try jw.endObject();
@@ -358,7 +359,7 @@ pub const FinishUniforms = extern struct {
     padding: [3]u32 = @splat(0),
 
     pub fn init(f: @import("finish.zig").Finish) FinishUniforms {
-        return .{ .exposure = f.exposure, .tone_mapping = @intFromEnum(f.tone_mapping), .bloom = f.bloom, .saturation = f.saturation, .tint = f.tint, .contrast = f.contrast, .vignette = f.vignette };
+        return .{ .exposure = f.exposure, .tone_mapping = @backingInt(f.tone_mapping), .bloom = f.bloom, .saturation = f.saturation, .tint = f.tint, .contrast = f.contrast, .vignette = f.vignette };
     }
 };
 
@@ -434,8 +435,8 @@ test "shader variants depend on what matters, and name constants that exist" {
     try std.json.Stringify.value(leaf, .{}, &out.writer);
     try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1,\"WIDE_LIGHTS\":0,\"AREA_LIGHTS\":0,\"LIGHT_PICTURES\":0,\"GLOW\":0,\"PROBES\":0}", out.written());
     const shader = @embedFile("web/shader.wgsl");
-    inline for (@typeInfo(Traits).@"struct".fields) |field| {
-        try testing.expect(std.mem.indexOf(u8, shader, "\noverride " ++ field.name ++ " = ") != null);
+    inline for (@typeInfo(Traits).@"struct".field_names) |field_name| {
+        try testing.expect(std.mem.indexOf(u8, shader, "\noverride " ++ field_name ++ " = ") != null);
     }
 }
 

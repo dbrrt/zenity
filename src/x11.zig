@@ -402,7 +402,7 @@ fn characterOf(keysym: u32) ?u21 {
 fn placeOf(code: u8) ?Input.Key {
     return switch (code) {
         9 => .Escape,
-        inline 10...18 => |c| @enumFromInt(@intFromEnum(Input.Key.Digit1) + c - 10),
+        inline 10...18 => |c| @fromBackingInt(@intCast(@backingInt(Input.Key.Digit1) + c - 10)),
         19 => .Digit0,
         20 => .Minus,
         21 => .Equal,
@@ -431,7 +431,7 @@ fn placeOf(code: u8) ?Input.Key {
         64 => .AltLeft,
         65 => .Space,
         66 => .CapsLock,
-        inline 67...76 => |c| @enumFromInt(@intFromEnum(Input.Key.F1) + c - 67),
+        inline 67...76 => |c| @fromBackingInt(@intCast(@backingInt(Input.Key.F1) + c - 67)),
         79 => .Numpad7,
         80 => .Numpad8,
         81 => .Numpad9,
@@ -736,10 +736,10 @@ test "keys, text and repeated keys" {
     try testing.expectEqualSlices(u21, &.{ 'q', 'q', 'Q', 'Q', 'q', '@', 0xdf, '?', 0x20ac, '7', '7' }, w.input.text());
     try testing.expect(w.input.keys.contains(.KeyQ) and w.input.keys.contains(.Numpad7) and w.input.keys.contains(.Digit7));
     try testing.expectEqual(0, w.input.keys_released.count());
-    try w.handle(.{ 3, 24 } ++ .{0} ** 30);
+    try w.handle(.{ 3, 24 } ++ @as([30]u8, @splat(0)));
     try w.poll();
     try testing.expect(!w.input.keys.contains(.KeyQ));
-    try w.handle(.{10} ++ .{0} ** 31);
+    try w.handle(.{10} ++ @as([31]u8, @splat(0)));
     try testing.expectEqual(0, w.input.keys.count());
 }
 
@@ -779,7 +779,7 @@ test "the mouse, and a captured pointer" {
     try testing.expectEqual([2]f32{ 0, 100 }, w.input.wheel);
     try testing.expectEqual([2]f32{ 3 + 1 - 5, -2 + 2 }, w.input.movement);
     // Escape lets it go.
-    try w.handle(.{ 2, 9 } ++ .{0} ** 30);
+    try w.handle(.{ 2, 9 } ++ @as([30]u8, @splat(0)));
     try testing.expect(!w.input.pointer_captured);
 }
 
@@ -790,7 +790,7 @@ test "displays and secrets" {
 
     const entry = struct {
         fn entry(comptime family: u8, comptime address: []const u8, comptime number: []const u8, comptime byte: u8) []const u8 {
-            return .{ if (family == 255) 255 else 1, if (family == 255) 255 else 0, 0, address.len } ++ address ++ .{ 0, number.len } ++ number ++ .{ 0, 18 } ++ "MIT-MAGIC-COOKIE-1" ++ .{ 0, 16 } ++ .{byte} ** 16;
+            return .{ if (family == 255) 255 else 1, if (family == 255) 255 else 0, 0, address.len } ++ address ++ .{ 0, number.len } ++ number ++ .{ 0, 18 } ++ "MIT-MAGIC-COOKIE-1" ++ .{ 0, 16 } ++ @as([16]u8, @splat(byte));
         }
     }.entry;
     const bytes = comptime entry(1, "there", "1", 1) ++ entry(1, "here", "0", 2) ++ entry(1, "here", "1", 3);

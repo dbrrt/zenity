@@ -32,9 +32,9 @@ pub fn deform(rest: []const Vertex, influences: []const Influence, joints: []con
         var sum: Flat = @splat(0);
         for (influence.joints, influence.weights) |j, w| {
             if (w == 0) continue;
-            sum += @as(Flat, @as([16]f32, @bitCast(joints[j]))) * @as(Flat, @splat(w));
+            sum += @as(Flat, math.sameBytes([16]f32, joints[j])) * @as(Flat, @splat(w));
         }
-        const m: Mat4 = @bitCast(@as([16]f32, sum));
+        const m: Mat4 = math.sameBytes(Mat4, @as([16]f32, sum));
         o.* = v;
         o.position = m.transformPoint(v.position);
         o.normal = m.transformDirection(v.normal).normalize();

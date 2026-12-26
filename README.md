@@ -1,6 +1,6 @@
 # zenity
 
-A 3D engine in pure Zig, with no third-party dependencies. Requires Zig 0.16.
+A 3D engine in pure Zig, with no third-party dependencies. Requires Zig 0.17.1.
 
 **[Try the demos in your browser](https://dbrrt.github.io/zenity/)**
 

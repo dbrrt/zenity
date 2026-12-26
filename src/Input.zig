@@ -266,7 +266,7 @@ fn setGamepad(pad: *Gamepad, state: ?PadState) void {
     const new = state orelse PadState{};
     pad.connected = state != null;
     for (std.enums.values(PadButton)) |b| {
-        change(&pad.buttons, &pad.pressed, &pad.released, b, new.buttons >> @intFromEnum(b) & 1 != 0);
+        change(&pad.buttons, &pad.pressed, &pad.released, b, new.buttons >> @backingInt(b) & 1 != 0);
     }
     pad.left = withDeadZone(new.left);
     pad.right = withDeadZone(new.right);

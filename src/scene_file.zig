@@ -146,14 +146,15 @@ pub const SceneFile = struct {
     };
 };
 
-/// The caller releases the result with `std.zon.parse.free`, and `diagnostics`, which says what is
-/// wrong and where, with its `deinit`.
-pub fn parse(gpa: Allocator, text: [:0]const u8, diagnostics: ?*std.zon.parse.Diagnostics) error{ OutOfMemory, ParseZon }!SceneFile {
+/// The result and `diagnostics` live in `arena`. `gpa` is only scratch memory for the parser.
+pub fn parse(gpa: Allocator, arena: Allocator, text: [:0]const u8, diagnostics: *std.zon.parse.Diagnostics) error{ OutOfMemory, ParseZon }!SceneFile {
     @setEvalBranchQuota(10_000);
-    // Zig 0.16 leaks messages that nobody takes.
-    var unwanted: std.zon.parse.Diagnostics = .{};
-    defer unwanted.deinit(gpa);
-    return std.zon.parse.fromSliceAlloc(SceneFile, gpa, text, diagnostics orelse &unwanted, .{});
+    return std.zon.parse.fromSlice(SceneFile, .{
+        .gpa = gpa,
+        .arena = arena,
+        .source = text,
+        .diagnostics = diagnostics,
+    });
 }
 
 /// Leaves out what is as usual.
@@ -228,9 +229,10 @@ const Loader = struct {
         if (f.finish) |v| {
             scene.finish = .{};
             const to = &scene.finish.?;
-            inline for (@typeInfo(SceneFile.FinishValues).@"struct".fields) |field| {
-                const value = @field(v, field.name);
-                @field(to, field.name) = if (field.type == Triple) vec(value) else value;
+            const info = @typeInfo(SceneFile.FinishValues).@"struct";
+            inline for (info.field_names, info.field_types) |field_name, field_type| {
+                const value = @field(v, field_name);
+                @field(to, field_name) = if (field_type == Triple) vec(value) else value;
             }
         }
         const lights = try l.a.alloc(scene_mod.PointLight, f.point_lights.len);
@@ -393,8 +395,10 @@ const example_files: Files.Memory = .{ .entries = &.{
 } };
 
 fn loadExample(gpa: Allocator) !void {
-    const file = try parse(gpa, example, null);
-    defer std.zon.parse.free(gpa, file);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    const file = try parse(gpa, arena.allocator(), example, &diagnostics);
     const loaded = try load(gpa, file, example_files.files());
     defer loaded.deinit(gpa);
     const s = loaded.scene;
@@ -425,15 +429,16 @@ test "nothing leaks when memory runs out" {
 
 test "written scenes read back" {
     const gpa = testing.allocator;
-    const file = try parse(gpa, example, null);
-    defer std.zon.parse.free(gpa, file);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    const file = try parse(gpa, arena.allocator(), example, &diagnostics);
     var texts: [2]std.Io.Writer.Allocating = .{ .init(gpa), .init(gpa) };
     defer for (&texts) |*t| t.deinit();
     try write(&texts[0].writer, file);
-    const text = try gpa.dupeZ(u8, texts[0].written());
+    const text = try gpa.dupeSentinel(u8, texts[0].written(), 0);
     defer gpa.free(text);
-    const again = try parse(gpa, text, null);
-    defer std.zon.parse.free(gpa, again);
+    const again = try parse(gpa, arena.allocator(), text, &diagnostics);
     try write(&texts[1].writer, again);
     try testing.expectEqualStrings(texts[0].written(), texts[1].written());
     try testing.expect(std.mem.indexOf(u8, text, "glass") != null and std.mem.indexOf(u8, text, "roughness") == null);
@@ -441,12 +446,13 @@ test "written scenes read back" {
 
 test "mistakes are reported" {
     const gpa = testing.allocator;
-    var diagnostics: std.zon.parse.Diagnostics = .{};
-    defer diagnostics.deinit(gpa);
-    try testing.expectError(error.ParseZon, parse(gpa, ".{\n .camera = .{ .position = .{ 0, 0, 1 }, .fov = 3 } }", &diagnostics));
-    const message = try std.fmt.allocPrint(gpa, "{f}", .{diagnostics});
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    try testing.expectError(error.ParseZon, parse(gpa, arena.allocator(), ".{\n .camera = .{ .position = .{ 0, 0, 1 }, .fov = 3 } }", &diagnostics));
+    const message = try std.fmt.allocPrint(gpa, "{f}", .{diagnostics.fmt("scene.zon")});
     defer gpa.free(message);
-    try testing.expect(std.mem.startsWith(u8, message, "2:") and std.mem.indexOf(u8, message, "fov") != null);
+    try testing.expect(std.mem.indexOf(u8, message, ":2:") != null and std.mem.indexOf(u8, message, "fov") != null);
 
     const camera = ".camera = .{ .position = .{ 0, 0, 1 } }";
     inline for (.{
@@ -456,8 +462,7 @@ test "mistakes are reported" {
         .{ ".{ .shape = .{ .model = \"../x.obj\" } }", error.FileNotFound },
         .{ ".{ .shape = .{ .sphere = .{ .radius = -1 } } }", error.InvalidShape },
     }) |c| {
-        const file = try parse(gpa, ".{ " ++ camera ++ ", .objects = .{ " ++ c[0] ++ " } }", null);
-        defer std.zon.parse.free(gpa, file);
+        const file = try parse(gpa, arena.allocator(), ".{ " ++ camera ++ ", .objects = .{ " ++ c[0] ++ " } }", &diagnostics);
         try testing.expectError(c[1], load(gpa, file, example_files.files()));
     }
 }

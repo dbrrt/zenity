@@ -5,8 +5,9 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Vec3 = @import("math.zig").Vec3;
-const Quat = @import("math.zig").Quat;
+const math = @import("math.zig");
+const Vec3 = math.Vec3;
+const Quat = math.Quat;
 const scene = @import("scene.zig");
 const triangulate = @import("triangulate.zig");
 const Mesh = scene.Mesh;
@@ -420,8 +421,8 @@ fn expectClosed(mesh: Mesh) !void {
     var edges: std.AutoHashMapUnmanaged([6]u32, i32) = .empty;
     defer edges.deinit(testing.allocator);
     for (mesh.triangles) |t| for (0..3) |i| {
-        const a: [3]u32 = @bitCast(mesh.vertices[t[i]].position.add(.zero));
-        const b: [3]u32 = @bitCast(mesh.vertices[t[(i + 1) % 3]].position.add(.zero));
+        const a: [3]u32 = math.sameBytes([3]u32, mesh.vertices[t[i]].position.add(.zero));
+        const b: [3]u32 = math.sameBytes([3]u32, mesh.vertices[t[(i + 1) % 3]].position.add(.zero));
         (try edges.getOrPutValue(testing.allocator, a ++ b, 0)).value_ptr.* += 1;
         (try edges.getOrPutValue(testing.allocator, b ++ a, 0)).value_ptr.* -= 1;
     };

@@ -67,10 +67,10 @@ pub const Face = struct {
         for (0..try data.get(u16, start + 4)) |i| {
             const entry = start + 12 + i * 16;
             const name = try data.get(u32, entry);
-            inline for (std.meta.fields(Tables)) |field| if (name == comptime tag(field.name[0..4])) {
+            inline for (@typeInfo(Tables).@"struct".field_names) |field_name| if (name == comptime tag(field_name[0..4])) {
                 const table: Table = .{ .start = try data.get(u32, entry + 8), .len = try data.get(u32, entry + 12) };
                 if (table.start > bytes.len or table.len > bytes.len - table.start) return error.InvalidFont;
-                @field(tables, field.name) = table;
+                @field(tables, field_name) = table;
             };
         }
         const head = (tables.head orelse return error.InvalidFont).start;
@@ -358,8 +358,8 @@ pub const test_font = struct {
     const tables = [_]Table{
         .{ .name = "cmap", .bytes = be(.{ 0, 1, 3, 1, 0, 12 }) ++ be(.{ 4, 40, 0, 6, 0, 0, 0, 'A', 'o', 0xffff, 0, 'A', 'o', 0xffff, 2 - 'A', 1 - 'o', 1, 0, 0, 0 }) },
         .{ .name = "glyf", .bytes = box ++ round ++ composite },
-        .{ .name = "head", .bytes = be(.{ 1, 0, 0, 0, 0, 0, 0, 0, 0, 1000 }) ++ [1]u8{0} ** 34 },
-        .{ .name = "hhea", .bytes = be(.{ 1, 0, 800, -200, 90 }) ++ [1]u8{0} ** 24 ++ be(.{2}) },
+        .{ .name = "head", .bytes = be(.{ 1, 0, 0, 0, 0, 0, 0, 0, 0, 1000 }) ++ @as([34]u8, @splat(0)) },
+        .{ .name = "hhea", .bytes = be(.{ 1, 0, 800, -200, 90 }) ++ @as([24]u8, @splat(0)) ++ be(.{2}) },
         .{ .name = "hmtx", .bytes = be(.{ 500, 0, 600, 0, 0, 0 }) },
         .{ .name = "kern", .bytes = be(.{ 0, 1, 0, 20, 1, 1, 0, 0, 0, 2, 1, -50 }) },
         .{ .name = "loca", .bytes = be(.{ 0, box.len / 2, (box.len + round.len) / 2, (box.len + round.len + composite.len) / 2, (box.len + round.len + composite.len) / 2 }) },
@@ -373,7 +373,7 @@ pub const test_font = struct {
         for (tables) |t| {
             const start: u32 = 12 + tables.len * 16 + body.len;
             directory = directory ++ t.name ++ be(.{ 0, 0, start, @as(u32, t.bytes.len) });
-            body = body ++ t.bytes ++ [1]u8{0} ** ((4 - t.bytes.len % 4) % 4);
+            body = body ++ t.bytes ++ @as([(4 - t.bytes.len % 4) % 4]u8, @splat(0));
         }
         break :blk directory ++ body;
     };

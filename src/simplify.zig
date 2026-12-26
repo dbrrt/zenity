@@ -3,7 +3,8 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Vec3 = @import("math.zig").Vec3;
+const math = @import("math.zig");
+const Vec3 = math.Vec3;
 const scene = @import("scene.zig");
 const Mesh = scene.Mesh;
 
@@ -195,7 +196,7 @@ pub fn simplify(gpa: Allocator, mesh: Mesh, options: Options) (Allocator.Error |
     try places.ensureTotalCapacity(arena, @intCast(n));
     for (s.place, mesh.vertices, 0..) |*p, v, i| {
         // Adding zero turns -0 into 0.
-        const entry = places.getOrPutAssumeCapacity(@bitCast(v.position.add(.zero)));
+        const entry = places.getOrPutAssumeCapacity(math.sameBytes([3]u32, v.position.add(.zero)));
         if (!entry.found_existing) entry.value_ptr.* = @intCast(i);
         p.* = entry.value_ptr.*;
     }
@@ -323,8 +324,8 @@ fn countOpenEdges(mesh: Mesh) !usize {
     var edges: std.AutoHashMapUnmanaged([6]u32, i32) = .empty;
     defer edges.deinit(testing.allocator);
     for (mesh.triangles) |t| for (0..3) |i| {
-        const a: [3]u32 = @bitCast(mesh.vertices[t[i]].position.add(.zero));
-        const b: [3]u32 = @bitCast(mesh.vertices[t[(i + 1) % 3]].position.add(.zero));
+        const a: [3]u32 = math.sameBytes([3]u32, mesh.vertices[t[i]].position.add(.zero));
+        const b: [3]u32 = math.sameBytes([3]u32, mesh.vertices[t[(i + 1) % 3]].position.add(.zero));
         (try edges.getOrPutValue(testing.allocator, a ++ b, 0)).value_ptr.* += 1;
         (try edges.getOrPutValue(testing.allocator, b ++ a, 0)).value_ptr.* -= 1;
     };

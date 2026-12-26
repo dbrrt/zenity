@@ -313,11 +313,11 @@ fn toPoint(v: Vec3) Vec4 {
 const Varyings = @Vector(@sizeOf(Surface) / 4, f32);
 
 fn toVaryings(s: Surface) Varyings {
-    return @as([@sizeOf(Surface) / 4]f32, @bitCast(s));
+    return math.sameBytes([@sizeOf(Surface) / 4]f32, s);
 }
 
 fn toSurface(v: Varyings) Surface {
-    return @bitCast(@as([@sizeOf(Surface) / 4]f32, v));
+    return math.sameBytes(Surface, @as([@sizeOf(Surface) / 4]f32, v));
 }
 
 fn splat(v: f32) Varyings {
@@ -421,7 +421,7 @@ fn drawLine(target: Target, lighting: shading.Lighting, view_proj: Mat4, line: s
 
 fn unorm(c: [4]u8) Vec4 {
     const v = @as(@Vector(4, f32), @floatFromInt(@as(@Vector(4, u8), c))) / @as(@Vector(4, f32), @splat(255));
-    return @bitCast(@as([4]f32, v));
+    return math.sameBytes(Vec4, @as([4]f32, v));
 }
 
 /// Each of the six planes can add one vertex to a triangle.

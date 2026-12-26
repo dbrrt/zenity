@@ -35,7 +35,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var out_buffer: [4096]u8 = undefined;
     var in: std.Io.File.Reader = .initStreaming(.stdin(), io, &in_buffer);
     var out: std.Io.File.Writer = .initStreaming(.stdout(), io, &out_buffer);
-    var server: std.zig.Server = try .init(.{ .in = &in.interface, .out = &out.interface, .zig_version = builtin.zig_version_string });
+    var server: std.zig.Server = .{ .in = &in.interface, .out = &out.interface };
+    try server.serveStringMessage(.zig_version, builtin.zig_version_string);
     while (true) switch ((try server.receiveMessage()).tag) {
         .exit => std.process.exit(0),
         .query_test_metadata => try sendNames(&server),
@@ -76,7 +77,10 @@ fn sendNames(server: *std.zig.Server) !void {
 
 fn run(init: std.process.Init.Minimal, one: std.builtin.TestFn) struct { Status, usize } {
     testing.environ = init.environ;
-    testing.allocator_instance = .{};
+    testing.allocator_instance = .init(std.heap.page_allocator, .{
+        .canary = 0xc3a701ba,
+        .check_write_after_free = true,
+    });
     testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = init.environ });
     logged_errors = 0;
     const status: Status = if (one.func()) |_| .pass else |err| switch (err) {
@@ -87,12 +91,11 @@ fn run(init: std.process.Init.Minimal, one: std.builtin.TestFn) struct { Status,
         },
     };
     testing.io_instance.deinit();
-    const leaks = testing.allocator_instance.detectLeaks();
-    testing.allocator_instance.deinitWithoutLeakChecks();
+    const leaks = testing.allocator_instance.deinit();
     return .{ status, leaks };
 }
 
 fn log(comptime level: std.log.Level, comptime scope: @EnumLiteral(), comptime format: []const u8, args: anytype) void {
     if (level == .err) logged_errors +|= 1;
-    if (@intFromEnum(level) <= @intFromEnum(testing.log_level)) std.debug.print("[" ++ @tagName(scope) ++ "] (" ++ @tagName(level) ++ "): " ++ format ++ "\n", args);
+    if (@backingInt(level) <= @backingInt(testing.log_level)) std.debug.print("[" ++ @tagName(scope) ++ "] (" ++ @tagName(level) ++ "): " ++ format ++ "\n", args);
 }

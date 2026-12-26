@@ -179,22 +179,22 @@ test "pictures in each form" {
         // From the bottom, with rows of a multiple of four bytes.
         .{ 2, 24, 0, "", "\x00\x00\xff\x00\x00\x00\x00\x00" ++ "\x00\xff\x00\x00\x00\xff\x00\x00", &.{ green, red, red, black } },
         .{ -2, 24, 0, "", "\x00\x00\xff\x00\x00\x00\x00\x00" ++ "\x00\xff\x00\x00\x00\xff\x00\x00", &.{ red, black, green, red } },
-        .{ -2, 8, 0, colors ++ "\x00" ** (253 * 4), "\x01\x02\x00\x00" ++ "\x00\x01\x00\x00", &.{ red, green, black, red } },
-        .{ -2, 4, 0, colors ++ "\x00" ** (13 * 4), "\x12\x00\x00\x00" ++ "\x01\x00\x00\x00", &.{ red, green, black, red } },
+        .{ -2, 8, 0, colors ++ @as([253 * 4]u8, @splat(0)), "\x01\x02\x00\x00" ++ "\x00\x01\x00\x00", &.{ red, green, black, red } },
+        .{ -2, 4, 0, colors ++ @as([13 * 4]u8, @splat(0)), "\x12\x00\x00\x00" ++ "\x01\x00\x00\x00", &.{ red, green, black, red } },
         .{ -2, 1, 0, colors[0..8], "\x40\x00\x00\x00" ++ "\x80\x00\x00\x00", &.{ black, red, red, black } },
         .{ -1, 16, 0, "", "\x00\x7c\xe0\x03", &.{ red, green } },
         .{ -1, 16, 3, "\x00\xf8\x00\x00" ++ "\xe0\x07\x00\x00" ++ "\x1f\x00\x00\x00", "\x00\xf8\xe0\x07", &.{ red, green } },
         .{ -1, 32, 0, "", "\x00\x00\xff\x07" ++ "\x00\xff\x00\x00", &.{ red, green } },
         // Two pixels of a run, the end of the row, then plain ones.
-        .{ 2, 8, 1, colors ++ "\x00" ** (253 * 4), "\x02\x01\x00\x00" ++ "\x01\x02\x01\x01" ++ "\x00\x01", &.{ green, red, red, red } },
-        .{ 1, 4, 2, colors ++ "\x00" ** (13 * 4), "\x02\x12\x00\x01", &.{ red, green } },
+        .{ 2, 8, 1, colors ++ @as([253 * 4]u8, @splat(0)), "\x02\x01\x00\x00" ++ "\x01\x02\x01\x01" ++ "\x00\x01", &.{ green, red, red, red } },
+        .{ 1, 4, 2, colors ++ @as([13 * 4]u8, @splat(0)), "\x02\x12\x00\x01", &.{ red, green } },
     };
     for (cases) |c| {
         const file = try build(gpa, 2, c[0], c[1], c[2], c[3], c[4]);
         defer gpa.free(file);
         try expectPixels(file, c[5]);
     }
-    const jump = try build(gpa, 4, 1, 8, 1, colors ++ "\x00" ** (253 * 4), "\x00\x03\x01\x02\x01\x00" ++ "\x00\x02\x05\x00" ++ "\x00\x01");
+    const jump = try build(gpa, 4, 1, 8, 1, colors ++ @as([253 * 4]u8, @splat(0)), "\x00\x03\x01\x02\x01\x00" ++ "\x00\x02\x05\x00" ++ "\x00\x01");
     defer gpa.free(jump);
     try expectPixels(jump, &.{ red, green, red, black });
 }

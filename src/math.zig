@@ -2,6 +2,12 @@
 
 const std = @import("std");
 
+/// The same bytes as another type of the same size. `@bitCast` no longer takes `extern` values.
+pub fn sameBytes(comptime To: type, value: anytype) To {
+    comptime if (@sizeOf(To) != @sizeOf(@TypeOf(value))) @compileError("sizes differ");
+    return @as(*align(1) const To, @ptrCast(&value)).*;
+}
+
 pub const Vec3 = extern struct {
     x: f32,
     y: f32,
@@ -164,18 +170,18 @@ pub const Mat4 = extern struct {
     }
 
     pub fn transpose(m: Mat4) Mat4 {
-        const a: [4][4]f32 = @bitCast(m);
+        const a: [4][4]f32 = sameBytes([4][4]f32, m);
         var out: [4][4]f32 = undefined;
         for (&out, 0..) |*col, i| for (col, 0..) |*v, j| {
             v.* = a[j][i];
         };
-        return @bitCast(out);
+        return sameBytes(Mat4, out);
     }
 
     /// Null if the matrix flattens space and so cannot be undone.
     pub fn inverse(m: Mat4) ?Mat4 {
         // f64 keeps perspective matrices, whose entries differ widely in size, accurate.
-        const f: [4][4]f32 = @bitCast(m);
+        const f: [4][4]f32 = sameBytes([4][4]f32, m);
         var a: [4][4]f64 = undefined;
         for (&a, f) |*to, from| for (to, from) |*t, v| {
             t.* = v;
@@ -225,7 +231,7 @@ pub const Mat4 = extern struct {
         for (&out, adjugate) |*to, from| for (to, from) |*t, v| {
             t.* = @floatCast(v / det);
         };
-        const result: Mat4 = @bitCast(out);
+        const result: Mat4 = sameBytes(Mat4, out);
         return if (result.isFinite()) result else null;
     }
 
@@ -497,8 +503,8 @@ test "orthographic maps the edges of its box to the edges of the view" {
 }
 
 fn expectMat4(expected: Mat4, actual: Mat4, tolerance: f32) !void {
-    const e: [16]f32 = @bitCast(expected);
-    const a: [16]f32 = @bitCast(actual);
+    const e: [16]f32 = sameBytes([16]f32, expected);
+    const a: [16]f32 = sameBytes([16]f32, actual);
     for (e, a) |x, y| try std.testing.expectApproxEqAbs(x, y, tolerance);
 }
 
