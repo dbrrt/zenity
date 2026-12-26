@@ -138,7 +138,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 113 | Shadow cascades for large outdoor scenes | yes |
 | 114 | Shadows that get softer with distance | yes |
 | 115 | Rectangular area lights | yes |
-| 116 | Pictures projected by spot lights | |
+| 116 | Pictures projected by spot lights | yes |
 | 117 | Hundreds of lights, sorted into parts of the view | |
 | 118 | Procedural sky with sun and time of day | yes |
 | 119 | Fog that thins with height and glows around lights | |

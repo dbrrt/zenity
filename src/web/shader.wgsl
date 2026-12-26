@@ -54,12 +54,24 @@ struct PointLight {
     cone_offset: f32,
     // Negative without a shadow.
     shadow: i32,
+    // Negative without a picture.
+    picture: i32,
+    picture_right: vec3f,
+    picture_up: vec3f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_maps: texture_depth_2d_array;
 @group(0) @binding(2) var environment_sampler: sampler;
 @group(0) @binding(3) var environment: texture_2d<f32>;
+@group(0) @binding(4) var picture_sampler_0: sampler;
+@group(0) @binding(5) var picture_0: texture_2d<f32>;
+@group(0) @binding(6) var picture_sampler_1: sampler;
+@group(0) @binding(7) var picture_1: texture_2d<f32>;
+@group(0) @binding(8) var picture_sampler_2: sampler;
+@group(0) @binding(9) var picture_2: texture_2d<f32>;
+@group(0) @binding(10) var picture_sampler_3: sampler;
+@group(0) @binding(11) var picture_3: texture_2d<f32>;
 // While drawing a shadow, the light's view.
 @group(0) @binding(0) var<uniform> shadow: Shadow;
 
@@ -103,6 +115,7 @@ override POINT_LIGHTS = true;
 override POINT_SHADOWS = true;
 override WIDE_LIGHTS = true;
 override AREA_LIGHTS = true;
+override LIGHT_PICTURES = true;
 
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var color_sampler: sampler;
@@ -223,6 +236,19 @@ fn ambient_specular(b: Brdf) -> vec3f {
     let r = b.roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
     let a004 = min(r.x * r.x, exp2(-9.28 * b.n_dot_v)) * r.x + r.y;
     return b.specular * (-1.04 * a004 + r.z) + b.grazing * (1.04 * a004 + r.w);
+}
+
+// See Cone.tint in scene.zig.
+fn light_picture(l: PointLight, d: vec3f) -> vec3f {
+    let ahead = max(dot(d, l.cone_direction), 1e-6);
+    let uv = vec2f(0.5 + dot(d, l.picture_right) / ahead, 0.5 - dot(d, l.picture_up) / ahead);
+    switch l.picture {
+        case 0: { return textureSampleLevel(picture_0, picture_sampler_0, uv, 0.0).rgb; }
+        case 1: { return textureSampleLevel(picture_1, picture_sampler_1, uv, 0.0).rgb; }
+        case 2: { return textureSampleLevel(picture_2, picture_sampler_2, uv, 0.0).rgb; }
+        case 3: { return textureSampleLevel(picture_3, picture_sampler_3, uv, 0.0).rgb; }
+        default: { return vec3f(1.0); }
+    }
 }
 
 // See area.zig for these.
@@ -740,7 +766,11 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
             }
         }
         let cone = saturate(dot(l.cone_direction, -to_light) * l.cone_scale + l.cone_offset);
-        light += reflect_light(brdf, to_light) * l.color * (window / d2 * cone * cone * visible);
+        var color = l.color;
+        if (LIGHT_PICTURES) {
+            color *= light_picture(l, -to_light);
+        }
+        light += reflect_light(brdf, to_light) * color * (window / d2 * cone * cone * visible);
     }
     for (var i = 0u; AREA_LIGHTS && i < frame.area_light_count; i++) {
         light += reflect_area(brdf, in.world, i);

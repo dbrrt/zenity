@@ -52,14 +52,20 @@ pub const Uniforms = extern struct {
         cone_offset: f32,
         /// Index in `shadows`, or -1 without a shadow.
         shadow: i32,
-        padding: [3]u32 = @splat(0),
+        /// Index in `Scene.lightPictures`, or -1 without a picture.
+        picture: i32 = -1,
+        padding: [2]u32 = @splat(0),
+        /// `Cone.pictureAxes`.
+        picture_right: math.Vec4,
+        picture_up: math.Vec4,
     };
 
     /// Matches `AreaLight` in shader.wgsl.
     pub const AreaLight = extern struct { corners: [4]math.Vec4, color: math.Vec4 };
 
     /// `scene` must have passed `validateLighting`.
-    pub fn init(scene: Scene, aspect: f32, list: shadows.List) error{InvalidCamera}!Uniforms {
+    pub fn init(scene: Scene, aspect: f32, list: shadows.List) error{ InvalidCamera, TooManyLights }!Uniforms {
+        const pictures = try scene.lightPictures();
         const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
         var point_lights = std.mem.zeroes([Scene.max_point_lights]PointLight);
         for (point_lights[0..scene.point_lights.len], scene.point_lights, 0..) |*to, from, i| {
@@ -72,6 +78,14 @@ pub const Uniforms = extern struct {
                 .cone_direction = if (from.cone) |c| c.direction.normalize() else .zero,
                 .cone_offset = cone[1],
                 .shadow = if (list.of_point_light[i]) |s| s else -1,
+                .picture_right = pad(.zero),
+                .picture_up = pad(.zero),
+            };
+            if (from.cone) |c| if (c.picture) |t| {
+                to.picture = @intCast(std.mem.indexOfScalar(?*const @import("Texture.zig"), &pictures, t).?);
+                const right, const up = c.pictureAxes();
+                to.picture_right = pad(right);
+                to.picture_up = pad(up);
             };
         }
         var area_lights = std.mem.zeroes([Scene.max_area_lights]AreaLight);
@@ -252,6 +266,7 @@ pub const Traits = struct {
     /// Whether a light with shadows has a size.
     WIDE_LIGHTS: bool = false,
     AREA_LIGHTS: bool = false,
+    LIGHT_PICTURES: bool = false,
 
     /// Only what the scene decides.
     pub fn ofScene(scene: Scene) Traits {
@@ -267,6 +282,7 @@ pub const Traits = struct {
             const shadow = if (l.cone) |c| c.casts_shadow else l.casts_shadow;
             t.WIDE_LIGHTS = t.WIDE_LIGHTS or (shadow and l.radius > 0);
             t.POINT_SHADOWS = t.POINT_SHADOWS or shadow;
+            if (l.cone) |c| t.LIGHT_PICTURES = t.LIGHT_PICTURES or c.picture != null;
         }
         return t;
     }
@@ -384,7 +400,7 @@ test "shader variants depend on what matters, and name constants that exist" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try std.json.Stringify.value(leaf, .{}, &out.writer);
-    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1,\"WIDE_LIGHTS\":0,\"AREA_LIGHTS\":0}", out.written());
+    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1,\"WIDE_LIGHTS\":0,\"AREA_LIGHTS\":0,\"LIGHT_PICTURES\":0}", out.written());
     const shader = @embedFile("web/shader.wgsl");
     inline for (@typeInfo(Traits).@"struct".fields) |field| {
         try testing.expect(std.mem.indexOf(u8, shader, "\noverride " ++ field.name ++ " = ") != null);

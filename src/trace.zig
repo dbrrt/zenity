@@ -659,9 +659,9 @@ const World = struct {
             const frame: Frame = .init(offset.normalize());
             const radius = if (l.radius > 0) l.radius else w.options.light_radius;
             const to = offset.add(frame.x.scale(r[0] * radius)).add(frame.y.scale(r[1] * radius));
-            const cone = if (l.cone) |c| c.strength(frame.z.negate()) else 1;
-            const strength = shading.falloff(l, offset.length()) * cone * @as(f32, @floatFromInt(count));
-            sum = sum.add(w.arriving(p, b, to.normalize(), to.length(), true, l.color.scale(strength)));
+            const cone = if (l.cone) |c| c.tint(frame.z.negate()) else Vec3.one;
+            const strength = shading.falloff(l, offset.length()) * @as(f32, @floatFromInt(count));
+            sum = sum.add(w.arriving(p, b, to.normalize(), to.length(), true, l.color.mul(cone).scale(strength)));
         }
         const areas = w.scene.area_lights;
         if (areas.len > 0) {

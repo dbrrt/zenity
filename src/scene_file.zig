@@ -72,7 +72,7 @@ pub const SceneFile = struct {
         range: ?f32 = null,
         radius: f32 = 0,
         casts_shadow: bool = false,
-        cone: ?struct { direction: Triple, inner_angle: f32 = 0, outer_angle: f32 = 45, casts_shadow: bool = false } = null,
+        cone: ?struct { direction: Triple, inner_angle: f32 = 0, outer_angle: f32 = 45, casts_shadow: bool = false, picture: ?[]const u8 = null, picture_up: Triple = .{ 0, 1, 0 } } = null,
     };
 
     pub const AreaLight = struct { position: Triple, rotation: Triple = .{ 0, 0, 0 }, size: [2]f32 = .{ 1, 1 }, color: Triple = .{ 1, 1, 1 } };
@@ -233,6 +233,7 @@ const Loader = struct {
             }
         }
         const lights = try l.a.alloc(scene_mod.PointLight, f.point_lights.len);
+        var pictures: TextureCache = .{ .gpa = l.a, .temp = l.temp, .files = l.files, .missing = .fail };
         for (lights, f.point_lights) |*to, v| to.* = .{
             .position = vec(v.position),
             .color = vec(v.color),
@@ -244,6 +245,8 @@ const Loader = struct {
                 .inner_angle = radians(k.inner_angle),
                 .outer_angle = radians(k.outer_angle),
                 .casts_shadow = k.casts_shadow,
+                .picture = if (k.picture) |name| try pictures.file(name, .{ .encoding = .srgb }) else null,
+                .picture_up = vec(k.picture_up),
             } else null,
         };
         scene.point_lights = lights;

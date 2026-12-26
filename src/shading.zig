@@ -161,9 +161,9 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     for (lighting.point_lights, lighting.shadow_of_point_light[0..lighting.point_lights.len]) |l, shadow| {
         const offset = l.position.sub(s.position);
         const to_light = offset.normalize();
-        const cone = if (l.cone) |c| c.strength(to_light.negate()) else 1;
+        const cone = if (l.cone) |c| c.tint(to_light.negate()) else Vec3.one;
         const visible = if (shadow) |i| lighting.shadows[if (l.cone == null) i + shadows.faceOf(offset.negate()) else i].visibility(s.position, normal, footprint.face) else 1;
-        light = light.add(brdf.reflect(to_light).mul(l.color).scale(falloff(l, offset.length()) * cone * visible));
+        light = light.add(brdf.reflect(to_light).mul(l.color).mul(cone).scale(falloff(l, offset.length()) * visible));
     }
     for (lighting.area_lights) |l| light = light.add(area.reflect(brdf, s.position, l));
     return finish(lighting, material, s, light.add(emissive), alpha);

@@ -393,8 +393,33 @@ pub const PointLight = struct {
         outer_angle: f32 = std.math.pi / 4.0,
         /// Makes objects cast shadows. Blended objects never do.
         casts_shadow: bool = false,
+        /// Colours the light, like a slide in a projector. Fills the square around the cone, whose outer angle must
+        /// then be below 1.5. A scene can have up to `Scene.max_light_pictures` different ones.
+        picture: ?*const Texture = null,
+        /// Which way is up in the picture.
+        picture_up: Vec3 = .init(0, 1, 0),
 
-        /// How much of the light goes in direction `d`, of length 1.
+        /// The light that goes in direction `d`, of length 1, for each part that leaves the lamp.
+        pub fn tint(c: Cone, d: Vec3) Vec3 {
+            const share = c.strength(d);
+            const t = c.picture orelse return .splat(share);
+            if (share == 0) return .zero;
+            const right, const up = c.pictureAxes();
+            const ahead = d.dot(c.direction.normalize());
+            const color = t.sample(0.5 + d.dot(right) / ahead, 0.5 - d.dot(up) / ahead, 0);
+            return color.xyz().scale(share);
+        }
+
+        /// How the place in the picture changes, right and up, for a direction that is 1 long straight ahead.
+        pub fn pictureAxes(c: Cone) [2]Vec3 {
+            const forward = c.direction.normalize();
+            const sideways = forward.cross(c.picture_up.normalize());
+            const right = if (sideways.length() > 1e-3) sideways.normalize() else forward.perpendicular();
+            const size = 0.5 / @tan(c.outer_angle);
+            return .{ right.scale(size), right.cross(forward).scale(size) };
+        }
+
+        /// How much of the light goes in direction `d`, of length 1, without the picture.
         pub fn strength(c: Cone, d: Vec3) f32 {
             const scale, const offset = c.scaleAndOffset();
             const t = std.math.clamp(c.direction.normalize().dot(d) * scale + offset, 0, 1);
@@ -409,13 +434,17 @@ pub const PointLight = struct {
         }
     };
 
-    pub fn validate(l: PointLight) error{ InvalidColor, InvalidLight }!void {
+    pub fn validate(l: PointLight) error{ InvalidColor, InvalidLight, InvalidTexture }!void {
         if (!l.position.isFinite() or !(l.range > 0)) return error.InvalidLight;
         if (!(l.radius >= 0 and std.math.isFinite(l.radius))) return error.InvalidLight;
         if (l.cone) |c| {
             if (!c.direction.isFinite() or c.direction.maxAbs() == 0) return error.InvalidLight;
             const angles_ok = c.inner_angle >= 0 and c.inner_angle <= c.outer_angle and c.outer_angle <= std.math.pi / 2.0;
             if (!angles_ok) return error.InvalidLight;
+            if (c.picture) |t| {
+                if (!(c.outer_angle > 0 and c.outer_angle < 1.5) or !c.picture_up.isFinite()) return error.InvalidLight;
+                try t.validate();
+            }
         }
         try validateColor(l.color);
     }
@@ -501,6 +530,7 @@ pub const Surroundings = struct {
 pub const Scene = struct {
     pub const max_point_lights = 32;
     pub const max_area_lights = 8;
+    pub const max_light_pictures = 4;
     pub const max_spot_shadows = 4;
     /// Of lights without a cone.
     pub const max_round_shadows = 2;
@@ -535,8 +565,20 @@ pub const Scene = struct {
     /// Drawn over everything, in order. Not affected by light, fog or the finish.
     overlay: []const Rect = &.{},
 
+    /// The different pictures of spot lights, from the first on.
+    pub fn lightPictures(scene: Scene) error{TooManyLights}![max_light_pictures]?*const Texture {
+        var out: [max_light_pictures]?*const Texture = @splat(null);
+        for (scene.point_lights) |l| if (l.cone) |c| if (c.picture) |t| {
+            for (&out) |*o| {
+                if (o.* == null) o.* = t;
+                if (o.* == t) break;
+            } else return error.TooManyLights;
+        };
+        return out;
+    }
+
     /// Checks everything except the camera and the instances.
-    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidEnvironment, InvalidFinish, InvalidFog, InvalidLight, InvalidLine, InvalidShadow, TooManyLights }!void {
+    pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidEnvironment, InvalidFinish, InvalidFog, InvalidLight, InvalidLine, InvalidShadow, InvalidTexture, TooManyLights }!void {
         if (scene.finish) |f| try f.validate();
         for (scene.lines) |l| try l.validate();
         if (scene.surroundings) |s| {
@@ -550,6 +592,7 @@ pub const Scene = struct {
             try l.validate();
             if (l.cone) |c| spot_shadows += @intFromBool(c.casts_shadow) else round_shadows += @intFromBool(l.casts_shadow);
         }
+        _ = try scene.lightPictures();
         if (spot_shadows > max_spot_shadows or round_shadows > max_round_shadows) return error.TooManyLights;
         try validateColor(scene.ambient);
         if (scene.ambient_ground) |c| try validateColor(c);

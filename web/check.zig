@@ -217,6 +217,11 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .position = .init(-0.6, 0.8, 1), .color = .init(1, 0.2, 0.1) },
         .{ .position = .init(1.8, 1.5, 0.5), .color = .init(0.2, 0.5, 2), .range = 2.5 },
     } } },
+    .{ .name = "light pictures", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &.{
+        .{ .position = .init(-1, 3, 1), .color = .init(9, 9, 9), .cone = .{ .direction = .init(0.1, -1, -0.2), .inner_angle = 0.4, .outer_angle = 0.5, .picture = &small_texture } },
+        .{ .position = .init(1.8, 2, 1.5), .color = .init(6, 6, 6), .cone = .{ .direction = .init(-1, -1.2, -1), .picture = &nearest_texture, .picture_up = .init(1, 1, 0) } },
+        .{ .position = .init(0, 1, 3), .color = .init(3, 3, 3), .cone = .{ .direction = .init(0, -0.2, -1), .outer_angle = 0.3, .picture = &small_texture } },
+    } } },
     .{ .name = "area lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .area_lights = &area_lights } },
     .{ .name = "area lights on metal", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &physical_spheres, .area_lights = &area_lights } },
     .{ .name = "spot lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &.{
@@ -522,7 +527,7 @@ const App = struct {
         try renderer.addEnvironment(&surroundings);
         try renderer.addMesh(&colored_plane);
         try renderer.addTexture(&linear_texture);
-        renderer.removeTexture(&linear_texture);
+        try renderer.removeTexture(&linear_texture);
         var large: [128 * 64][4]u8 = undefined;
         for (&large, 0..) |*p, i| p.* = pattern_pixels[(i / 128 / 8) * 16 + i % 128 / 8];
         small_texture = try (zenity.Texture{ .width = 128, .height = 64, .pixels = &large }).withMipmaps(gpa);

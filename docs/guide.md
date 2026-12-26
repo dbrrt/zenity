@@ -47,6 +47,7 @@ draws the moment. [src/window.zig](../src/window.zig) does the same in a window,
 | keep a tree of objects | `Graph` |
 | light a scene with a panorama | `hdr`, `Environment`, `Scene.surroundings` |
 | light it by windows and lamps with an area | `Scene.area_lights` |
+| project a picture with a spot light | `PointLight.Cone.picture` |
 | light it by the sun and sky at some time of day | `sky` |
 | make shadows softer further from what casts them | `DirectionalLight.angle`, `PointLight.radius` |
 | make it look like a photo | `Scene.finish`, `trace` |

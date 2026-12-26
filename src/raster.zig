@@ -34,7 +34,7 @@ pub const RenderError = error{
     /// The area or the map has an unusable size.
     InvalidShadow,
     /// More than `Scene.max_point_lights` or `Scene.max_area_lights`, or too many with shadows: see
-    /// `Scene.max_spot_shadows` and `Scene.max_round_shadows`.
+    /// `Scene.max_spot_shadows` and `Scene.max_round_shadows`. Or more than `Scene.max_light_pictures`.
     TooManyLights,
     /// A colour is negative or not finite.
     InvalidColor,
@@ -1130,6 +1130,30 @@ test "cascades sharpen shadows near the camera, without seams" {
     var plain = try renderTest(80, scene);
     defer plain.deinit(gpa);
     try testing.expectEqualSlices(Framebuffer.Pixel, plain.pixels, fb.pixels);
+}
+
+test "spot lights project pictures the right way round" {
+    const pixels = [4][4]u8{ .{ 255, 0, 0, 255 }, .{ 0, 255, 0, 255 }, .{ 0, 0, 255, 255 }, .{ 255, 255, 255, 255 } };
+    const picture: @import("Texture.zig") = .{ .width = 2, .height = 2, .pixels = &pixels, .filter = .nearest };
+    var scene: Scene = .{
+        .camera = front_camera,
+        .ambient = .zero,
+        .point_lights = &.{.{ .position = .init(0, 0, 1), .cone = .{ .direction = .init(0, 0, -1), .inner_angle = 0.7, .outer_angle = 0.8, .picture = &picture } }},
+        .instances = &.{.{ .mesh = &square, .transform = .{ .scale = .init(4, 4, 1) } }},
+    };
+    var fb = try renderTest(64, scene);
+    defer fb.deinit(testing.allocator);
+    // Seen from the lamp, as here, it is upright: red at the top left, and white at the bottom right.
+    for ([_][2]u32{ .{ 24, 24 }, .{ 40, 24 }, .{ 24, 40 }, .{ 40, 40 } }, pixels) |at, expected| {
+        const p = fb.pixel(at[0], at[1]);
+        for (p[0..3], expected[0..3]) |a, b| try testing.expectEqual(b > 0, a > 100);
+    }
+    const all: [5]@import("Texture.zig") = @splat(picture);
+    var lights: [5]scene_mod.PointLight = @splat(scene.point_lights[0]);
+    scene.point_lights = &lights;
+    _ = try scene.lightPictures();
+    for (&lights, &all) |*l, *t| l.cone.?.picture = t;
+    try testing.expectError(error.TooManyLights, scene.lightPictures());
 }
 
 test "added light brightens what is behind, up to white, in any order, and fades in fog" {

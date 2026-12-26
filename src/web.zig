@@ -93,6 +93,8 @@ pub const Renderer = struct {
     environments: std.AutoHashMapUnmanaged(*const Environment, GpuTexture) = .empty,
     /// What `bind_group` refers to; null for a blank one.
     bound_environment: ?*const Environment = null,
+    /// `Scene.lightPictures` in `bind_group`.
+    bound_pictures: [Scene.max_light_pictures]?*const Texture = @splat(null),
     blank_environment: GpuTexture,
     environment_sampler: Handle,
     materials: std.AutoHashMapUnmanaged(?*const Material, GpuMaterial) = .empty,
@@ -295,11 +297,21 @@ pub const Renderer = struct {
             .size = @sizeOf(gpu.Uniforms),
             .usage = js.buffer_usage.uniform | js.buffer_usage.copy_dst,
         });
+        const picture = .{ .visibility = js.stage.fragment, .texture = .{ .sampleType = "float" } };
+        const picture_sampler = .{ .visibility = js.stage.fragment, .sampler = .{ .type = "filtering" } };
         const group_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
             .{ .binding = 0, .visibility = js.stage.vertex | js.stage.fragment, .buffer = .{ .type = "uniform" } },
             .{ .binding = 1, .visibility = js.stage.fragment, .texture = .{ .sampleType = "depth", .viewDimension = "2d-array" } },
             .{ .binding = 2, .visibility = js.stage.fragment, .sampler = .{ .type = "filtering" } },
             .{ .binding = 3, .visibility = js.stage.fragment, .texture = .{ .sampleType = "float" } },
+            .{ .binding = 4, .visibility = picture_sampler.visibility, .sampler = picture_sampler.sampler },
+            .{ .binding = 5, .visibility = picture.visibility, .texture = picture.texture },
+            .{ .binding = 6, .visibility = picture_sampler.visibility, .sampler = picture_sampler.sampler },
+            .{ .binding = 7, .visibility = picture.visibility, .texture = picture.texture },
+            .{ .binding = 8, .visibility = picture_sampler.visibility, .sampler = picture_sampler.sampler },
+            .{ .binding = 9, .visibility = picture.visibility, .texture = picture.texture },
+            .{ .binding = 10, .visibility = picture_sampler.visibility, .sampler = picture_sampler.sampler },
+            .{ .binding = 11, .visibility = picture.visibility, .texture = picture.texture },
         } });
         const shadow_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
             .{ .binding = 0, .visibility = js.stage.vertex, .buffer = .{ .type = "uniform" } },
@@ -425,11 +437,25 @@ pub const Renderer = struct {
     /// Makes the bindings that everything in a frame shares, after something they refer to changed.
     fn bindFrame(r: *Renderer) Allocator.Error!void {
         const environment = if (r.bound_environment) |e| r.environments.get(e).? else r.blank_environment;
+        var samplers: [Scene.max_light_pictures]Handle = undefined;
+        var views: [Scene.max_light_pictures]Handle = undefined;
+        for (r.bound_pictures, &samplers, &views) |picture, *s, *view| {
+            s.* = try r.sampler(if (picture) |t| .{ .filter = t.filter, .wrap_u = t.wrap_u, .wrap_v = t.wrap_v } else .{});
+            view.* = if (picture) |t| r.textures.getPtr(t).?.view else r.blank.view;
+        }
         const group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.frame_layout, .entries = .{
             .{ .binding = 0, .resource = .{ .buffer = r.uniforms } },
             .{ .binding = 1, .resource = r.shadow_maps.view },
             .{ .binding = 2, .resource = r.environment_sampler },
             .{ .binding = 3, .resource = environment.view },
+            .{ .binding = 4, .resource = samplers[0] },
+            .{ .binding = 5, .resource = views[0] },
+            .{ .binding = 6, .resource = samplers[1] },
+            .{ .binding = 7, .resource = views[1] },
+            .{ .binding = 8, .resource = samplers[2] },
+            .{ .binding = 9, .resource = views[2] },
+            .{ .binding = 10, .resource = samplers[3] },
+            .{ .binding = 11, .resource = views[3] },
         } });
         if (r.bind_group != .none) js.release(r.bind_group);
         r.bind_group = group;
@@ -615,8 +641,13 @@ pub const Renderer = struct {
     }
 
     /// Releases a texture's GPU memory. Does nothing if it was not added.
-    pub fn removeTexture(r: *Renderer, texture: *const Texture) void {
-        const entry = r.textures.fetchRemove(texture) orelse return;
+    pub fn removeTexture(r: *Renderer, texture: *const Texture) Allocator.Error!void {
+        if (!r.textures.contains(texture)) return;
+        if (std.mem.indexOfScalar(?*const Texture, &r.bound_pictures, texture) != null) {
+            r.bound_pictures = @splat(null);
+            try r.bindFrame();
+        }
+        const entry = r.textures.fetchRemove(texture).?;
         // Materials would otherwise keep referring to it.
         var it = r.materials.iterator();
         while (it.next()) |material| inline for (gpu.MaterialUniforms.slots) |name| {
@@ -1006,6 +1037,8 @@ pub const Renderer = struct {
             try rect.validate();
             if (rect.texture) |t| if (!r.textures.contains(t)) return error.UnknownTexture;
         }
+        const pictures = try scene.lightPictures();
+        for (pictures) |picture| if (picture) |t| if (!r.textures.contains(t)) return error.UnknownTexture;
         if (scene.surroundings) |s| if (!r.environments.contains(s.map)) return error.UnknownEnvironment;
         for (batches) |batch| {
             for (batch.runs) |b| {
@@ -1027,6 +1060,10 @@ pub const Renderer = struct {
         try r.resize(frame.width, frame.height, if (scene.antialias) 4 else 1, scene.finish);
         if (list.len > 0) try r.resizeShadowMaps(scene.shadow_map_size, list.len);
 
+        if (!std.meta.eql(pictures, r.bound_pictures)) {
+            r.bound_pictures = pictures;
+            try r.bindFrame();
+        }
         if (scene.surroundings) |s| {
             if (r.bound_environment != s.map) {
                 r.bound_environment = s.map;
