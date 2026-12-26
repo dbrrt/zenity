@@ -120,3 +120,117 @@ A wave may change the API of an earlier one until version 1.0.
 | 098 | Scene files | yes |
 | 099 | Fuzzing of every decoder | yes |
 | 100 | New benchmark run, documentation, version 0.1.0 | yes |
+| **Loose ends** | | |
+| 101 | Occlusion textures, also from glTF | |
+| 102 | JPEG orientation tags | |
+| 103 | Sparse accessors in glTF | |
+| 104 | TGA, BMP and QOI images | |
+| 105 | Specular strength and index of refraction, also from glTF | |
+| **Speed in the browser** | | |
+| 106 | Smaller instances, so that less is uploaded each frame | |
+| 107 | Only changed instances are uploaded | |
+| 108 | Skinning and morphing on the GPU | |
+| 109 | Culling on the GPU | |
+| 110 | Particles on the GPU | |
+| 111 | A benchmark of large meshes, textures and shadows against three.js | |
+| **Lights and shadows** | | |
+| 112 | Shadows from point lights in every direction | |
+| 113 | Shadow cascades for large outdoor scenes | |
+| 114 | Shadows that get softer with distance | |
+| 115 | Rectangular area lights | |
+| 116 | Pictures projected by spot lights | |
+| 117 | Hundreds of lights, sorted into parts of the view | |
+| 118 | Procedural sky with sun and time of day | |
+| 119 | Fog that thins with height and glows around lights | |
+| 120 | Ambient light from probes placed in the scene | |
+| **Materials** | | |
+| 121 | Clear coat | |
+| 122 | Sheen for cloth | |
+| 123 | Glass: transmission and refraction | |
+| 124 | Thin films and anisotropic highlights | |
+| 125 | Relief from height textures | |
+| 126 | Triplanar textures for surfaces without coordinates | |
+| 127 | Decals | |
+| 128 | Water | |
+| **Picture effects** | | |
+| 129 | Ambient occlusion in screen space | |
+| 130 | Depth of field | |
+| 131 | Motion blur | |
+| 132 | Outlines around chosen objects | |
+| 133 | Exposure that adapts to the scene | |
+| 134 | Colour lookup tables | |
+| 135 | Film grain, colour fringes and lens distortion | |
+| 136 | Antialiasing over time | |
+| **Path tracing** | | |
+| 137 | A path tracer on the CPU for matt surfaces and sky light | |
+| 138 | Physical materials and glass in the path tracer | |
+| 139 | Direct sampling of lights and panoramas | |
+| 140 | Noise removal | |
+| 141 | Path tracing from the command and scene files | |
+| 142 | Lightmaps baked with the path tracer | |
+| **Geometry** | | |
+| 143 | Convex hulls and splitting of concave meshes | |
+| 144 | Cutting meshes with a plane | |
+| 145 | Union, difference and intersection of solids | |
+| 146 | Subdivision surfaces | |
+| 147 | Bevelled boxes and rounded edges | |
+| 148 | Texture coordinates for any mesh | |
+| 149 | Text as solid meshes | |
+| 150 | Even remeshing | |
+| **Text and interface** | | |
+| 151 | OpenType fonts with PostScript outlines | |
+| 152 | Kerning and ligatures from OpenType tables | |
+| 153 | Right-to-left and Arabic text | |
+| 154 | Sharp text at any size from distance fields | |
+| 155 | Layout of rows, columns and scrolling areas | |
+| 156 | Text editing with selection and clipboard | |
+| 157 | Menus, tabs, tables and colour pickers | |
+| 158 | Charts and timelines | |
+| **Animation** | | |
+| 159 | State machines for clips | |
+| 160 | Blend spaces | |
+| 161 | Motion taken from the root bone | |
+| 162 | Moving clips from one skeleton to another | |
+| 163 | Bones that swing: hair, tails and clothing | |
+| 164 | Ragdolls | |
+| **Physics** | | |
+| 165 | Cylinders, cones and bodies of several shapes | |
+| 166 | Fast bodies do not pass through thin walls | |
+| 167 | Motors, limits and springs on joints | |
+| 168 | Vehicles | |
+| 169 | Ropes and cloth | |
+| 170 | Floating in water | |
+| 171 | Breaking objects | |
+| 172 | Physics on several threads | |
+| **Worlds and games** | | |
+| 173 | A game loop with fixed steps, timers and events | |
+| 174 | Entities and components | |
+| 175 | Saving and loading the state of a world | |
+| 176 | Behaviour trees | |
+| 177 | Flocks, steering and avoiding each other | |
+| 178 | Terrain in levels of detail that load around the camera | |
+| 179 | Grass and scattered objects | |
+| 180 | Trees and plants from rules | |
+| 181 | Eroded landscapes, rivers and caves | |
+| **Sound** | | |
+| 182 | FLAC files | |
+| 183 | Ogg Vorbis files | |
+| 184 | Filters, echo and reverberation | |
+| 185 | Synthesised instruments and effects | |
+| 186 | Sound on Linux | |
+| **Vulkan on the desktop** | | |
+| 187 | A WGSL parser and type checker | |
+| 188 | SPIR-V from WGSL | |
+| 189 | Vulkan devices, memory and commands | |
+| 190 | The scene drawn with Vulkan to an image | |
+| 191 | Textures, environments, shadows and finish with Vulkan | |
+| 192 | Vulkan in windows | |
+| 193 | Wayland windows | |
+| 194 | Gamepads, dead keys and full screen on Linux | |
+| **Tools and release** | | |
+| 195 | A viewer window for models and scenes | |
+| 196 | Animated PNG turntables from the command | |
+| 197 | Files that reload when they change | |
+| 198 | A profiler with a view on screen | |
+| 199 | Example gallery in the browser | |
+| 200 | New benchmark run, documentation, version 0.2.0 | |
