@@ -101,8 +101,8 @@ A wave may change the API of an earlier one until version 1.0.
 | 083 | Curves | yes |
 | 084 | Tubes, extrusions and lathes | yes |
 | 085 | Polygon triangulation | yes |
-| 086 | Surfaces from distance fields | |
-| 087 | Path finding | |
+| 086 | Surfaces from distance fields | yes |
+| 087 | Path finding | yes |
 | **Performance** | | |
 | 088 | Level of detail | |
 | 089 | Mesh simplification | |
