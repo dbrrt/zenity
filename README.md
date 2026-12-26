@@ -1,171 +1,179 @@
-# zenity
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-lockup-dark.svg">
+    <img src="docs/logo-lockup.svg" alt="zenity" width="480">
+  </picture>
+</h1>
 
-A 3D engine in pure Zig, with no third-party dependencies. Requires Zig 0.17.1.
+<p align="center">
+<b>A 3D engine in pure Zig.</b><br>
+WebGPU in the browser, a CPU renderer, and a path tracer. No third-party dependencies.
+</p>
 
-**[Try the demos in your browser](https://dbrrt.github.io/zenity/)**
+<p align="center">
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" /></a>
+  <a href="https://ziglang.org/download/"><img alt="Zig 0.17.1" src="https://img.shields.io/badge/zig-0.17.1-f7a41d.svg" /></a>
+  <a href="https://github.com/dbrrt/zenity/actions/workflows/ci.yml"><img alt="tests" src="https://img.shields.io/github/actions/workflow/status/dbrrt/zenity/ci.yml?branch=main&label=tests" /></a>
+</p>
 
-![Three oranges, a turquoise vase with cotton twigs, a glass, and a brass candlestick on two books, on a wooden table by a window](docs/images/still_life.jpg)
+<p align="center">
+  <a href="https://dbrrt.github.io/zenity/"><b>Try the demos</b></a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/guide.md">Guide</a> ·
+  <a href="#benchmarks">Benchmarks</a>
+</p>
 
-*Drawn by the path tracer: soft light from a window, glass, brass, glazed clay and a lens that blurs what is
-out of focus.*
+<p align="center">
+  <img src="docs/images/still_life.jpg" alt="Three oranges, a turquoise vase with cotton twigs, a glass, and a brass candlestick on two books, on a wooden table by a window" width="900">
+</p>
 
-## Light that behaves like light
+<p align="center"><i>Drawn by the path tracer: window light, glass, brass, glazed clay, and a lens that blurs what is out of focus.</i></p>
 
-The path tracer follows light from the camera back to its sources, bounce by bounce. It draws the same scenes
-as the real-time renderers. These pictures come from
-[docs/examples/gallery.zig](docs/examples/gallery.zig), which makes every shape and texture in code.
+zenity draws the same scene three ways. In the browser it uses WebGPU. On the CPU it writes an image or opens a window on Linux. The path tracer follows light from the camera back to its sources, bounce by bounce.
 
-![A room with sunlight falling through a window onto a table, a rug and a plant](docs/images/sunlight.jpg)
+Version 0.1.0. The API still changes until 1.0. Requires Zig 0.17.1.
 
-*Only the sun and the sky light this room. Everything the sun does not reach is lit by what bounces off the
-floor, the walls and the ceiling.*
+## See it
+
+<p align="center">
+  <img src="docs/images/demo.png" alt="The browser demo: a field of coloured cubes that turn and cast shadows, with a small settings panel" width="900">
+</p>
+
+<p align="center"><i>The browser demo, drawn with WebGPU. <a href="https://dbrrt.github.io/zenity/">Open it</a>.</i></p>
 
 | | |
 |---|---|
-| ![A closed room with an orange and a teal wall, a mirror block and a glass ball](docs/images/room.jpg) | ![Neon tubes on a brick wall at night, mirrored in a wet street and in balls of chrome and glass](docs/images/neon.jpg) |
-| One lamp: walls tint what is near them, and the glass ball gathers light on the floor | Glowing tubes are the only lights, with reflections in wet asphalt, chrome and glass |
-
-![A circle of standing stones on grass in low evening sun](docs/images/stones.jpg)
-
-*A quarter past six on an evening in July: the colours of the sky and the sun follow from the hour, the day and
-the latitude.*
-
-## In real time
-
-![The browser demo: a field of 576 coloured cubes that turn and cast shadows, with a small settings panel](docs/images/demo.png)
-
-*The browser demo, drawn with WebGPU.*
+| ![A room with sunlight falling through a window onto a table, a rug and a plant](docs/images/sunlight.jpg) | ![Neon tubes on a brick wall at night, mirrored in a wet street and in balls of chrome and glass](docs/images/neon.jpg) |
+| Sun and sky light this room. The rest is what bounces off the floor and walls. | The glowing tubes are the only lights. |
 
 | | |
 |---|---|
-| ![Two rows of spheres, gold above and red plastic below, from smooth to rough](docs/images/materials.png) | ![Glowing shapes and cubes at night, lit by spot lights that cast shadows](docs/images/lights.png) |
-| Metal and plastic from smooth to rough, lit by a panoramic sky | Spot lights with shadows, and bloom around things that glow |
+| ![Two rows of spheres, gold above and red plastic below, from smooth to rough](docs/images/materials.png) | ![A steel ball knocks the upper half off a tower of wooden blocks](docs/images/physics.png) |
+| Metal and plastic from smooth to rough, lit by a panoramic sky. | A ball hits a tower. [tower.zig](docs/examples/tower.zig) |
 
-![A steel ball knocks the upper half off a tower of wooden blocks](docs/images/physics.png)
+The path-traced pictures come from [gallery.zig](docs/examples/gallery.zig). Code makes every shape and texture.
 
-*A ball hits a tower: [docs/examples/tower.zig](docs/examples/tower.zig). This and the two above are
-drawn by the CPU version of the same renderer.*
+## Features
 
-**Status:** version 0.1.0. It is young, and the API still changes. It draws in the browser with WebGPU, and on the CPU to
-an image or a window on Linux; a check compares the two. The path tracer runs on the CPU, and takes seconds to
-minutes for a picture. Sound plays in the browser only, and the GPU
-is not used outside of it yet.
+| | |
+|---|---|
+| **One scene, three renderers** | Browser, CPU, and path tracer share the same `Scene`. |
+| **Light** | Physically based, matt, toon and unlit materials. Shadows, fog, bloom, reflections, and a sky for every hour. |
+| **Physics** | Stacks, joints, meshes, sensors, queries, and a walking character. |
+| **Models and images** | glTF, OBJ, STL, PLY. PNG, JPEG, TGA, BMP, QOI, Radiance HDR. |
+| **Animation** | Skins, morph targets, blending, and inverse kinematics. |
+| **Play** | Keyboard, mouse, touch, gamepads, cameras, picking, path finding, text, widgets, and sound. |
 
-It has:
+The [guide](docs/guide.md) shows how the parts fit together.
 
-- physically based, matt, toon and unlit materials, with textures and transparency
-- directional, point and spot lights, shadows, fog, and light and reflections from panoramic images
-- a sky and a sun for every time of day
-- antialiasing, tone mapping and bloom
-- a path tracer on the CPU, with light that bounces, soft shadows, glass, depth of field and noise removal
-- models from glTF, OBJ, STL and PLY files, and images from PNG, JPEG, TGA, BMP, QOI and Radiance HDR
-  files
-- animation with skins, morph targets, blending and inverse kinematics
-- keyboard, mouse, touch and gamepad input, orbit and fly cameras, and picking
-- physics with stacks, joints, meshes, sensors, queries and a walking character
-- curves, tubes, lathes, extrusions, triangulation, surfaces from distance fields, noise, terrain and
-  particles
-- path finding over graphs, grids and ground
-- mesh simplification, levels of detail and vertex cache optimisation
-- scenes written by hand in ZON, and a command that inspects, converts, simplifies and draws models
-- sound: WAV files, a mixer, and places that sounds come from
-- windows on Linux, with keyboard and mouse, for the CPU renderer
-- text, also from TrueType fonts, and widgets such as buttons and sliders
+## Quick start
 
-In browsers it is far faster than three.js with one `Mesh` per object, and about level with its
-`InstancedMesh`, while taking less of the page's time when many objects move. See
-[the benchmark](docs/benchmark.md) for conditions and limits.
+Open the [browser demos](https://dbrrt.github.io/zenity/). They need a browser with WebGPU.
 
-The [guide](docs/guide.md) shows how the parts fit together and what is missing, and the
-[roadmap](ROADMAP.md) what was done when.
+To run them locally, with Zig 0.17.1:
 
-## Try it
-
-```sh
-zig build serve -Doptimize=ReleaseFast           # site with the browser demos on http://localhost:8080
-zig build demo -Doptimize=ReleaseFast -- out.png # CPU renderer, to a file
-zig build tower -Doptimize=ReleaseFast -- t.png  # physics, to a file
-zig build gallery -Doptimize=ReleaseFast -- still_life s.png 64 # path tracer; also sunlight, stones, room, neon
-zig build window -Doptimize=ReleaseFast          # CPU renderer, in a window on Linux
-zig build test                                   # needs no display, GPU, or network
-zig build web-check                              # compares browser and CPU output in Chrome
-zig build fuzz -Doptimize=ReleaseSafe            # feeds damaged files to every decoder
+```bash
+git clone https://github.com/dbrrt/zenity.git
+cd zenity
+zig build serve -Doptimize=ReleaseFast
 ```
 
-`serve` takes another port with `-Dport=<number>`. `web-check` and `web-bench` use `google-chrome`; pass `-Dbrowser=<command>` for another Chrome.
+Then open `http://localhost:8080`.
 
-## Look at models
+To draw a picture on the CPU:
 
-`zig build -Doptimize=ReleaseFast` makes a command, `zig-out/bin/zenity`:
-
-```sh
-zenity info chair.glb
-zenity render chair.glb chair.png --turn 45 --sky studio.hdr
-zenity render chair.glb photo.png --trace 128
-zenity convert scan.stl small.glb --simplify 0.1 --optimize
-zenity render docs/examples/table.zon table.png
+```bash
+zig build demo -Doptimize=ReleaseFast -- out.png
 ```
 
-`--trace` follows light with that many paths for each pixel. The last one draws [a scene written by hand](docs/examples/table.zon).
-
-## Use it in a browser
-
-Compile a program like this for `wasm32-freestanding` (see `addWeb` in [build.zig](build.zig)):
+## Draw a cube
 
 ```zig
 const std = @import("std");
 const zenity = @import("zenity");
 
-comptime {
-    zenity.web.exportApp(App);
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    const cube = zenity.meshes.cube;
+    const instances = [_]zenity.Instance{.{
+        .mesh = &cube,
+        .color = .init(0.8, 0.12, 0.08),
+        .transform = .{ .translation = .init(0, 0.5, 0) },
+    }};
+
+    var fb: zenity.Framebuffer = try .init(gpa, 1280, 720);
+    defer fb.deinit(gpa);
+    try zenity.render(gpa, &fb, .{
+        .camera = .{ .position = .init(2, 2, 4) },
+        .light = .{ .direction = .init(-1, -2, -1) },
+        .ambient = .init(0.1, 0.1, 0.1),
+        .instances = &instances,
+    });
+    try zenity.png.save(gpa, init.io, .cwd(), "out.png", fb);
 }
-
-const cube = zenity.meshes.cube;
-
-const App = struct {
-    pub fn init(_: *App, _: std.mem.Allocator, renderer: *zenity.web.Renderer) !void {
-        try renderer.addMesh(&cube);
-    }
-
-    pub fn frame(_: *App, renderer: *zenity.web.Renderer, f: zenity.web.Frame) !void {
-        try renderer.render(.{
-            .camera = .{ .position = .init(2, 2, 4) },
-            .light = .{ .direction = .init(-1, -2, -1) },
-            .ambient = .init(0.1, 0.1, 0.1),
-            .instances = &.{.{
-                .mesh = &cube,
-                .transform = .{ .rotation = .fromAxisAngle(.init(0, 1, 0), @floatCast(f.time)) },
-            }},
-        }, f);
-    }
-};
 ```
 
-Then load it next to [zenity.js](src/web/zenity.js), as [web/demo.js](web/demo.js) does.
+## Install
 
-Objects outside the view are skipped. For speed, keep instances that share a mesh next to each other, and put those that never change in a
-batch with `createBatch`.
-
-## Use it on the CPU
+```bash
+zig fetch --save git+https://github.com/dbrrt/zenity.git
+```
 
 ```zig
-var fb: zenity.Framebuffer = try .init(gpa, 1280, 720);
-defer fb.deinit(gpa);
-try zenity.render(gpa, &fb, scene); // The same Scene type as in the browser.
-try zenity.png.save(gpa, io, .cwd(), "out.png", fb);
+const zenity_dep = b.dependency("zenity", .{
+    .target = target,
+    .optimize = optimize,
+});
+exe.root_module.addImport("zenity", zenity_dep.module("zenity"));
 ```
 
-A scene borrows its meshes and instances from you. An invalid scene returns an error, and nothing is
-drawn.
+A checkout can use `.zenity = .{ .path = "../zenity" }` instead of a fetch.
 
-## Conventions
+## Benchmarks
 
-- Right-handed, Y up, cameras look along -Z.
-- Depth runs from 0 (near) to 1 (far).
-- Matrices are column-major and multiply column vectors.
-- Front faces are counter-clockwise; back faces are not drawn.
-- Colours are linear RGB, encoded to sRGB in the framebuffer.
+Each cell is the median milliseconds per frame for turning cubes in headless Chrome. Page thread is time the page cannot do other work. Total includes waiting for the GPU. Lower is better. This run is not a ranking ([method](docs/benchmark.md)). The still zenity cells use a batch.
+
+Against one `Mesh` per object, zenity is far faster. Against `InstancedMesh`, page-thread time is lower once 10,000 objects move, and total time is about level.
+
+Page thread
+
+| Library | 1,000 moving | 10,000 moving | 100,000 moving | 100,000 still |
+| --- | ---: | ---: | ---: | ---: |
+| **zenity 0.1.0** | **0.12** | **0.65** | **9.2** | **0.08** |
+| three.js r188 WebGL InstancedMesh | 0.14 | 1.02 | 11.4 | 0.12 |
+| three.js r188 WebGPU InstancedMesh | 0.24 | 1.10 | 12.5 | 0.12 |
+| three.js r188 WebGL Mesh | 1.81 | 14.7 | 149 | 111 |
+| three.js r188 WebGPU Mesh | 5.40 | 49.6 | 587 | 249 |
+
+Total
+
+| Library | 1,000 moving | 10,000 moving | 100,000 moving | 100,000 still |
+| --- | ---: | ---: | ---: | ---: |
+| zenity 0.1.0 | 1.16 | **2.29** | **12.3** | 8.0 |
+| three.js r188 WebGL InstancedMesh | **0.70** | 2.46 | 18.3 | 8.8 |
+| three.js r188 WebGPU InstancedMesh | 1.82 | 2.64 | 14.0 | **7.2** |
+| three.js r188 WebGL Mesh | 1.94 | 14.8 | 150 | 112 |
+| three.js r188 WebGPU Mesh | 26.8 | 449 | 2969 | 381 |
+
+## Status
+
+The path tracer runs on the CPU and takes seconds to minutes for a picture. Outside the browser, drawing is CPU-only, sound is silent, and windows need an X server. Touch and gamepads work in the browser. Model and image decoders have not been audited.
+
+The [roadmap](ROADMAP.md) records what shipped.
+
+## Build from source
+
+| Task | Description |
+| --- | --- |
+| `zig build test` | Run the tests and check that the core compiles for the web |
+| `zig build demo -- out.png` | Draw the demo scene with the CPU renderer |
+| `zig build tower -- tower.png` | Knock over a tower and draw it |
+| `zig build gallery -Doptimize=ReleaseFast -- room out.png` | Draw a path-traced picture |
+| `zig build window -Doptimize=ReleaseFast` | Show a scene in a window on Linux |
+| `zig build serve -Doptimize=ReleaseFast` | Serve the browser demos. `-Dport=<number>` picks another port |
+| `zig build web-check` | Compare browser and CPU output in Chrome |
+| `zig build model -- info chair.glb` | Inspect, convert, or draw a model |
 
 ## License
 
-[Apache License 2.0](LICENSE)
+[Apache-2.0](LICENSE). Contributions submitted for inclusion in zenity are licensed as Apache-2.0, with no additional terms.
