@@ -40,17 +40,28 @@ const Set = struct {
     a: Allocator,
     prng: std.Random.DefaultPrng,
     instances: std.ArrayList(zenity.Instance) = .empty,
+    sphere: ?*const Mesh = null,
 
     fn add(s: *Set, mesh: Mesh, material: Material, color: Vec3, transform: zenity.Transform) !void {
         const kept = try s.a.create(Mesh);
         kept.* = mesh;
+        try s.place(kept, material, color, transform);
+    }
+
+    fn place(s: *Set, mesh: *const Mesh, material: Material, color: Vec3, transform: zenity.Transform) !void {
         const m = try s.a.create(Material);
         m.* = material;
-        try s.instances.append(s.a, .{ .mesh = kept, .material = m, .color = color, .transform = transform });
+        try s.instances.append(s.a, .{ .mesh = mesh, .material = m, .color = color, .transform = transform });
     }
 
     fn ball(s: *Set, material: Material, color: Vec3, at: Vec3, radius: f32) !void {
-        try s.add(try zenity.shapes.sphere(s.a, .{ .radius = 1, .segments = 128, .rings = 64 }), material, color, .{ .translation = at, .scale = .splat(radius) });
+        // All share one, as traced pictures take a tree of boxes for each mesh.
+        if (s.sphere == null) {
+            const mesh = try s.a.create(Mesh);
+            mesh.* = try zenity.shapes.sphere(s.a, .{ .radius = 1, .segments = 128, .rings = 64 });
+            s.sphere = mesh;
+        }
+        try s.place(s.sphere.?, material, color, .{ .translation = at, .scale = .splat(radius) });
     }
 
     /// A box with round edges.
@@ -202,7 +213,7 @@ fn still_life(s: *Set) !Picture {
         var points: [12]Vec3 = undefined;
         for (&points, 0..) |*p, k| {
             const t = @as(f32, @floatFromInt(k)) / 11;
-            p.* = .init(-1.35 + lean * t * (0.6 + 1.6 * t) + 0.05 * @sin(t * 9 + lean * 20), 1 + t * (2.6 - @abs(lean)), -0.9 + s.between(-0.02, 0.02) + @sin(lean * 9) * 0.5 * t);
+            p.* = .init(-1.35 + lean * t * t * 2.1 + 0.05 * @sin(t * 9 + lean * 20), 1 + t * (2.6 - @abs(lean)), -0.9 + s.between(-0.02, 0.02) + @sin(lean * 9) * 0.5 * t);
         }
         try s.add(try zenity.shapes.tube(s.a, &points, .{ .radius = 0.014, .segments = 8 }), paper, .init(0.16, 0.08, 0.04), .{});
         for ([_]usize{ 7, 9, 11 }) |k| {
@@ -233,7 +244,7 @@ fn still_life(s: *Set) !Picture {
     try s.sheet(.{ .emissive = Vec3.init(0.6, 0.75, 1).scale(0.9) }, .zero, .init(7, 3, 3), .init(-1, -0.2, -0.4), .{ 4, 4 });
     return .{
         .scene = .{
-            .camera = .{ .position = .init(0.35, 2.55, 8.2), .target = .init(0.12, 1.5, 0.2), .fov_y = 0.5 },
+            .camera = .{ .position = .init(0.35, 2.55, 8.2), .target = .init(0.12, 1.58, 0.2), .fov_y = 0.52 },
             .ambient = .init(0.02, 0.025, 0.035),
             .finish = .{ .exposure = 1.25, .tone_mapping = .filmic, .vignette = 0.25, .bloom = 0.02 },
         },

@@ -144,15 +144,45 @@ pub fn refit(b: Bvh, boxes: []const Aabb) void {
     }
 }
 
+/// Tests boxes faster than `Ray.hitBox`, but may also say yes for one just missed.
+const Slabs = struct {
+    origin: V,
+    inverse: V,
+
+    const V = @Vector(4, f32);
+
+    fn init(ray: Ray) Slabs {
+        var inverse: V = @splat(0);
+        const d = ray.direction.toArray();
+        inline for (0..3) |i| {
+            // Never infinite, which could not be multiplied by zero.
+            inverse[i] = if (@abs(d[i]) > 1e-30) 1 / d[i] else std.math.copysign(@as(f32, 1e30), d[i]);
+        }
+        return .{ .origin = .{ ray.origin.x, ray.origin.y, ray.origin.z, 0 }, .inverse = inverse };
+    }
+
+    fn hit(s: Slabs, box: Aabb) ?f32 {
+        const a = (V{ box.min.x, box.min.y, box.min.z, 0 } - s.origin) * s.inverse;
+        const b = (V{ box.max.x, box.max.y, box.max.z, 0 } - s.origin) * s.inverse;
+        // Not @min and @max, which are slow for vectors in WebAssembly.
+        const low = @select(f32, a < b, a, b);
+        const high = @select(f32, a < b, b, a);
+        const near = @max(@max(low[0], low[1]), @max(low[2], 0));
+        const far = @min(@min(high[0], high[1]), high[2]);
+        return if (near <= far * (1 + 1e-6)) near else null;
+    }
+};
+
 /// Visits the items whose leaf the ray meets before `limit`, roughly from near to far. `context`
 /// needs `visit(context, item: u32, limit: f32) f32`, which returns the new limit: smaller if the
 /// item was hit. Returns the last limit.
 pub fn castRay(b: Bvh, ray: Ray, limit: f32, context: anytype) f32 {
     if (b.nodes.len == 0) return limit;
+    const slabs: Slabs = .init(ray);
     var nearest = limit;
     const Entry = struct { node: u32, t: f32 };
     var stack: [max_depth + 1]Entry = undefined;
-    stack[0] = .{ .node = 0, .t = ray.hitBox(b.nodes[0].box) orelse return limit };
+    stack[0] = .{ .node = 0, .t = slabs.hit(b.nodes[0].box) orelse return limit };
     var len: usize = 1;
     while (len > 0) {
         len -= 1;
@@ -163,8 +193,8 @@ pub fn castRay(b: Bvh, ray: Ray, limit: f32, context: anytype) f32 {
             for (b.items[node.first..][0..node.count]) |item| nearest = context.visit(item, nearest);
             continue;
         }
-        var near: ?Entry = if (ray.hitBox(b.nodes[node.first].box)) |t| .{ .node = node.first, .t = t } else null;
-        var far: ?Entry = if (ray.hitBox(b.nodes[node.first + 1].box)) |t| .{ .node = node.first + 1, .t = t } else null;
+        var near: ?Entry = if (slabs.hit(b.nodes[node.first].box)) |t| .{ .node = node.first, .t = t } else null;
+        var far: ?Entry = if (slabs.hit(b.nodes[node.first + 1].box)) |t| .{ .node = node.first + 1, .t = t } else null;
         if (near != null and far != null and far.?.t < near.?.t) std.mem.swap(?Entry, &near, &far);
         for ([_]?Entry{ far, near }) |child| if (child) |c| {
             stack[len] = c;
