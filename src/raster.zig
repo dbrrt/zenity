@@ -1,6 +1,7 @@
 //! CPU renderer: validation, clipping, rasterisation and shading.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const math = @import("math.zig");
 const Vec3 = math.Vec3;
 const Vec4 = math.Vec4;
@@ -52,6 +53,12 @@ pub const RenderError = error{
 /// Renders `scene` into `fb`, replacing its contents. `gpa` is used only for temporary memory.
 /// On error, `fb` is unchanged unless memory ran out.
 pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderError!void {
+    return renderOn(gpa, fb, scene, 1);
+}
+
+/// Like `render`, but shares the work among up to `threads` threads, for example as many as
+/// `std.Thread.getCpuCount` says. The picture is exactly the same.
+pub fn renderOn(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene, threads: usize) RenderError!void {
     const aspect = @as(f32, @floatFromInt(fb.width)) / @as(f32, @floatFromInt(fb.height));
     const view_proj = try scene.camera.viewProjection(aspect);
     try validate(scene, view_proj);
@@ -66,7 +73,7 @@ pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderErro
     var maps: [shadows.max_shadows]shadows.Map = undefined;
     for (list.slice(), 0..) |shadow, i| {
         const depth = depths[i * map_len ..][0..map_len];
-        try drawShadow(gpa, scene, shadow, &arranger, depth);
+        try drawShadow(gpa, scene, shadow, &arranger, depth, threads);
         maps[i] = .{ .projection = shadow.projection, .size = scene.shadow_map_size, .depth = depth };
     }
 
@@ -96,14 +103,34 @@ pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderErro
             .{ .encoded = if (scene.antialias) sample_pixels else fb.pixels },
         .samples = samples,
     };
-    for (arranged.instances[0..arranged.solid_count]) |instance| drawInstance(target, lighting, view_proj, instance);
-    for (scene.lines) |line| drawLine(target, lighting, view_proj, line);
-    if (scene.surroundings) |s| drawSky(target, s, scene.camera.rays(aspect));
-    for (arranged.instances[arranged.solid_count..]) |instance| drawInstance(target, lighting, view_proj, instance);
-    if (scene.antialias) {
-        for (fb.depth, 0..) |*d, i| d.* = std.mem.min(f32, sample_depth[i * samples.len ..][0..samples.len]);
-        if (scene.finish == null) resolve(fb.pixels, sample_pixels);
-    }
+    // Each part goes through the whole scene, but only fills its own rows. Those keep the order in
+    // which one thread alone would fill them.
+    inParts(threads, struct {
+        target: Target,
+        scene: *const Scene,
+        lighting: *const shading.Lighting,
+        view_proj: Mat4,
+        aspect: f32,
+        arranged: @TypeOf(arranged),
+        fb: *const Framebuffer,
+
+        pub fn run(c: @This(), rows: Rows) void {
+            var t = c.target;
+            t.rows = rows;
+            const solid = c.arranged.solid_count;
+            for (c.arranged.instances[0..solid]) |instance| drawInstance(t, c.lighting.*, c.view_proj, instance);
+            for (c.scene.lines) |line| drawLine(t, c.lighting.*, c.view_proj, line);
+            if (c.scene.surroundings) |s| drawSky(t, s, c.scene.camera.rays(c.aspect));
+            for (c.arranged.instances[solid..]) |instance| drawInstance(t, c.lighting.*, c.view_proj, instance);
+            const n = t.samples.len;
+            if (n == 1) return;
+            for (0..t.height) |y| if (rows.has(y)) {
+                for (y * t.width..(y + 1) * t.width) |i| c.fb.depth[i] = std.mem.min(f32, t.depth[i * n ..][0..n]);
+                const colors = t.colors.?;
+                if (colors == .encoded) resolve(c.fb.pixels[y * t.width ..][0..t.width], colors.encoded[y * t.width * n ..][0 .. t.width * n]);
+            };
+        }
+    }{ .target = target, .scene = &scene, .lighting = &lighting, .view_proj = view_proj, .aspect = aspect, .arranged = arranged, .fb = fb });
     if (scene.finish) |f| {
         const n = samples.len;
         for (0..fb.pixels.len) |i| {
@@ -114,6 +141,42 @@ pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderErro
         try finish.apply(gpa, f, fb.width, fb.height, light[0..fb.pixels.len], fb.pixels);
     }
     overlay.draw(fb, scene.overlay);
+}
+
+/// The rows that one of several threads fills: blocks of 8, in turns, so that all have about the same
+/// to do.
+const Rows = struct {
+    part: usize = 0,
+    parts: usize = 1,
+
+    const block = 8;
+
+    fn has(r: Rows, y: usize) bool {
+        return y / block % r.parts == r.part;
+    }
+
+    /// Whether any of the rows from `from` up to `to` is among them.
+    fn overlaps(r: Rows, from: usize, to: usize) bool {
+        if (from >= to) return false;
+        const first, const last = .{ from / block, (to - 1) / block };
+        return first + (r.part + r.parts - first % r.parts) % r.parts <= last;
+    }
+};
+
+/// Calls `work.run` for all rows, and waits until all is done.
+fn inParts(threads: usize, work: anytype) void {
+    const most = 64;
+    const parts = std.math.clamp(threads, 1, most);
+    if (builtin.single_threaded or parts == 1) return work.run(Rows{});
+    var others: [most]?std.Thread = @splat(null);
+    for (others[1..parts], 1..) |*t, part| {
+        t.* = std.Thread.spawn(.{}, @TypeOf(work).run, .{ work, Rows{ .part = part, .parts = parts } }) catch null;
+    }
+    work.run(.{ .parts = parts });
+    for (others[1..parts], 1..) |t, part| {
+        // Without a thread of its own, the part is done here.
+        if (t) |thread| thread.join() else work.run(.{ .part = part, .parts = parts });
+    }
 }
 
 /// Averages the samples of each pixel.
@@ -134,7 +197,7 @@ fn resolve(pixels: []Framebuffer.Pixel, samples: []const Framebuffer.Pixel) void
 /// Fills what no solid object covers.
 fn drawSky(target: Target, surroundings: scene_mod.Surroundings, rays: [3]Vec3) void {
     const n = target.samples.len;
-    for (0..target.height) |y| for (0..target.width) |x| {
+    for (0..target.height) |y| if (target.rows.has(y)) for (0..target.width) |x| {
         const first = (y * target.width + x) * n;
         const depth = target.depth[first..][0..n];
         if (std.mem.max(f32, depth) != std.math.inf(f32)) continue;
@@ -149,12 +212,22 @@ fn drawSky(target: Target, surroundings: scene_mod.Surroundings, rays: [3]Vec3) 
 }
 
 /// Draws the depth of everything that `shadow`'s light sees into `depth`.
-fn drawShadow(gpa: std.mem.Allocator, scene: Scene, shadow: shadows.Shadow, arranger: *Arranger, depth: []f32) RenderError!void {
+fn drawShadow(gpa: std.mem.Allocator, scene: Scene, shadow: shadows.Shadow, arranger: *Arranger, depth: []f32, threads: usize) RenderError!void {
     @memset(depth, 1);
     const target: Target = .{ .width = scene.shadow_map_size, .height = scene.shadow_map_size, .depth = depth, .colors = null, .samples = &one_sample };
     const view = shadow.camera.view(1) catch return error.InvalidShadow;
     const casters = try arranger.arrange(gpa, view, MeshBounds{}, scene.instances);
-    for (casters.instances[0..casters.solid_count]) |instance| drawInstance(target, null, shadow.projection.matrix, instance);
+    inParts(threads, struct {
+        target: Target,
+        instances: @TypeOf(casters.instances),
+        matrix: Mat4,
+
+        pub fn run(c: @This(), rows: Rows) void {
+            var t = c.target;
+            t.rows = rows;
+            for (c.instances) |instance| drawInstance(t, null, c.matrix, instance);
+        }
+    }{ .target = target, .instances = casters.instances[0..casters.solid_count], .matrix = shadow.projection.matrix });
 }
 
 /// What to draw to. Without `colors`, only depth is drawn, for shadows.
@@ -166,6 +239,7 @@ const Target = struct {
     /// Where coverage and depth are tested in each pixel. Each has its own depth and colour, one
     /// after another.
     samples: []const [2]i64,
+    rows: Rows = .{},
 };
 
 const Colors = union(enum) {
@@ -448,6 +522,8 @@ fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
     const x1: usize = @intCast(std.math.clamp(@divFloor(@max(p[0].x, p[1].x, p[2].x), subpixels) + 1, 0, target.width));
     const y1: usize = @intCast(std.math.clamp(@divFloor(@max(p[0].y, p[1].y, p[2].y), subpixels) + 1, 0, target.height));
 
+    if (!target.rows.overlaps(y0, y1)) return;
+
     const start: Point = .{
         .x = @as(i64, @intCast(x0)) * subpixels + subpixels / 2,
         .y = @as(i64, @intCast(y0)) * subpixels + subpixels / 2,
@@ -494,7 +570,11 @@ fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
     }
 
     var y = y0;
-    while (y < y1) : (y += 1) {
+    while (y < y1) : ({
+        y += 1;
+        for (&edges) |*edge| edge.row += edge.dx * subpixels;
+    }) {
+        if (!target.rows.has(y)) continue;
         var e = [3]i64{ edges[0].row, edges[1].row, edges[2].row };
         var x = x0;
         columns: while (x < x1) : ({
@@ -551,7 +631,6 @@ fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
                 }
             }
         }
-        for (&edges) |*edge| edge.row += edge.dx * subpixels;
     }
 }
 
@@ -1411,5 +1490,48 @@ test "invalid scenes are refused and leave the image unchanged" {
     for (cases) |case| {
         try testing.expectError(case[1], render(testing.allocator, &fb, case[0]));
         for (fb.pixels) |p| try testing.expectEqual(Framebuffer.encode(blue), p);
+    }
+}
+
+test "several threads draw exactly the same" {
+    const gpa = testing.allocator;
+    const checks = [_][4]u8{ .{ 255, 255, 255, 255 }, .{ 40, 60, 90, 255 }, .{ 40, 60, 90, 255 }, .{ 255, 255, 255, 255 } };
+    const texture: @import("Texture.zig") = .{ .width = 2, .height = 2, .pixels = &checks };
+    const glass: scene_mod.Material = .{ .alpha = .blend, .opacity = 0.5 };
+    const tiles: scene_mod.Material = .{ .color_texture = &texture };
+    const colors = [_]Vec3{ .init(0.2, 0.4, 0.9), .init(0.1, 0.1, 0.1) };
+    const sky: @import("Environment.zig") = try .init(gpa, 1, 2, &colors);
+    defer sky.deinit(gpa);
+    var instances: [30]scene_mod.Instance = undefined;
+    for (&instances, 0..) |*o, i| {
+        const f: f32 = @floatFromInt(i);
+        o.* = .{
+            .mesh = &meshes.cube,
+            .material = if (i % 3 == 0) &glass else &tiles,
+            .color = .init(@mod(f * 0.37, 1), @mod(f * 0.61, 1), 0.5),
+            .transform = .{ .translation = .init(@sin(f) * 2, @cos(f * 1.7) * 1.5, -f * 0.1), .rotation = .fromAxisAngle(.init(1, f, 2), f) },
+        };
+    }
+    for ([_]bool{ false, true }) |full| {
+        const scene: Scene = .{
+            .camera = .{ .position = .init(0, 1, 6) },
+            .light = .{ .direction = .init(-1, -2, -1), .shadow = .{ .size = 10 } },
+            .shadow_map_size = 128,
+            .surroundings = .{ .map = &sky },
+            .instances = &instances,
+            .lines = &.{.{ .from = .init(-3, -2, 0), .to = .init(3, 2, 1) }},
+            .antialias = full,
+            .finish = if (full) .{ .bloom = 0.1 } else null,
+        };
+        var one: Framebuffer = try .init(gpa, 97, 83);
+        defer one.deinit(gpa);
+        try render(gpa, &one, scene);
+        for ([_]usize{ 2, 3, 7, 1000 }) |threads| {
+            var other: Framebuffer = try .init(gpa, 97, 83);
+            defer other.deinit(gpa);
+            try renderOn(gpa, &other, scene, threads);
+            try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(one.pixels), std.mem.sliceAsBytes(other.pixels));
+            try testing.expectEqualSlices(f32, one.depth, other.depth);
+        }
     }
 }

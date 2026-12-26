@@ -19,7 +19,7 @@ pub fn main(init: std.process.Init) !void {
     var fb = zenity.Framebuffer.init(init.gpa, options.width, options.height) catch |err|
         fatal("error: cannot create a {d}x{d} image: {t}\n", .{ options.width, options.height, err });
     defer fb.deinit(init.gpa);
-    try zenity.render(init.gpa, &fb, scene());
+    try zenity.renderOn(init.gpa, &fb, scene(), std.Thread.getCpuCount() catch 1);
     zenity.png.save(init.gpa, init.io, .cwd(), options.path, fb) catch |err|
         fatal("error: cannot save '{s}': {t}\n", .{ options.path, err });
 }

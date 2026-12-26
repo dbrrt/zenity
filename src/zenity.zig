@@ -84,6 +84,7 @@ pub const gltf = @import("gltf.zig");
 
 const raster = @import("raster.zig");
 pub const render = raster.render;
+pub const renderOn = raster.renderOn;
 pub const RenderError = raster.RenderError;
 
 /// Browser output. Available only when compiling for WebAssembly.

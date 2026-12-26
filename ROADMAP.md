@@ -107,7 +107,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 088 | Level of detail | yes |
 | 089 | Mesh simplification | yes |
 | 090 | Vertex cache optimisation | yes |
-| 091 | CPU rendering on several threads | |
+| 091 | CPU rendering on several threads | yes |
 | **Audio** | | |
 | 092 | WAV files and a mixer | |
 | 093 | Positional audio | |
