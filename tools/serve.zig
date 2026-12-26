@@ -203,7 +203,10 @@ fn contentType(path: []const u8) []const u8 {
     const types = [_][2][]const u8{
         .{ ".html", "text/html; charset=utf-8" },
         .{ ".js", "text/javascript; charset=utf-8" },
+        .{ ".css", "text/css; charset=utf-8" },
         .{ ".wasm", "application/wasm" },
+        .{ ".jpg", "image/jpeg" },
+        .{ ".png", "image/png" },
     };
     for (types) |t| if (std.mem.endsWith(u8, path, t[0])) return t[1];
     return "application/octet-stream";

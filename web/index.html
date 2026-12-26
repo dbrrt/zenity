@@ -2,24 +2,117 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>zenity</title>
-<style>
-  html, body { margin: 0; height: 100%; background: #111; color: #eee; font: 16px system-ui, sans-serif; }
-  canvas { display: block; width: 100%; height: 100%; }
-  #message { position: fixed; inset: 0; display: grid; place-content: center; padding: 2rem; }
-  #message:empty { display: none; }
-</style>
-<canvas id="canvas"></canvas>
-<div id="message" role="alert"></div>
-<script type="module">
-  import { load, run } from "./zenity.js";
-  const show = (error) => { document.getElementById("message").textContent = error.message; };
-  try {
-    const app = await load(document.getElementById("canvas"), "demo.wasm");
-    app.onerror = show;
-    run(app);
-  } catch (error) {
-    show(error);
-  }
-</script>
+<title>zenity - a 3D engine in pure Zig</title>
+<meta name="description" content="A 3D engine in pure Zig with no third-party dependencies: WebGPU in the browser, a CPU renderer and a path tracer.">
+<meta property="og:image" content="https://dbrrt.github.io/zenity/images/still_life.jpg">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ffb054' d='M16 2 29 9 16 16 3 9z'/%3E%3Cpath fill='%23e07a1f' d='M3 9l13 7v14L3 23z'/%3E%3Cpath fill='%238fd3d4' d='M29 9 16 16v14l13-7z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="site.css">
+<body>
+<header>
+  <a class="name" href="./">zenity</a>
+  <nav aria-label="Main">
+    <a href="#demos">Demos</a>
+    <a href="#pictures">Pictures</a>
+    <a href="#start">Get started</a>
+    <a href="https://github.com/dbrrt/zenity">GitHub</a>
+  </nav>
+</header>
+<main>
+  <section class="hero">
+    <div>
+      <h1>A 3D engine in pure Zig</h1>
+      <p>It draws in the browser with WebGPU, on the CPU without a graphics card, and with a path tracer that
+        follows light from bounce to bounce. There are no third-party dependencies.</p>
+      <p class="actions"><a class="button" href="#demos">Try the demos</a> <a href="#start">Get started</a></p>
+    </div>
+    <img src="images/still_life.jpg" width="1200" height="750"
+      alt="Three oranges, a turquoise vase with cotton twigs, a glass and a brass candlestick on a wooden table">
+  </section>
+
+  <section id="demos">
+    <h2>Demos in your browser</h2>
+    <p>Each one is a small Zig program, compiled to WebAssembly. They need a browser with WebGPU.</p>
+    <div class="cards">
+    <a href="cubes.html">
+      <img src="images/cubes.jpg" width="1200" height="750" alt="">
+      <h3>Cubes</h3>
+      <p>576 cubes turn, ride a wave and cast shadows on each other.</p>
+    </a>
+    <a href="tower.html">
+      <img src="images/tower.jpg" width="1200" height="750" alt="">
+      <h3>Tower</h3>
+      <p>Knock over a stack of 42 wooden blocks with steel balls.</p>
+    </a>
+    <a href="materials.html">
+      <img src="images/materials.jpg" width="1200" height="750" alt="">
+      <h3>Materials</h3>
+      <p>Gold and red plastic, from mirror-smooth to rough, under the sky of any hour.</p>
+    </a>
+    <a href="lights.html">
+      <img src="images/lights.jpg" width="1200" height="750" alt="">
+      <h3>Lights</h3>
+      <p>Three spot lights and up to 400 small ones at night.</p>
+    </a>
+    </div>
+  </section>
+
+  <section id="pictures" class="pictures">
+    <h2>Pictures from the path tracer</h2>
+    <p>These take seconds to minutes on the CPU. Code makes every shape and texture in them:
+      <a href="https://github.com/dbrrt/zenity/blob/main/docs/examples/gallery.zig">gallery.zig</a>.</p>
+    <div class="gallery">
+      <figure>
+        <img loading="lazy" src="images/neon.jpg" width="1200" height="750" alt="Neon tubes on a brick wall at night, mirrored in a wet street and in balls of chrome and glass">
+        <figcaption>The glowing tubes are the only lights.</figcaption>
+      </figure>
+      <figure>
+        <img loading="lazy" src="images/sunlight.jpg" width="1200" height="750" alt="A room with sunlight falling through a window onto a table, a rug and a plant">
+        <figcaption>Sun and sky light this room. The rest is what bounces off floor and walls.</figcaption>
+      </figure>
+      <figure>
+        <img loading="lazy" src="images/room.jpg" width="1200" height="750" alt="A closed room with an orange and a teal wall, a mirror block and a glass ball">
+        <figcaption>Walls tint what is near them, and the glass ball gathers light on the floor.</figcaption>
+      </figure>
+      <figure>
+        <img loading="lazy" src="images/stones.jpg" width="1200" height="750" alt="A circle of standing stones on grass in low evening sun">
+        <figcaption>A quarter past six on a July evening. The colours follow from hour, day and latitude.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>What is in it</h2>
+    <dl>
+      <div><dt>Light</dt><dd>Physically based materials, shadows, fog, bloom, reflections, and a sky for every hour.</dd></div>
+      <div><dt>Physics</dt><dd>Stacks, joints, meshes, sensors, queries and a walking character.</dd></div>
+      <div><dt>Models</dt><dd>Reads glTF, OBJ, STL and PLY. Simplifies meshes and makes levels of detail.</dd></div>
+      <div><dt>Animation</dt><dd>Skins, morph targets, blending and inverse kinematics.</dd></div>
+      <div><dt>Shapes</dt><dd>Curves, lathes, extrusions, distance fields, noise, terrain and particles.</dd></div>
+      <div><dt>Interaction</dt><dd>Keyboard, mouse, touch and gamepads, picking, path finding, text, widgets and sound.</dd></div>
+    </dl>
+  </section>
+
+  <section id="start" class="start">
+    <div>
+      <h2>Get started</h2>
+      <p>You need Zig 0.16.0. Add zenity to a project, or clone it and run the demos on your own machine.</p>
+      <p>This is version 0.1.0. It is young, and the API still changes.</p>
+      <p class="actions">
+        <a class="button" href="https://github.com/dbrrt/zenity/blob/main/docs/guide.md">Read the guide</a>
+        <a href="https://github.com/dbrrt/zenity/blob/main/docs/benchmark.md">Benchmark against three.js</a>
+      </p>
+    </div>
+    <pre tabindex="0"><code># in your project
+zig fetch --save git+https://github.com/dbrrt/zenity
+
+# or look around first
+git clone https://github.com/dbrrt/zenity
+cd zenity
+zig build serve -Doptimize=ReleaseFast</code></pre>
+  </section>
+</main>
+<footer>
+  <a href="https://github.com/dbrrt/zenity">Source</a>
+  <a href="https://github.com/dbrrt/zenity/blob/main/ROADMAP.md">Roadmap</a>
+</footer>
 </html>

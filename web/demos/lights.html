@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Lights - zenity demo</title>
+<meta name="description" content="Three spot lights and up to 400 small ones at night.">
+<meta property="og:image" content="https://dbrrt.github.io/zenity/images/lights.jpg">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ffb054' d='M16 2 29 9 16 16 3 9z'/%3E%3Cpath fill='%23e07a1f' d='M3 9l13 7v14L3 23z'/%3E%3Cpath fill='%238fd3d4' d='M29 9 16 16v14l13-7z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="site.css">
+<body class="demo" data-program="lights.wasm">
+<header>
+  <a class="name" href="./">zenity</a>
+  <nav aria-label="Demos">
+    <a href="cubes.html">Cubes</a>
+    <a href="tower.html">Tower</a>
+    <a href="materials.html">Materials</a>
+    <a href="lights.html" aria-current="page">Lights</a>
+  </nav>
+</header>
+<main>
+  <div class="stage">
+    <canvas id="canvas" aria-label="Three spot lights and up to 400 small ones at night."></canvas>
+    <p id="message" role="status">Loading</p>
+  </div>
+  <div class="about">
+    <h1>Lights</h1>
+    <p>Three spot lights and up to 400 small ones at night. The spot lights cast shadows and show as beams in the mist. The small lights are sorted into parts of the view, so each pixel only looks at those near it.</p>
+    <p>Drag to look around, scroll or pinch to zoom. <a href="https://github.com/dbrrt/zenity/blob/main/web/demos/lights.zig">Read the source</a></p>
+  </div>
+</main>
+<script type="module" src="demo.js"></script>
+</html>

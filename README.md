@@ -2,6 +2,8 @@
 
 A 3D engine in pure Zig, with no third-party dependencies. Requires Zig 0.16.
 
+**[Try the demos in your browser](https://dbrrt.github.io/zenity/)**
+
 ![Three oranges, a turquoise vase with cotton twigs, a glass, and a brass candlestick on two books, on a wooden table by a window](docs/images/still_life.jpg)
 
 *Drawn by the path tracer: soft light from a window, glass, brass, glazed clay and a lens that blurs what is
@@ -80,7 +82,7 @@ The [guide](docs/guide.md) shows how the parts fit together and what is missing,
 ## Try it
 
 ```sh
-zig build serve -Doptimize=ReleaseFast           # browser demo on http://localhost:8080
+zig build serve -Doptimize=ReleaseFast           # site with the browser demos on http://localhost:8080
 zig build demo -Doptimize=ReleaseFast -- out.png # CPU renderer, to a file
 zig build tower -Doptimize=ReleaseFast -- t.png  # physics, to a file
 zig build gallery -Doptimize=ReleaseFast -- still_life s.png 64 # path tracer; also sunlight, stones, room, neon

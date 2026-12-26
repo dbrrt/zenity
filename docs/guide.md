@@ -32,7 +32,8 @@ Functions that allocate take an allocator first. What they return has a `deinit`
 
 [docs/examples/tower.zig](examples/tower.zig) is a whole program: it lets a ball knock over a tower and
 draws the moment. [src/window.zig](../src/window.zig) does the same in a window, with input, and
-[web/demo.zig](../web/demo.zig) in a browser.
+[web/demos](../web/demos) has programs for the browser, which
+[run on the site](https://dbrrt.github.io/zenity/).
 
 ## Where to find things
 

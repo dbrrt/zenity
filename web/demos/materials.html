@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Materials - zenity demo</title>
+<meta name="description" content="Gold and red plastic, from mirror-smooth to rough, under the sky of any hour.">
+<meta property="og:image" content="https://dbrrt.github.io/zenity/images/materials.jpg">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ffb054' d='M16 2 29 9 16 16 3 9z'/%3E%3Cpath fill='%23e07a1f' d='M3 9l13 7v14L3 23z'/%3E%3Cpath fill='%238fd3d4' d='M29 9 16 16v14l13-7z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="site.css">
+<body class="demo" data-program="materials.wasm">
+<header>
+  <a class="name" href="./">zenity</a>
+  <nav aria-label="Demos">
+    <a href="cubes.html">Cubes</a>
+    <a href="tower.html">Tower</a>
+    <a href="materials.html" aria-current="page">Materials</a>
+    <a href="lights.html">Lights</a>
+  </nav>
+</header>
+<main>
+  <div class="stage">
+    <canvas id="canvas" aria-label="Gold and red plastic, from mirror-smooth to rough, under the sky of any hour."></canvas>
+    <p id="message" role="status">Loading</p>
+  </div>
+  <div class="about">
+    <h1>Materials</h1>
+    <p>Gold and red plastic, from mirror-smooth to rough, under the sky of any hour. Sky and sun are worked out from how air scatters light. Move the hour, and the reflections, shadows and colours follow.</p>
+    <p>Drag to look around, scroll or pinch to zoom. <a href="https://github.com/dbrrt/zenity/blob/main/web/demos/materials.zig">Read the source</a></p>
+  </div>
+</main>
+<script type="module" src="demo.js"></script>
+</html>

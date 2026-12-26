@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Cubes - zenity demo</title>
+<meta name="description" content="576 cubes turn, ride a wave and cast shadows on each other.">
+<meta property="og:image" content="https://dbrrt.github.io/zenity/images/cubes.jpg">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ffb054' d='M16 2 29 9 16 16 3 9z'/%3E%3Cpath fill='%23e07a1f' d='M3 9l13 7v14L3 23z'/%3E%3Cpath fill='%238fd3d4' d='M29 9 16 16v14l13-7z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="site.css">
+<body class="demo" data-program="cubes.wasm">
+<header>
+  <a class="name" href="./">zenity</a>
+  <nav aria-label="Demos">
+    <a href="cubes.html" aria-current="page">Cubes</a>
+    <a href="tower.html">Tower</a>
+    <a href="materials.html">Materials</a>
+    <a href="lights.html">Lights</a>
+  </nav>
+</header>
+<main>
+  <div class="stage">
+    <canvas id="canvas" aria-label="576 cubes turn, ride a wave and cast shadows on each other."></canvas>
+    <p id="message" role="status">Loading</p>
+  </div>
+  <div class="about">
+    <h1>Cubes</h1>
+    <p>576 cubes turn, ride a wave and cast shadows on each other. Every cube moves in every frame. They share one mesh, so the GPU gets them all in one draw call.</p>
+    <p>Drag to look around, scroll or pinch to zoom. <a href="https://github.com/dbrrt/zenity/blob/main/web/demos/cubes.zig">Read the source</a></p>
+  </div>
+</main>
+<script type="module" src="demo.js"></script>
+</html>

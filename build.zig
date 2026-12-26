@@ -139,16 +139,24 @@ fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Bui
         .cpu_features_add = std.Target.wasm.featureSet(&.{ .simd128, .bulk_memory }),
     });
     // Each step gets only the programs it uses, so that none waits for another to compile.
-    const demo_files = addPages(b, &.{"index.html"});
+    const site_files = addPages(b, &.{ "index.html", "site.css", "demo.js" });
+    _ = site_files.addCopyDirectory(b.path("web/images"), "images", .{});
+    _ = site_files.addCopyDirectory(b.path("docs/images"), "images", .{ .include_extensions = &.{".jpg"} });
     const check_files = addPages(b, &.{ "check.html", "report.js" });
     const bench_files = addPages(b, &.{ "bench.html", "report.js" });
     const programs = [_]struct { []const u8, []const *std.Build.Step.WriteFile }{
-        .{ "demo", &.{ demo_files, check_files } },
+        .{ "demos/cubes", &.{ site_files, check_files } },
+        .{ "demos/tower", &.{site_files} },
+        .{ "demos/materials", &.{site_files} },
+        .{ "demos/lights", &.{site_files} },
         .{ "check", &.{check_files} },
         .{ "bench", &.{bench_files} },
     };
     for (programs) |program| {
-        const name, const users = program;
+        const path, const users = program;
+        const name = std.fs.path.basename(path);
+        // Each demo has a page of its own.
+        if (name.len < path.len) _ = site_files.addCopyFile(b.path(b.fmt("web/{s}.html", .{path})), b.fmt("{s}.html", .{name}));
         const mod = b.createModule(.{
             .root_source_file = b.path("src/zenity.zig"),
             .target = target,
@@ -157,7 +165,7 @@ fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Bui
         const exe = b.addExecutable(.{
             .name = name,
             .root_module = b.createModule(.{
-                .root_source_file = b.path(b.fmt("web/{s}.zig", .{name})),
+                .root_source_file = b.path(b.fmt("web/{s}.zig", .{path})),
                 .strip = optimize != .Debug,
                 .target = target,
                 .optimize = optimize,
@@ -170,11 +178,11 @@ fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Bui
         test_step.dependOn(&exe.step);
     }
     const install = b.addInstallDirectory(.{
-        .source_dir = demo_files.getDirectory(),
+        .source_dir = site_files.getDirectory(),
         .install_dir = .prefix,
         .install_subdir = "web",
     });
-    b.step("web", "Build the browser demo into zig-out/web").dependOn(&install.step);
+    b.step("web", "Build the site with the browser demos into zig-out/web").dependOn(&install.step);
 
     const server = b.addExecutable(.{
         .name = "serve",
@@ -182,9 +190,9 @@ fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Bui
     });
     test_step.dependOn(&server.step);
 
-    const serve = addServer(b, server, demo_files);
+    const serve = addServer(b, server, site_files);
     serve.addArgs(&.{ "--port", b.fmt("{d}", .{port}) });
-    b.step("serve", "Serve the browser demo on localhost").dependOn(&serve.step);
+    b.step("serve", "Serve the site with the browser demos on localhost").dependOn(&serve.step);
 
     const check = addServer(b, server, check_files);
     check.addArgs(&.{ "--run", "check.html", "--browser", browser });

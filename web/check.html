@@ -8,13 +8,13 @@
   import { report } from "./report.js";
   const limit = 0.005;
 
-  /** Runs the demo while its canvas changes size, and checks that each frame fills it. */
+  /** Runs a demo while its canvas changes size, and checks that each frame fills it. */
   async function checkResize(print) {
     const canvas = document.createElement("canvas");
     document.body.append(canvas);
     const setSize = (w, h) => Object.assign(canvas.style, { width: `${w}px`, height: `${h}px` });
     setSize(300, 200);
-    const app = await load(canvas, "demo.wasm", { powerPreference: "low-power" });
+    const app = await load(canvas, "cubes.wasm", { powerPreference: "low-power" });
     run(app);
     let ok = true;
     for (const [w, h] of [[300, 200], [150, 400], [500, 120]]) {
