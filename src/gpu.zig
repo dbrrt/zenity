@@ -248,7 +248,7 @@ pub const Traits = struct {
             .POINT_LIGHTS = scene.point_lights.len > 0,
         };
         for (scene.point_lights) |l| {
-            if (l.cone) |c| t.POINT_SHADOWS = t.POINT_SHADOWS or c.casts_shadow;
+            t.POINT_SHADOWS = t.POINT_SHADOWS or if (l.cone) |c| c.casts_shadow else l.casts_shadow;
         }
         return t;
     }

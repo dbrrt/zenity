@@ -134,7 +134,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 110 | Particles on the GPU | yes |
 | 111 | A benchmark of large meshes, textures and shadows against three.js | |
 | **Lights and shadows** | | |
-| 112 | Shadows from point lights in every direction | |
+| 112 | Shadows from point lights in every direction | yes |
 | 113 | Shadow cascades for large outdoor scenes | |
 | 114 | Shadows that get softer with distance | |
 | 115 | Rectangular area lights | |

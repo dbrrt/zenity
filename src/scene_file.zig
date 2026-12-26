@@ -66,6 +66,7 @@ pub const SceneFile = struct {
         position: Triple,
         color: Triple = .{ 1, 1, 1 },
         range: ?f32 = null,
+        casts_shadow: bool = false,
         cone: ?struct { direction: Triple, inner_angle: f32 = 0, outer_angle: f32 = 45, casts_shadow: bool = false } = null,
     };
 
@@ -228,6 +229,7 @@ const Loader = struct {
             .position = vec(v.position),
             .color = vec(v.color),
             .range = v.range orelse std.math.inf(f32),
+            .casts_shadow = v.casts_shadow,
             .cone = if (v.cone) |k| .{
                 .direction = vec(k.direction),
                 .inner_angle = radians(k.inner_angle),

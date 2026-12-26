@@ -369,6 +369,9 @@ pub const PointLight = struct {
     range: f32 = std.math.inf(f32),
     /// Makes this a spot light.
     cone: ?Cone = null,
+    /// Makes objects cast shadows all around it. Costs as much as six spot lights with shadows. Those have
+    /// `Cone.casts_shadow` instead. Blended objects never cast shadows.
+    casts_shadow: bool = false,
 
     pub const Cone = struct {
         /// The direction the light travels in.
@@ -453,6 +456,8 @@ pub const Surroundings = struct {
 pub const Scene = struct {
     pub const max_point_lights = 32;
     pub const max_spot_shadows = 4;
+    /// Of lights without a cone.
+    pub const max_round_shadows = 2;
     pub const max_shadow_map_size = 8192;
 
     camera: Camera,
@@ -492,11 +497,12 @@ pub const Scene = struct {
         }
         if (scene.point_lights.len > max_point_lights) return error.TooManyLights;
         var spot_shadows: usize = 0;
+        var round_shadows: usize = 0;
         for (scene.point_lights) |l| {
             try l.validate();
-            if (l.cone) |c| spot_shadows += @intFromBool(c.casts_shadow);
+            if (l.cone) |c| spot_shadows += @intFromBool(c.casts_shadow) else round_shadows += @intFromBool(l.casts_shadow);
         }
-        if (spot_shadows > max_spot_shadows) return error.TooManyLights;
+        if (spot_shadows > max_spot_shadows or round_shadows > max_round_shadows) return error.TooManyLights;
         try validateColor(scene.ambient);
         if (scene.ambient_ground) |c| try validateColor(c);
         try validateColor(scene.background);

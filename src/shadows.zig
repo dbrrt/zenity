@@ -8,7 +8,7 @@ const scene_mod = @import("scene.zig");
 const Camera = scene_mod.Camera;
 const Scene = scene_mod.Scene;
 
-pub const max_shadows = 1 + Scene.max_spot_shadows;
+pub const max_shadows = 1 + Scene.max_spot_shadows + 6 * Scene.max_round_shadows;
 
 /// How a light sees the scene. Matches `Shadow` in shader.wgsl.
 pub const Projection = extern struct {
@@ -26,11 +26,22 @@ pub const Shadow = struct {
     projection: Projection,
 };
 
+const faces = [6]Vec3{ .init(1, 0, 0), .init(-1, 0, 0), .init(0, 1, 0), .init(0, -1, 0), .init(0, 0, 1), .init(0, 0, -1) };
+
+/// Which of six views around a light shows what lies in direction `d` from it.
+pub fn faceOf(d: Vec3) u8 {
+    const x, const y, const z = .{ @abs(d.x), @abs(d.y), @abs(d.z) };
+    if (x >= y and x >= z) return if (d.x >= 0) 0 else 1;
+    if (y >= z) return if (d.y >= 0) 2 else 3;
+    return if (d.z >= 0) 4 else 5;
+}
+
 /// The shadows of a scene that has passed `validateLighting`.
 pub const List = struct {
     items: [max_shadows]Shadow = undefined,
     len: usize = 0,
-    /// Which shadow belongs to each of the scene's point lights.
+    /// Which shadow belongs to each of the scene's point lights. Without a cone it is the first of six, in the
+    /// order of `faceOf`.
     of_point_light: [Scene.max_point_lights]?u8 = @splat(null),
 
     pub fn init(scene: Scene) error{InvalidShadow}!List {
@@ -48,10 +59,25 @@ pub const List = struct {
             }, shadow.size);
         };
         for (scene.point_lights, 0..) |light, i| {
-            const cone = light.cone orelse continue;
+            const far = @min(light.range, 1000);
+            const cone = light.cone orelse {
+                if (!light.casts_shadow) continue;
+                list.of_point_light[i] = @intCast(list.len);
+                // A little wider than a quarter turn, so that soft edges do not reach over the border.
+                const border = 2 * (2.5 + 2 * scene.shadow_softness) / @as(f32, @floatFromInt(scene.shadow_map_size));
+                const half = 1 / (1 - @min(0.8, border));
+                for (faces) |forward| try list.add(scene, .{
+                    .position = light.position,
+                    .target = light.position.add(forward),
+                    .up = forward.perpendicular(),
+                    .fov_y = 2 * std.math.atan(half),
+                    .near = @min(0.05, far / 100),
+                    .far = far,
+                }, 2 * half);
+                continue;
+            };
             if (!cone.casts_shadow) continue;
             const forward = cone.direction.normalize();
-            const far = @min(light.range, 1000);
             // A view as wide as half a turn is not possible.
             const angle = @min(cone.outer_angle, 1.5);
             list.of_point_light[i] = @intCast(list.len);

@@ -22,7 +22,7 @@ struct Frame {
     sky_lights: u32,
     viewport: vec2f,
     harmonics: array<vec4f, 9>,
-    shadows: array<Shadow, 5>,
+    shadows: array<Shadow, 17>,
     point_lights: array<PointLight, 32>,
 }
 
@@ -243,6 +243,18 @@ fn shadow_compare(index: u32, pixel: vec2f, depth: f32) -> f32 {
         return 1.0;
     }
     return select(0.0, 1.0, depth <= textureLoad(shadow_maps, vec2u(pixel), index, 0));
+}
+
+// See faceOf in shadows.zig.
+fn face_of(d: vec3f) -> u32 {
+    let a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) {
+        return select(1u, 0u, d.x >= 0.0);
+    }
+    if (a.y >= a.z) {
+        return select(3u, 2u, d.y >= 0.0);
+    }
+    return select(5u, 4u, d.z >= 0.0);
 }
 
 fn shadow_visibility(index: u32, position: vec3f, normal: vec3f) -> f32 {
@@ -531,7 +543,9 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         var visible = 1.0;
         if (POINT_SHADOWS) {
             if (l.shadow >= 0) {
-                visible = shadow_visibility(u32(l.shadow), in.world, normal);
+                // Without a cone there are six views.
+                let face = select(0u, face_of(in.world - l.position), l.cone_scale == 0.0);
+                visible = shadow_visibility(u32(l.shadow) + face, in.world, normal);
             }
         }
         let cone = saturate(dot(l.cone_direction, -to_light) * l.cone_scale + l.cone_offset);

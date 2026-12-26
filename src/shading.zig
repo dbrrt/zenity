@@ -157,7 +157,7 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
         const offset = l.position.sub(s.position);
         const to_light = offset.normalize();
         const cone = if (l.cone) |c| c.strength(to_light.negate()) else 1;
-        const visible = if (shadow) |i| lighting.shadows[i].visibility(s.position, normal) else 1;
+        const visible = if (shadow) |i| lighting.shadows[if (l.cone == null) i + shadows.faceOf(offset.negate()) else i].visibility(s.position, normal) else 1;
         light = light.add(brdf.reflect(to_light).mul(l.color).scale(falloff(l, offset.length()) * cone * visible));
     }
     return finish(lighting, material, s, light.add(emissive), alpha);

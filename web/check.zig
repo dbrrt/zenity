@@ -243,6 +243,17 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .shadow_softness = 2.5,
         .instances = &room,
     } },
+    .{ .name = "round shadows", .scene = .{
+        .camera = camera,
+        .ambient = .init(0.05, 0.05, 0.05),
+        .shadow_map_size = 256,
+        .instances = &room,
+        .point_lights = &.{
+            .{ .position = .init(0.3, 0.9, 0.9), .color = .init(3, 2, 1), .casts_shadow = true },
+            .{ .position = .init(2.5, 2.5, 1), .color = .init(1, 3, 6), .cone = .{ .direction = .init(-1, -1, -0.5), .casts_shadow = true } },
+            .{ .position = .init(-2, 1.5, -1), .color = .init(0.5, 1, 3), .range = 9, .casts_shadow = true },
+        },
+    } },
     .{ .name = "spot shadows", .scene = .{
         .camera = camera,
         .light = .{ .direction = .init(0.7, -1, -0.3), .color = .init(0.2, 0.2, 0.2), .shadow = .{ .size = 8 } },

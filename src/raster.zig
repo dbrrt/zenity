@@ -33,7 +33,8 @@ pub const RenderError = error{
     InvalidOverlay,
     /// The area or the map has an unusable size.
     InvalidShadow,
-    /// More than `Scene.max_point_lights`, or more than `Scene.max_spot_shadows` with shadows.
+    /// More than `Scene.max_point_lights`, or too many with shadows: see
+    /// `Scene.max_spot_shadows` and `Scene.max_round_shadows`.
     TooManyLights,
     /// A colour is negative or not finite.
     InvalidColor,
@@ -1057,6 +1058,41 @@ test "blended surfaces mix with what is behind, in any order" {
         for (fb.pixel(4, 4), expected) |a, e| try testing.expect(@max(a, e) - @min(a, e) <= 1);
         try expectPixel(fb, 0, 0, blue);
     }
+}
+
+test "a point light casts shadows all around, without seams" {
+    // Inside a box, with a rod to each side of the light.
+    const gpa = testing.allocator;
+    const light: Vec3 = .init(0.1, 0.05, -0.15);
+    var instances: [12]Instance = undefined;
+    for (0..6) |i| {
+        var d: [3]f32 = @splat(0);
+        d[i / 2] = if (i % 2 == 0) 1 else -1;
+        const out: Vec3 = .fromArray(d);
+        instances[i] = .{ .mesh = &meshes.cube, .transform = .{ .translation = out.scale(4.5), .scale = .init(if (i / 2 == 0) 1 else 30, if (i / 2 == 1) 1 else 30, if (i / 2 == 2) 1 else 30) } };
+        instances[6 + i] = .{ .mesh = &meshes.cube, .transform = .{ .translation = light.add(out), .scale = .splat(0.4) } };
+    }
+    for ([_]f32{ 0, 1, 3 }) |softness| for (0..6) |i| {
+        var d: [3]f32 = @splat(0);
+        d[i / 2] = if (i % 2 == 0) 1 else -1;
+        const out: Vec3 = .fromArray(d);
+        // From behind the small cube, so that only its shadow on the wall is seen.
+        const camera: scene_mod.Camera = .{ .position = light.add(out.scale(1.3)), .target = light.add(out.scale(4)), .up = out.perpendicular(), .fov_y = 2.7, .near = 0.01 };
+        var scene: Scene = .{ .camera = camera, .ambient = .zero, .shadow_map_size = 128, .shadow_softness = softness, .point_lights = &.{.{ .position = light, .color = .splat(40), .casts_shadow = true }}, .instances = &instances };
+        var fb = try renderTest(60, scene);
+        defer fb.deinit(gpa);
+        // Dark in the middle, and lit around it.
+        try testing.expectEqual(0, fb.pixel(30, 30)[0]);
+        try testing.expect(fb.pixel(5, 30)[0] > 100 and fb.pixel(30, 55)[0] > 100);
+        // A single wall is lit evenly, also where two views meet.
+        scene.instances = instances[i..][0..1];
+        var wall = try renderTest(60, scene);
+        defer wall.deinit(gpa);
+        scene.point_lights = &.{.{ .position = light, .color = .splat(40) }};
+        var plain = try renderTest(60, scene);
+        defer plain.deinit(gpa);
+        try testing.expectEqualSlices(Framebuffer.Pixel, plain.pixels, wall.pixels);
+    };
 }
 
 test "added light brightens what is behind, up to white, in any order, and fades in fog" {
