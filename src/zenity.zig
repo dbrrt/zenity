@@ -63,6 +63,7 @@ pub const Picker = @import("Picker.zig");
 pub const Rect = scene.Rect;
 pub const Font = @import("Font.zig");
 pub const text = @import("text.zig");
+pub const truetype = @import("truetype.zig");
 pub const hdr = @import("hdr.zig");
 pub const stl = @import("stl.zig");
 pub const ply = @import("ply.zig");
@@ -112,6 +113,7 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = truetype;
     _ = Font;
     _ = text;
     _ = @import("overlay.zig");

@@ -80,7 +80,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 064 | Fast ray casts against large meshes | yes |
 | 065 | Fast ray casts and queries over many objects | yes |
 | 066 | Text in a built-in font | yes |
-| 067 | TrueType font reading | |
+| 067 | TrueType font reading | yes |
 | 068 | TrueType text | |
 | 069 | Buttons, sliders and labels over the scene | |
 | **Physics** | | |
