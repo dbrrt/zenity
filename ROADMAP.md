@@ -111,7 +111,7 @@ A wave may change the API of an earlier one until version 1.0.
 | **Audio** | | |
 | 092 | WAV files and a mixer | yes |
 | 093 | Positional audio | yes |
-| 094 | Audio in the browser | |
+| 094 | Audio in the browser | yes |
 | **Desktop** | | |
 | 095 | X11 windows showing the CPU renderer | |
 | 096 | X11 keyboard and mouse | |

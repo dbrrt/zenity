@@ -431,6 +431,7 @@ const App = struct {
 
     pub fn frame(_: *App, renderer: *zenity.web.Renderer, f: zenity.web.Frame) !void {
         input = f.input.*;
+        audio = f.audio;
         var scene = scenes[current].scene;
         if (batched) {
             var batch = try renderer.createBatch(scene.instances);
@@ -478,6 +479,18 @@ export fn check_input(step: u32) u32 {
     };
     for (expectations, 1..) |met, i| if (!met) return @intCast(i);
     return 0;
+}
+
+var audio: *zenity.Mixer = undefined;
+
+/// Plays a steady tone on the left.
+export fn check_play() void {
+    const tone = struct {
+        var samples: [500]f32 = undefined;
+        const sound: zenity.Sound = .{ .rate = 22050, .channels = 1, .samples = &samples };
+    };
+    for (&tone.samples, 0..) |*s, i| s.* = 0.5 / std.math.sqrt2 * @sin(std.math.tau * 441 * @as(f32, @floatFromInt(i)) / 22050);
+    _ = audio.play(&tone.sound, .{ .loop = true, .pan = -1 });
 }
 
 export fn check_count() usize {

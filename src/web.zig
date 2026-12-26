@@ -5,6 +5,7 @@ const Allocator = std.mem.Allocator;
 const gpu = @import("gpu.zig");
 const js = @import("web/js.zig");
 const Input = @import("Input.zig");
+const Mixer = @import("Mixer.zig");
 const Handle = js.Handle;
 const geometry = @import("geometry.zig");
 const Aabb = geometry.Aabb;
@@ -1018,6 +1019,9 @@ pub const Frame = struct {
     scale: f32 = 1,
     /// Positions are in canvas pixels.
     input: *const Input,
+    /// Plays sounds. Browsers keep quiet until the user clicks or presses a key; until then, sounds
+    /// go by unheard.
+    audio: *Mixer,
 };
 
 /// Hides the pointer and lets it move without end from the next click on, until the user presses
@@ -1033,6 +1037,8 @@ pub fn exportApp(comptime App: type) void {
         var app: App = undefined;
         var renderer: Renderer = undefined;
         var input: Input = .{};
+        var audio: Mixer = .{};
+        var piece: [512][2]f32 = undefined;
         /// For the names of keys.
         var name: [32]u8 = undefined;
 
@@ -1043,8 +1049,19 @@ pub fn exportApp(comptime App: type) void {
         }
 
         fn frame(time: f64, width: u32, height: u32, scale: f32) callconv(.c) void {
-            app.frame(&renderer, .{ .time = time, .width = width, .height = height, .scale = scale, .input = &input }) catch |err| report(err);
+            app.frame(&renderer, .{ .time = time, .width = width, .height = height, .scale = scale, .input = &input, .audio = &audio }) catch |err| report(err);
             input.endFrame();
+        }
+
+        /// Whether the page needs to open an output for sound.
+        fn audioUsed() callconv(.c) bool {
+            return audio.used;
+        }
+
+        /// Works out the next `count` frames of sound, at most 512, and returns where they are.
+        fn mix(count: usize, rate: u32) callconv(.c) *const [512][2]f32 {
+            audio.mix(piece[0..@min(count, piece.len)], rate);
+            return &piece;
         }
 
         fn nameBuffer() callconv(.c) [*]u8 {
@@ -1102,6 +1119,8 @@ pub fn exportApp(comptime App: type) void {
     };
     @export(&entry.init, .{ .name = "zenity_init" });
     @export(&entry.frame, .{ .name = "zenity_frame" });
+    @export(&entry.audioUsed, .{ .name = "zenity_audio_used" });
+    @export(&entry.mix, .{ .name = "zenity_mix" });
     @export(&entry.nameBuffer, .{ .name = "zenity_name_buffer" });
     @export(&entry.key, .{ .name = "zenity_key" });
     @export(&entry.text, .{ .name = "zenity_text" });

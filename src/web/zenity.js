@@ -83,11 +83,48 @@ export async function load(canvas, wasmUrl, { powerPreference = "high-performanc
     readGamepads(wasm);
     wasm.zenity_frame(seconds, canvas.width, canvas.height, canvas.width / canvas.clientWidth || 1);
     if (app.error) throw app.error;
+    playSound(app, seconds);
   };
   wasm.zenity_init();
   if (app.error) throw app.error;
   listen(app);
   return app;
+}
+
+/** Keeps the speakers supplied for longer than a frame takes. */
+function playSound(app, seconds) {
+  const { exports: wasm } = app;
+  if (!wasm.zenity_audio_used()) return;
+  // Browsers allow sound only after the user has done something on the page.
+  if (!app.audio && app.touched) app.audio = new AudioContext();
+  const passed = Math.min(0.1, Math.max(0, seconds - (app.soundSeconds ?? seconds)));
+  app.soundSeconds = seconds;
+  if (app.audio?.state === "running") {
+    schedule(app, app.audio, app.audio.currentTime + 0.1);
+  } else {
+    // Sounds go by unheard, or all would start at once later.
+    for (let left = Math.round(passed * 48000); left > 0; left -= 512) wasm.zenity_mix(left, 48000);
+  }
+}
+
+/** Hands sound to `context` until it lasts to the time `until`. */
+export function schedule(app, context, until) {
+  const rate = context.sampleRate;
+  // Counted in samples, so that pieces follow each other exactly. After a pause it starts afresh.
+  if (!(app.soundEnd / rate >= context.currentTime)) app.soundEnd = Math.ceil((context.currentTime + 0.01) * rate);
+  while (app.soundEnd / rate < until) {
+    const buffer = context.createBuffer(2, 512, rate);
+    const at = app.exports.zenity_mix(512, rate);
+    const samples = new Float32Array(app.exports.memory.buffer, at, 1024);
+    for (let side = 0; side < 2; side++) {
+      const out = buffer.getChannelData(side);
+      for (let i = 0; i < 512; i++) out[i] = samples[2 * i + side];
+    }
+    const source = new AudioBufferSourceNode(context, { buffer });
+    source.connect(context.destination);
+    source.start(app.soundEnd / rate);
+    app.soundEnd += 512;
+  }
 }
 
 /** Browsers have no events for sticks and buttons, so this asks for them each frame. */
@@ -122,6 +159,13 @@ function listen(app) {
     if (!e.ctrlKey && !e.metaKey && [...e.key].length === 1) wasm.zenity_text(e.key.codePointAt(0));
   });
   canvas.addEventListener("keyup", (e) => key(e, false));
+  for (const type of ["keydown", "pointerdown", "pointerup"]) canvas.addEventListener(type, (e) => {
+    if (!e.isTrusted) return;
+    app.touched = true;
+    // Some browsers start sound only from here, and stop it when the page is in the background.
+    if (!app.audio && wasm.zenity_audio_used()) app.audio = new AudioContext();
+    if (app.audio && app.audio.state !== "running") app.audio.resume().catch(() => {});
+  });
   canvas.addEventListener("blur", () => wasm.zenity_focus_lost());
 
   const scale = () => [canvas.width / canvas.clientWidth, canvas.height / canvas.clientHeight];
