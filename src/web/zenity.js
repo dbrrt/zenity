@@ -55,6 +55,11 @@ export async function load(canvas, wasmUrl, { powerPreference = "high-performanc
       const { to, layout, size } = parse(ptr, len);
       device.queue.writeTexture(to, new Uint8Array(wasm.memory.buffer, dataPtr, dataLen), layout, size);
     },
+    beginComputePass: () => {
+      encoder ??= device.createCommandEncoder();
+      pass = encoder.beginComputePass();
+    },
+    dispatch: (groups) => pass.dispatchWorkgroups(groups),
     beginPass: (ptr, len) => {
       encoder ??= device.createCommandEncoder();
       pass = encoder.beginRenderPass(parse(ptr, len));

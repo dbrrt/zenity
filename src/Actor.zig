@@ -78,12 +78,10 @@ pub fn sample(a: *Actor, clip: @import("animation.zig").Clip, time: f32) void {
     clip.sampleWeights(time, a.weights);
 }
 
-/// Makes everything follow the pose.
+/// Makes everything follow the pose. In a browser, `updateNodes` and `Renderer.poseActor` do the same
+/// with less work for the CPU.
 pub fn update(a: *Actor) void {
-    for (a.nodes, a.model.nodes, a.pose) |*to, node, pose| {
-        const local = pose.matrix();
-        to.* = if (node.parent) |p| a.nodes[p].mul(local) else local;
-    }
+    a.updateNodes();
     for (a.moving) |m| {
         const part = a.model.parts[m.part];
         var from = part.mesh.vertices;
@@ -91,13 +89,24 @@ pub fn update(a: *Actor) void {
             morphing.deform(from, part.shapes, a.weights[part.node], m.vertices);
             from = m.vertices;
         }
-        if (part.skin) |s| {
-            const skin = a.model.skins[s];
-            const joints = a.joints[0..skin.joints.len];
-            skin.matrices(a.nodes, joints);
-            skinning.deform(from, part.influences, joints, m.vertices);
-        }
+        if (part.skin != null) skinning.deform(from, part.influences, a.jointsOf(part), m.vertices);
     }
+}
+
+/// Makes nodes follow the pose, but not the shapes of meshes.
+pub fn updateNodes(a: *Actor) void {
+    for (a.nodes, a.model.nodes, a.pose) |*to, node, pose| {
+        const local = pose.matrix();
+        to.* = if (node.parent) |p| a.nodes[p].mul(local) else local;
+    }
+}
+
+/// How each joint of a part with a skin moves it. Valid until the next call.
+pub fn jointsOf(a: *const Actor, part: Model.Part) []const Mat4 {
+    const skin = a.model.skins[part.skin.?];
+    const joints = a.joints[0..skin.joints.len];
+    skin.matrices(a.nodes, joints);
+    return joints;
 }
 
 /// Appends everything there is to draw, placed by `transform`. The instances borrow the actor.

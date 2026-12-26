@@ -62,6 +62,15 @@ const cut_glass: zenity.Material = .{ .color_texture = &cut_texture, .alpha = .b
 
 /// Bent by `App.init` after the renderer has a straight copy.
 var bent: zenity.Mesh = undefined;
+/// Placed by `App.init`. The last two are out of view.
+var acting: [4]Instance = undefined;
+var actor: zenity.Actor = undefined;
+var actor_parts: [4]zenity.Model.Part = undefined;
+var actor_model: zenity.Model = .{
+    .arena = .{},
+    .nodes = &.{ .{ .weights = &.{ 0, 0, 0, 0, 0 } }, .{ .parent = 0, .transform = .{ .translation = .init(0, 1.5, 0) } }, .{} },
+    .skins = &.{.{ .joints = &.{ 0, 1 }, .inverse_bind = &.{ .identity, (zenity.Transform{ .translation = .init(0, -1.5, 0) }).matrix() } }},
+};
 /// Filled in by `App.init`.
 var sphere: zenity.Mesh = undefined;
 const roughness_texture: zenity.Texture = .{ .width = 16, .height = 8, .pixels = &pattern_pixels, .encoding = .linear };
@@ -306,6 +315,7 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
     .{ .name = "skinned", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &.{
         .{ .mesh = &bent, .color = .init(0.4, 0.8, 0.5), .transform = .{ .translation = .init(0, -0.5, 0) } },
     } } },
+    .{ .name = "bent on the GPU", .batch = false, .drawn = 2, .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &acting } },
     .{ .name = "overlay", .scene = .{ .camera = camera, .finish = .{}, .antialias = true, .background = .splat(0.2), .instances = &.{.{ .mesh = &cube }}, .overlay = &overlay } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
@@ -397,6 +407,8 @@ const App = struct {
         sphere = try zenity.shapes.sphere(gpa, .{});
         try renderer.addMesh(&sphere);
         const straight = try zenity.mesh_tools.transformed(gpa, sphere, .{ .scale = .init(0.8, 3, 0.8) });
+        const straight_kept = try gpa.create(zenity.Mesh);
+        straight_kept.* = straight;
         const vertices = try gpa.dupe(zenity.Vertex, straight.vertices);
         bent = .{ .vertices = vertices, .triangles = straight.triangles };
         try renderer.addMesh(&bent);
@@ -408,6 +420,38 @@ const App = struct {
         const bend: zenity.Transform = .{ .rotation = .fromAxisAngle(.init(0, 0, 1), 1) };
         zenity.skinning.deform(straight.vertices, influences, &.{ .identity, bend.matrix() }, vertices);
         try renderer.updateMesh(&bent);
+        const bulge = try gpa.alloc(zenity.Vec3, vertices.len);
+        const tilts = try gpa.alloc(zenity.Vec3, vertices.len);
+        for (bulge, tilts, straight.vertices) |*b, *t, v| {
+            b.* = .init(v.normal.x * 0.5, 0, v.normal.z * 0.5);
+            t.* = .init(0, v.position.y, 0);
+        }
+        const still: zenity.morphing.Shape = .{ .positions = tilts };
+        const shapes = try gpa.dupe(zenity.morphing.Shape, &.{ .{ .positions = bulge, .normals = tilts }, still, still, still, .{ .positions = tilts, .normals = bulge } });
+        actor_parts = .{
+            .{ .node = 0, .mesh = straight_kept, .color = .init(0.8, 0.5, 0.4), .skin = 0, .influences = influences, .shapes = shapes },
+            .{ .node = 0, .mesh = straight_kept, .color = .init(0.4, 0.5, 0.8), .shapes = shapes },
+            .{ .node = 0, .mesh = straight_kept, .skin = 0, .influences = influences },
+            .{ .node = 0, .mesh = straight_kept, .skin = 0, .influences = influences },
+        };
+        actor_model.parts = &actor_parts;
+        actor = try .init(gpa, &actor_model);
+        try renderer.addActor(&actor);
+        renderer.removeActor(&actor);
+        try renderer.addActor(&actor);
+        actor.pose[1].rotation = .fromAxisAngle(.init(0, 0, 1), -1.2);
+        actor.weights[0][0] = 0.7;
+        actor.weights[0][4] = -0.3;
+        // For the CPU to compare with.
+        actor.update();
+        try renderer.poseActor(&actor);
+        var instances: std.ArrayList(Instance) = .empty;
+        try actor.collect(gpa, .{}, &instances);
+        acting = instances.items[0..4].*;
+        acting[0].transform.translation = .init(-1.2, -0.5, 0);
+        acting[1].transform.translation = .init(1.6, 0, 0);
+        acting[2].transform.translation = .init(0, 40, 0);
+        acting[3].transform.translation = .init(0, -40, 0);
         var colors: [64 * 32]zenity.Vec3 = undefined;
         for (&colors, 0..) |*c, i| {
             const x: f32 = @floatFromInt(i % 64);

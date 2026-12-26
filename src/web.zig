@@ -13,6 +13,9 @@ const Gatherer = @import("gather.zig").Gatherer;
 const Packed = @import("gather.zig").Packed;
 const View = @import("arrange.zig").View;
 const shadows = @import("shadows.zig");
+const skinning = @import("skinning.zig");
+const Actor = @import("Actor.zig");
+const Mat4 = @import("math.zig").Mat4;
 const finish_mod = @import("finish.zig");
 const Finish = finish_mod.Finish;
 const scene_mod = @import("scene.zig");
@@ -60,6 +63,10 @@ pub const Batch = struct {
 pub const Renderer = struct {
     gpa: Allocator,
     meshes: std.AutoHashMapUnmanaged(*const Mesh, GpuMesh) = .empty,
+    /// For meshes of actors.
+    bendings: std.AutoHashMapUnmanaged(*const Mesh, Bending) = .empty,
+    deform_layout: Handle = .none,
+    deform_pipeline: Handle = .none,
     textures: std.AutoHashMapUnmanaged(*const Texture, GpuTexture) = .empty,
     environments: std.AutoHashMapUnmanaged(*const Environment, GpuTexture) = .empty,
     /// What `bind_group` refers to; null for a blank one.
@@ -117,6 +124,26 @@ pub const Renderer = struct {
     pub const Stats = struct { instances: usize = 0, draw_calls: usize = 0 };
 
     const GpuMesh = struct { vertices: Handle, indices: Handle, vertex_count: usize, index_count: u32, bounds: geometry.Sphere };
+
+    /// What the GPU needs to bend a mesh of an actor.
+    const Bending = struct {
+        reach: ?skinning.Reach,
+        /// The longest way that each shape moves a vertex.
+        shape_reach: []const f32,
+        rest_bounds: geometry.Sphere,
+        settings: Handle,
+        rest: Handle,
+        influences: Handle,
+        shapes: Handle,
+        shares: Handle,
+        group: Handle,
+
+        fn release(b: Bending, gpa: Allocator) void {
+            for ([_]Handle{ b.group, b.shares, b.shapes, b.influences, b.rest, b.settings }) |h| if (h != .none) js.release(h);
+            gpa.free(b.shape_reach);
+            if (b.reach) |reach| gpa.free(reach.spheres);
+        }
+    };
 
     const GpuTexture = struct { texture: Handle, view: Handle };
 
@@ -395,7 +422,7 @@ pub const Renderer = struct {
         try mesh.validate();
         if (r.meshes.contains(mesh)) return error.MeshAlreadyAdded;
         try r.meshes.ensureUnusedCapacity(r.gpa, 1);
-        const vertices = try r.upload(js.buffer_usage.vertex, std.mem.sliceAsBytes(mesh.vertices));
+        const vertices = try r.upload(js.buffer_usage.vertex | js.buffer_usage.storage, std.mem.sliceAsBytes(mesh.vertices));
         errdefer js.release(vertices);
         r.meshes.putAssumeCapacity(mesh, .{
             .vertices = vertices,
@@ -414,6 +441,106 @@ pub const Renderer = struct {
         try mesh.validate();
         js.writeBuffer(known.vertices, 0, std.mem.sliceAsBytes(mesh.vertices));
         known.bounds = mesh.bounds();
+    }
+
+    /// Adds the meshes of an actor that change shape, for `poseActor`. The other meshes are those of its
+    /// model, which `addMesh` takes. The actor must not move in memory until `removeActor`.
+    pub fn addActor(r: *Renderer, actor: *const Actor) (error{ InvalidMesh, MeshAlreadyAdded } || Allocator.Error)!void {
+        if (r.deform_pipeline == .none) try r.initDeform();
+        for (actor.meshes, actor.moving) |*mesh, moving| {
+            const part = actor.model.parts[moving.part];
+            if (part.skin != null and part.influences.len != mesh.vertices.len) return error.InvalidMesh;
+            for (part.shapes) |s| if (s.positions.len != mesh.vertices.len or (s.normals.len != 0 and s.normals.len != mesh.vertices.len)) return error.InvalidMesh;
+            try r.addMesh(mesh);
+            errdefer r.removeMesh(mesh);
+            try r.bendings.ensureUnusedCapacity(r.gpa, 1);
+            r.bendings.putAssumeCapacity(mesh, try r.makeBending(actor, part, r.meshes.get(mesh).?.vertices));
+        }
+    }
+
+    /// Releases what `addActor` added.
+    pub fn removeActor(r: *Renderer, actor: *const Actor) void {
+        for (actor.meshes) |*mesh| {
+            if (r.bendings.fetchRemove(mesh)) |b| b.value.release(r.gpa);
+            r.removeMesh(mesh);
+        }
+    }
+
+    /// Bends the meshes of an added actor on the GPU. Call `Actor.updateNodes` before; `Actor.update` is
+    /// not needed. Batches keep the bounds they were made with.
+    pub fn poseActor(r: *Renderer, actor: *const Actor) (error{UnknownMesh} || Allocator.Error)!void {
+        var numbers: std.ArrayList(f32) = .empty;
+        defer numbers.deinit(r.gpa);
+        for (actor.meshes, actor.moving) |*mesh, moving| {
+            const known = r.meshes.getPtr(mesh) orelse return error.UnknownMesh;
+            const bending = r.bendings.getPtr(mesh) orelse return error.UnknownMesh;
+            const part = actor.model.parts[moving.part];
+            numbers.clearRetainingCapacity();
+            var extra: f32 = 0;
+            if (part.shapes.len > 0) {
+                const weights = actor.weights[part.node];
+                try numbers.appendSlice(r.gpa, weights);
+                for (weights, bending.shape_reach) |w, reach| extra += @abs(w) * reach;
+            }
+            try numbers.appendNTimes(r.gpa, 0, std.mem.alignForward(usize, numbers.items.len, 4) - numbers.items.len);
+            known.bounds = .{ .center = bending.rest_bounds.center, .radius = bending.rest_bounds.radius + extra };
+            if (bending.reach) |reach| {
+                const joints = actor.jointsOf(part);
+                try numbers.appendSlice(r.gpa, @ptrCast(joints));
+                known.bounds = reach.bounds(joints, extra);
+            }
+            js.writeBuffer(bending.shares, 0, std.mem.sliceAsBytes(numbers.items));
+            js.beginComputePass();
+            js.setPipeline(r.deform_pipeline);
+            js.setBindGroup(0, bending.group);
+            js.dispatch(@intCast(std.math.divCeil(usize, mesh.vertices.len, 64) catch unreachable));
+            js.endPass();
+        }
+    }
+
+    fn initDeform(r: *Renderer) Allocator.Error!void {
+        var entries: [6]struct { binding: usize, visibility: u32 = js.stage.compute, buffer: struct { type: []const u8 = "read-only-storage" } = .{} } = undefined;
+        for (&entries, 0..) |*e, i| e.* = .{ .binding = i };
+        entries[0].buffer.type = "uniform";
+        entries[5].buffer.type = "storage";
+        r.deform_layout = try js.create(r.gpa, "createBindGroupLayout", .{ .entries = entries });
+        const layout = try js.create(r.gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{r.deform_layout} });
+        defer js.release(layout);
+        const module = try js.create(r.gpa, "createShaderModule", .{ .code = @as([]const u8, @embedFile("web/deform.wgsl")) });
+        defer js.release(module);
+        r.deform_pipeline = try js.create(r.gpa, "createComputePipeline", .{ .layout = layout, .compute = .{ .module = module, .entryPoint = "deform" } });
+    }
+
+    fn makeBending(r: *Renderer, actor: *const Actor, part: @import("Model.zig").Part, vertices: Handle) Allocator.Error!Bending {
+        const rest = part.mesh.vertices;
+        const joint_count = if (part.skin) |s| actor.model.skins[s].joints.len else 0;
+        const shape_reach = try r.gpa.alloc(f32, part.shapes.len);
+        var b: Bending = .{ .reach = null, .shape_reach = shape_reach, .rest_bounds = part.mesh.bounds(), .settings = .none, .rest = .none, .influences = .none, .shapes = .none, .shares = .none, .group = .none };
+        errdefer b.release(r.gpa);
+        if (part.skin != null) b.reach = try .init(r.gpa, rest, part.influences, joint_count);
+
+        const settings = [4]u32{ @intCast(rest.len), @intCast(part.shapes.len), @intFromBool(part.skin != null), 0 };
+        b.settings = try r.upload(js.buffer_usage.uniform, std.mem.asBytes(&settings));
+        b.rest = try r.upload(js.buffer_usage.storage, std.mem.sliceAsBytes(rest));
+        const none = [4]u32{ 0, 0, 0, 0 };
+        b.influences = try r.upload(js.buffer_usage.storage, if (part.skin != null) std.mem.sliceAsBytes(part.influences) else std.mem.asBytes(&none));
+        const changes = try r.gpa.alloc([6]f32, @max(1, part.shapes.len * rest.len));
+        defer r.gpa.free(changes);
+        for (part.shapes, shape_reach, 0..) |shape, *farthest, i| {
+            farthest.* = 0;
+            for (changes[i * rest.len ..][0..rest.len], shape.positions, 0..) |*to, p, k| {
+                const n = if (shape.normals.len > 0) shape.normals[k] else @import("math.zig").Vec3.zero;
+                to.* = p.toArray() ++ n.toArray();
+                farthest.* = @max(farthest.*, p.length());
+            }
+        }
+        b.shapes = try r.upload(js.buffer_usage.storage, std.mem.sliceAsBytes(changes));
+        const share_size = std.mem.alignForward(usize, part.shapes.len, 4) * @sizeOf(f32) + joint_count * @sizeOf(Mat4);
+        b.shares = try js.create(r.gpa, "createBuffer", .{ .size = share_size, .usage = js.buffer_usage.storage | js.buffer_usage.copy_dst });
+        var entries: [6]struct { binding: usize, resource: struct { buffer: Handle } } = undefined;
+        for (&entries, [_]Handle{ b.settings, b.rest, b.influences, b.shapes, b.shares, vertices }, 0..) |*e, buffer, i| e.* = .{ .binding = i, .resource = .{ .buffer = buffer } };
+        b.group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.deform_layout, .entries = entries });
+        return b;
     }
 
     /// Releases a mesh's GPU memory. Does nothing if it was not added.

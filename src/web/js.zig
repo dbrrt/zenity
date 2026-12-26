@@ -24,6 +24,8 @@ const extern_fns = struct {
     extern "zenity" fn writeBuffer(buffer: Handle, offset: usize, ptr: [*]const u8, len: usize) void;
     extern "zenity" fn writeTexture(json: [*]const u8, json_len: usize, ptr: [*]const u8, len: usize) void;
     extern "zenity" fn beginPass(json: [*]const u8, json_len: usize) void;
+    extern "zenity" fn beginComputePass() void;
+    extern "zenity" fn dispatch(groups: u32) void;
     extern "zenity" fn setPipeline(pipeline: Handle) void;
     extern "zenity" fn setBindGroup(index: u32, group: Handle) void;
     extern "zenity" fn setVertexBuffer(slot: u32, buffer: Handle) void;
@@ -45,6 +47,8 @@ pub const canvasIsBgra = extern_fns.canvasIsBgra;
 pub const canvasView = extern_fns.canvasView;
 /// Also frees the memory of buffers and textures.
 pub const release = extern_fns.release;
+pub const beginComputePass = extern_fns.beginComputePass;
+pub const dispatch = extern_fns.dispatch;
 pub const setPipeline = extern_fns.setPipeline;
 pub const setBindGroup = extern_fns.setBindGroup;
 pub const setVertexBuffer = extern_fns.setVertexBuffer;
@@ -95,6 +99,7 @@ pub const buffer_usage = struct {
     pub const index = 0x10;
     pub const vertex = 0x20;
     pub const uniform = 0x40;
+    pub const storage = 0x80;
 };
 
 /// Values of GPUTextureUsage.
@@ -108,4 +113,5 @@ pub const texture_usage = struct {
 pub const stage = struct {
     pub const vertex = 0x1;
     pub const fragment = 0x2;
+    pub const compute = 0x4;
 };

@@ -129,7 +129,7 @@ A wave may change the API of an earlier one until version 1.0.
 | **Speed in the browser** | | |
 | 106 | Smaller instances, so that less is uploaded each frame | yes |
 | 107 | Only changed instances are uploaded | yes |
-| 108 | Skinning and morphing on the GPU | |
+| 108 | Skinning and morphing on the GPU | yes |
 | 109 | Culling on the GPU | |
 | 110 | Particles on the GPU | |
 | 111 | A benchmark of large meshes, textures and shadows against three.js | |

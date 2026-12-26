@@ -114,6 +114,9 @@ comptime {
         _ = &web.Renderer.addTexture;
         _ = &web.Renderer.removeTexture;
         _ = &web.Renderer.updateMesh;
+        _ = &web.Renderer.addActor;
+        _ = &web.Renderer.removeActor;
+        _ = &web.Renderer.poseActor;
         _ = &web.capturePointer;
         _ = &web.Renderer.addEnvironment;
         _ = &web.Renderer.removeEnvironment;
