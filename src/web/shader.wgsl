@@ -237,6 +237,10 @@ fn shadow_visibility(index: u32, position: vec3f, normal: vec3f) -> f32 {
     if (r == 0.0) {
         return shadow_compare(index, floor(p), depth);
     }
+    // See Map.visibility for why this comes before the loops.
+    if (!(all(p > vec2f(-r)) && all(p < vec2f(size + r)))) {
+        return 1.0;
+    }
     var sum = 0.0;
     for (var y = floor(p.y - r); y < p.y + r; y += 1.0) {
         for (var x = floor(p.x - r); x < p.x + r; x += 1.0) {

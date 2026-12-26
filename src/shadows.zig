@@ -106,6 +106,9 @@ pub const Map = struct {
         if (depth > 1) return 1;
         const r = p.softness;
         if (r == 0) return m.compare(@floor(x), @floor(y), depth);
+        // Everything outside the map is lit. This also keeps the loops below from places so far away
+        // that adding 1 changes nothing.
+        if (!(x > -r and y > -r and x < size + r and y < size + r)) return 1;
         // The mean over a square, in which partly covered pixels count for the covered part.
         var sum: f32 = 0;
         var j = @floor(y - r);
@@ -169,5 +172,18 @@ test "soft edges change evenly across their width" {
     for (0..33) |i| {
         const x = (@as(f32, @floatFromInt(i)) - 16) / 4;
         try std.testing.expectApproxEqAbs(std.math.clamp(x / 4 + 0.5, 0, 1), map.visibility(right.scale(x), .zero), 1e-4);
+    }
+}
+
+test "places level with the light, which are far outside the map, are lit" {
+    const scene: Scene = .{
+        .camera = .{ .position = .init(0, 0, 1) },
+        .shadow_map_size = 2048,
+        .point_lights = &.{.{ .position = .init(0, 3, 0), .cone = .{ .direction = .init(0, -1, 0), .outer_angle = 0.4, .casts_shadow = true } }},
+    };
+    const list: List = try .init(scene);
+    const map: Map = .{ .projection = list.items[0].projection, .size = 2048, .depth = &.{} };
+    for ([_]f32{ 1e-3, 1e-5, 1e-7, 0 }) |below| {
+        try std.testing.expectEqual(1, map.visibility(.init(5, 3 - below, 5), .zero));
     }
 }
