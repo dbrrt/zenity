@@ -48,6 +48,27 @@ pub const Packed = extern struct {
     }
 };
 
+/// The content of `Packed` in registers.
+const Pieces = extern struct {
+    a: @Vector(4, u32) align(4),
+    b: @Vector(4, u32) align(4),
+    c: u64 align(4),
+
+    fn init(translation: F4, scale: F4, small: Packed.Small) Pieces {
+        const ends: @Vector(2, u64) = @bitCast(small);
+        const wide: F4 = @bitCast(small);
+        return .{
+            .a = @bitCast(@shuffle(f32, translation, scale, [4]i32{ 0, 1, 2, -1 })),
+            .b = @bitCast(@shuffle(f32, scale, wide, [4]i32{ 1, 2, -1, -2 })),
+            .c = ends[1],
+        };
+    }
+
+    comptime {
+        std.debug.assert(@sizeOf(Pieces) == @sizeOf(Packed));
+    }
+};
+
 fn sum(v: F4) f32 {
     const pairs = v + @shuffle(f32, v, undefined, [4]i32{ 2, 3, 0, 1 });
     return pairs[0] + pairs[1];
@@ -80,7 +101,7 @@ pub const Run = struct {
     count: u32,
 };
 
-/// Keeps its memory between frames.
+/// Keeps its memory between frames, and knows what changes from one to the next.
 pub const Gatherer = struct {
     /// The solid ones in their original order, then blended ones from far to near.
     instances: std.ArrayList(Packed) = .empty,
@@ -88,6 +109,12 @@ pub const Gatherer = struct {
     runs: std.ArrayList(Run) = .empty,
     solid_runs: usize = 0,
     blended: std.ArrayList(Blended) = .empty,
+    /// One for each `block` of instances, whether some differ from the GPU's copy.
+    changed: std.ArrayList(bool) = .empty,
+    /// The GPU has a copy of this many, apart from those that changed.
+    copied: usize = 0,
+
+    pub const block = 256;
 
     const Blended = struct { distance: f32, instance: *const Instance, mirrored: bool };
 
@@ -95,6 +122,7 @@ pub const Gatherer = struct {
         g.instances.deinit(gpa);
         g.runs.deinit(gpa);
         g.blended.deinit(gpa);
+        g.changed.deinit(gpa);
         g.* = undefined;
     }
 
@@ -102,10 +130,12 @@ pub const Gatherer = struct {
     /// `mesh(*const Mesh) !Sphere` and `material(?*const Material) !void`. Without `blends`, blended
     /// instances are left out.
     pub fn gather(g: *Gatherer, gpa: Allocator, view: View, known: anytype, instances: []const Instance, blends: bool) !void {
-        g.instances.clearRetainingCapacity();
         g.runs.clearRetainingCapacity();
         g.blended.clearRetainingCapacity();
+        // The old content stays, to compare with.
         try g.instances.ensureTotalCapacity(gpa, instances.len);
+        const blocks = std.math.divCeil(usize, g.instances.capacity, block) catch unreachable;
+        try g.changed.appendNTimes(gpa, false, blocks -| g.changed.items.len);
 
         const planes: Planes = .init(view.frustum);
         const zero: F4 = @splat(0);
@@ -116,7 +146,6 @@ pub const Gatherer = struct {
         var material: ?*const Material = null;
         var blend = false;
         var run: ?Run = null;
-        const out = g.instances.allocatedSlice().ptr;
         var count: u32 = 0;
 
         for (instances) |*instance| {
@@ -160,11 +189,7 @@ pub const Gatherer = struct {
                 if (run) |r| try g.endRun(gpa, r, count);
                 run = .{ .mesh = instance.mesh, .material = material, .mirrored = mirrored, .first = count, .count = 0 };
             }
-            out[count] = .{
-                .translation = .{ p[0], p[1], p[2] },
-                .scale = .{ s[0], s[1], s[2] },
-                .small = Packed.shrink(q, squared, c),
-            };
+            g.put(count, .init(p, s, Packed.shrink(q, squared, c)));
             count += 1;
         }
         if (run) |r| try g.endRun(gpa, r, count);
@@ -183,11 +208,43 @@ pub const Gatherer = struct {
                 if (run) |r| try g.endRun(gpa, r, count);
                 run = .{ .mesh = i.mesh, .material = i.material, .mirrored = b.mirrored, .first = count, .count = 0 };
             }
-            out[count] = .init(i);
+            const packed_one: Packed = .init(i);
+            g.put(count, @bitCast(packed_one));
             count += 1;
         }
         if (run) |r| try g.endRun(gpa, r, count);
         g.instances.items.len = count;
+    }
+
+    fn put(g: *Gatherer, i: u32, new: Pieces) void {
+        const old: *align(4) Pieces = @ptrCast(&g.instances.allocatedSlice()[i]);
+        const differs = (old.a ^ new.a) | (old.b ^ new.b);
+        if (i >= g.copied or @reduce(.Or, differs) != 0 or old.c != new.c) {
+            old.* = new;
+            g.changed.items[i / block] = true;
+        }
+    }
+
+    /// The next piece of `instances` that the GPU needs, and where it starts. After the last one,
+    /// the GPU has them all. Null if there is none.
+    pub fn nextChange(g: *Gatherer) ?struct { usize, []const Packed } {
+        const all = g.instances.items;
+        const used = g.changed.items[0 .. std.math.divCeil(usize, all.len, block) catch unreachable];
+        const first = std.mem.indexOfScalar(bool, used, true) orelse {
+            g.copied = @max(g.copied, all.len);
+            return null;
+        };
+        var end = first;
+        while (end < used.len and used[end]) : (end += 1) used[end] = false;
+        const from = first * block;
+        // Those after the end may have changed too, and may be used again.
+        return .{ from, g.instances.allocatedSlice()[from..@min(@max(all.len, g.copied), end * block)] };
+    }
+
+    /// The GPU's copy is gone.
+    pub fn forgetCopy(g: *Gatherer) void {
+        g.copied = 0;
+        @memset(g.changed.items, true);
     }
 
     fn endRun(g: *Gatherer, gpa: Allocator, run: Run, end: u32) Allocator.Error!void {
@@ -311,6 +368,50 @@ test "gathers what arranging and splitting into runs gives" {
             try testing.expectEqualDeep(it.next(), run);
         }
         try testing.expectEqual(null, it.next());
+    }
+}
+
+test "only what changed is sent" {
+    const gpa = testing.allocator;
+    const cube = scene_mod.meshes.cube;
+    const view = try (scene_mod.Camera{ .position = .init(0, 0, 50) }).view(1);
+    var prng: std.Random.DefaultPrng = .init(9);
+    const random = prng.random();
+    var instances: [2000]Instance = undefined;
+    for (&instances, 0..) |*i, n| i.* = .{ .mesh = &cube, .transform = .{ .translation = .init(0, 0, @as(f32, @floatFromInt(n)) * 0.01) } };
+    var g: Gatherer = .{};
+    defer g.deinit(gpa);
+    // Stands for the GPU's memory.
+    var copy: [2000]Packed = undefined;
+    var sent: usize = 0;
+    for (0..60) |round| {
+        const n: usize = if (round < 10) 1500 else if (round < 20) 700 else 100 + random.uintLessThan(usize, 1900);
+        if (round > 0) {
+            // The first ones leave the view now and then, which moves all others.
+            if (round % 7 == 0) instances[random.uintLessThan(usize, 2000)].transform.translation.x = if (round % 2 == 0) 0 else 1000;
+            instances[random.uintLessThan(usize, 2000)].color.x = random.float(f32);
+        }
+        const bad: Instance = .{ .mesh = &cube, .color = .splat(-1) };
+        if (round % 5 == 4) {
+            // A refused scene comes between, after some of it has been looked at.
+            var broken = instances;
+            broken[3].color.y = 9;
+            broken[900] = bad;
+            try testing.expectError(error.InvalidColor, g.gather(gpa, view, Known{}, &broken, true));
+        }
+        if (round == 30) {
+            g.forgetCopy();
+            copy = undefined;
+        }
+        try g.gather(gpa, view, Known{}, instances[0..n], true);
+        sent = 0;
+        while (g.nextChange()) |change| {
+            @memcpy(copy[change[0]..][0..change[1].len], change[1]);
+            sent += change[1].len;
+        }
+        try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(g.instances.items), std.mem.sliceAsBytes(copy[0..g.instances.items.len]));
+        if (round == 0) try testing.expectEqual(1500, sent);
+        if (round == 1) try testing.expect(sent <= Gatherer.block);
     }
 }
 
