@@ -72,6 +72,8 @@ pub const Renderer = struct {
     blank: GpuTexture,
     frame: u64 = 0,
     pipelines: std.AutoHashMapUnmanaged(PipelineKey, Handle) = .empty,
+    /// Of the scene that is being drawn.
+    traits: gpu.Traits = .{},
     pipeline_layout: Handle,
     shader: Handle,
     uniforms: Handle,
@@ -131,6 +133,7 @@ pub const Renderer = struct {
         samples: u32 = 1,
         /// Whether to write linear light instead of what is shown.
         linear: bool = false,
+        traits: gpu.Traits = .{},
     };
 
     const SamplerKey = struct {
@@ -508,7 +511,7 @@ pub const Renderer = struct {
     }
 
     fn pipelineKey(r: Renderer, mirrored: bool, material: Material) PipelineKey {
-        return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = material.alpha == .blend, .samples = r.depth.samples, .linear = r.light.texture != .none };
+        return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = material.alpha == .blend, .samples = r.depth.samples, .linear = r.light.texture != .none, .traits = r.traits.with(material) };
     }
 
     /// For drawing something that is not an instance.
@@ -573,7 +576,7 @@ pub const Renderer = struct {
         entry.value_ptr.* = try js.create(r.gpa, "createRenderPipeline", .{
             .layout = r.pipeline_layout,
             .vertex = .{ .module = r.shader, .entryPoint = "vertex", .buffers = gpu.vertex_buffers },
-            .fragment = .{ .module = r.shader, .entryPoint = "fragment", .targets = .{.{
+            .fragment = .{ .module = r.shader, .entryPoint = "fragment", .constants = key.traits, .targets = .{.{
                 .format = if (key.linear) light_format else colorFormat(),
                 .blend = if (key.blend) @as(?Blend, over) else null,
             }} },
@@ -740,6 +743,7 @@ pub const Renderer = struct {
         }
 
         r.frame += 1;
+        r.traits = .ofScene(scene);
         for (batches) |batch| {
             for (batch.runs) |b| try r.prepare(b.run);
         }

@@ -75,6 +75,17 @@ const NORMAL_TEXTURE = 8u;
 const UNLIT = 1u;
 const PHYSICAL = 2u;
 
+// What a pipeline has to deal with, so that simple scenes do not pay for the rest. Matches Traits in
+// gpu.zig. Above all, GPUs can skip hidden pixels early only in shaders without 'discard'.
+override TEXTURES = 15u;
+override SHADING = 0u;
+override CUTOUT = true;
+override FOG = true;
+override SKY_LIGHTS = true;
+override SUN_SHADOW = true;
+override POINT_LIGHTS = true;
+override POINT_SHADOWS = true;
+
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var color_texture: texture_2d<f32>;
@@ -140,7 +151,7 @@ struct Brdf {
 }
 
 fn make_brdf(color: vec3f, metallic: f32, roughness_in: f32, normal: vec3f, to_eye: vec3f) -> Brdf {
-    let physical = material.shading == PHYSICAL;
+    let physical = SHADING == PHYSICAL;
     let roughness = max(roughness_in, 0.045);
     var b: Brdf;
     b.diffuse = select(color, color * (1.0 - metallic), physical);
@@ -207,8 +218,12 @@ fn bend_normal(normal: vec3f, world: vec3f, uv: vec2f) -> vec3f {
 }
 
 fn finish(color: vec3f, alpha: f32, world: vec3f) -> vec4f {
-    let x = distance(world, frame.position) * frame.fog_density;
-    return vec4f(min(mix(frame.fog_color.rgb, color, exp(-x * x)), vec3f(MAX_LIGHT)), alpha);
+    var out = color;
+    if (FOG) {
+        let x = distance(world, frame.position) * frame.fog_density;
+        out = mix(frame.fog_color.rgb, color, exp(-x * x));
+    }
+    return vec4f(min(out, vec3f(MAX_LIGHT)), alpha);
 }
 
 // See Map in shadows.zig.
@@ -265,7 +280,7 @@ fn irradiance(n: vec3f) -> vec3f {
 }
 
 fn ambient_light(normal: vec3f) -> vec3f {
-    if (frame.sky_lights != 0u) {
+    if (SKY_LIGHTS) {
         return irradiance(turn(normal)) * frame.sky_intensity;
     }
     return mix(frame.ambient_ground.xyz, frame.ambient.xyz, normal.y * 0.5 + 0.5);
@@ -279,7 +294,7 @@ fn environment_uv(d: vec3f) -> vec2f {
 
 // See shading.zig.
 fn mirrored(b: Brdf) -> vec3f {
-    if (frame.sky_lights == 0u) {
+    if (!SKY_LIGHTS) {
         return ambient_light(b.normal);
     }
     let uv = environment_uv(normalize(reflect(-b.to_eye, b.normal)));
@@ -447,49 +462,51 @@ fn shadow_fragment(in: ShadowOut) {
 fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     var color = in.color.rgb;
     var alpha = material.opacity * in.color.a;
-    if ((material.textures & COLOR_TEXTURE) != 0u) {
+    if ((TEXTURES & COLOR_TEXTURE) != 0u) {
         let texel = textureSample(color_texture, color_sampler, in.uv);
         color *= texel.rgb;
         alpha *= texel.a;
     }
     var emissive = material.emissive;
-    if ((material.textures & EMISSIVE_TEXTURE) != 0u) {
+    if ((TEXTURES & EMISSIVE_TEXTURE) != 0u) {
         emissive *= textureSample(emissive_texture, emissive_sampler, in.uv).rgb;
     }
     var metallic = material.metallic;
     var roughness = material.roughness;
-    if ((material.textures & METALLIC_ROUGHNESS_TEXTURE) != 0u) {
+    if ((TEXTURES & METALLIC_ROUGHNESS_TEXTURE) != 0u) {
         let texel = textureSample(metallic_roughness_texture, metallic_roughness_sampler, in.uv);
         roughness *= texel.g;
         metallic *= texel.b;
     }
     var normal = in.normal / max(length(in.normal), 1e-30);
-    if ((material.textures & NORMAL_TEXTURE) != 0u) {
+    if ((TEXTURES & NORMAL_TEXTURE) != 0u) {
         normal = bend_normal(normal, in.world, in.uv);
     }
     // After every texture has been read, because that needs all neighbouring pixels.
-    if (alpha < material.alpha_cutoff) {
-        discard;
+    if (CUTOUT) {
+        if (alpha < material.alpha_cutoff) {
+            discard;
+        }
     }
     if (material.alpha_cutoff != 0.0) {
         alpha = 1.0;
     }
-    if (material.shading == UNLIT) {
+    if (SHADING == UNLIT) {
         return finish(color + emissive, alpha, in.world);
     }
     normal *= select(-1.0, 1.0, front);
     let to_eye = normalize(frame.eye.xyz - in.world * frame.eye.w);
     let brdf = make_brdf(color, metallic, roughness, normal, to_eye);
     var light = brdf.diffuse * ambient_light(normal);
-    if (brdf.physical) {
+    if (SHADING == PHYSICAL) {
         light += ambient_specular(brdf) * mirrored(brdf);
     }
     var lit = 1.0;
-    if (frame.light_has_shadow != 0u) {
+    if (SUN_SHADOW) {
         lit = shadow_visibility(0u, in.world, normal);
     }
     light += reflect_light(brdf, frame.to_light.xyz) * frame.light.xyz * lit;
-    for (var i = 0u; i < frame.point_light_count; i++) {
+    for (var i = 0u; POINT_LIGHTS && i < frame.point_light_count; i++) {
         let l = frame.point_lights[i];
         let offset = l.position - in.world;
         let d2 = max(dot(offset, offset), 1e-4);
@@ -497,8 +514,10 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         let window = saturate(1.0 - part * part);
         let to_light = offset / max(length(offset), 1e-30);
         var visible = 1.0;
-        if (l.shadow >= 0) {
-            visible = shadow_visibility(u32(l.shadow), in.world, normal);
+        if (POINT_SHADOWS) {
+            if (l.shadow >= 0) {
+                visible = shadow_visibility(u32(l.shadow), in.world, normal);
+            }
         }
         let cone = saturate(dot(l.cone_direction, -to_light) * l.cone_scale + l.cone_offset);
         light += reflect_light(brdf, to_light) * l.color * (window / d2 * cone * cone * visible);

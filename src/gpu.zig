@@ -228,6 +228,61 @@ const Transform = scene_mod.Transform;
 const transform_offset = @offsetOf(Instance, "transform");
 
 /// `Finish` in finish.wgsl.
+/// What has an effect on the pixels of a material in a scene. Each combination has a shader of its own.
+/// The names are those of the constants in shader.wgsl.
+pub const Traits = struct {
+    /// Of the material: one bit for each of `MaterialUniforms.slots` that is set.
+    TEXTURES: u32 = 0,
+    SHADING: Material.Shading = .matt,
+    CUTOUT: bool = false,
+    /// Of the scene.
+    FOG: bool = true,
+    SKY_LIGHTS: bool = false,
+    SUN_SHADOW: bool = false,
+    POINT_LIGHTS: bool = false,
+    POINT_SHADOWS: bool = false,
+
+    /// Only what the scene decides.
+    pub fn ofScene(scene: Scene) Traits {
+        var t: Traits = .{
+            .FOG = scene.fog != null,
+            .SKY_LIGHTS = if (scene.surroundings) |s| s.lights else false,
+            .SUN_SHADOW = if (scene.light) |l| l.shadow != null else false,
+            .POINT_LIGHTS = scene.point_lights.len > 0,
+        };
+        for (scene.point_lights) |l| {
+            if (l.cone) |c| t.POINT_SHADOWS = t.POINT_SHADOWS or c.casts_shadow;
+        }
+        return t;
+    }
+
+    pub fn with(t: Traits, material: Material) Traits {
+        var out = t;
+        const uniforms: MaterialUniforms = .init(material);
+        out.TEXTURES = uniforms.textures;
+        out.SHADING = material.shading;
+        out.CUTOUT = material.alpha == .cutout;
+        // Without light, the rest makes no difference.
+        if (material.shading == .unlit) out = .{ .TEXTURES = out.TEXTURES, .SHADING = .unlit, .CUTOUT = out.CUTOUT, .FOG = t.FOG };
+        return out;
+    }
+
+    /// WebGPU wants numbers.
+    pub fn jsonStringify(t: Traits, jw: anytype) !void {
+        try jw.beginObject();
+        inline for (@typeInfo(Traits).@"struct".fields) |field| {
+            try jw.objectField(field.name);
+            const value = @field(t, field.name);
+            try jw.write(switch (field.type) {
+                bool => @intFromBool(value),
+                u32 => value,
+                else => @intFromEnum(value),
+            });
+        }
+        try jw.endObject();
+    }
+};
+
 pub const FinishUniforms = extern struct {
     exposure: f32,
     tone_mapping: u32,
@@ -293,5 +348,26 @@ test "vertex attributes are aligned and have distinct locations" {
             try testing.expectEqual(0, used & bit);
             used |= bit;
         }
+    }
+}
+
+test "shader variants depend on what matters, and name constants that exist" {
+    const texture: @import("Texture.zig") = .{ .width = 1, .height = 1, .pixels = &.{@splat(255)} };
+    const camera: scene_mod.Camera = .{ .position = .one };
+    const plain: Traits = .ofScene(.{ .camera = camera });
+    try testing.expectEqual(Traits{ .FOG = false }, plain);
+    const lit: Traits = .ofScene(.{ .camera = camera, .light = .{ .direction = .one, .shadow = .{} }, .point_lights = &.{ .{ .position = .one, .cone = .{ .direction = .one, .casts_shadow = true } }, .{ .position = .one } } });
+    try testing.expect(lit.SUN_SHADOW and lit.POINT_LIGHTS and lit.POINT_SHADOWS);
+    try testing.expectEqual(plain.with(.{ .shading = .unlit }), lit.with(.{ .shading = .unlit }));
+    const leaf = lit.with(.{ .alpha = .{ .cutout = 0.5 }, .normal_texture = &texture });
+    try testing.expect(leaf.CUTOUT and leaf.TEXTURES == 8);
+
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try std.json.Stringify.value(leaf, .{}, &out.writer);
+    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1}", out.written());
+    const shader = @embedFile("web/shader.wgsl");
+    inline for (@typeInfo(Traits).@"struct".fields) |field| {
+        try testing.expect(std.mem.indexOf(u8, shader, "\noverride " ++ field.name ++ " = ") != null);
     }
 }
