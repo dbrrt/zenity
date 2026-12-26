@@ -424,17 +424,24 @@ const Reader = struct {
             if (source.at(i)) |bytes| readElement(n, o, c, width, a.normalized, bytes) else @memset(o[0..@min(n, width)], 0);
         }
         if (a.sparse) |s| {
-            const index_type = try component(s.indices.componentType);
-            const indices = try r.elements(s.indices.bufferView, s.indices.byteOffset, index_type.size(), s.count);
-            const values = try r.elements(s.values.bufferView, s.values.byteOffset, width * c.size(), s.count);
+            const changes = try r.sparse(s, width * c.size());
             for (0..s.count) |i| {
-                const at = try index_type.readInt(indices.at(i).?);
+                const at = try changes.places.kind.readInt(changes.places.source.at(i).?);
                 if (at >= out.len) return error.InvalidModel;
-                readElement(n, &out[at], c, width, a.normalized, values.at(i).?);
+                readElement(n, &out[at], c, width, a.normalized, changes.values.at(i).?);
             }
         }
         for (out) |o| for (o) |v| if (!std.math.isFinite(v)) return error.InvalidModel;
         return out;
+    }
+
+    /// Which elements to replace, and with what.
+    fn sparse(r: *Reader, s: Document.Sparse, size: u32) Error!struct { places: struct { kind: Component, source: Elements }, values: Elements } {
+        const kind = try component(s.indices.componentType);
+        return .{
+            .places = .{ .kind = kind, .source = try r.elements(s.indices.bufferView, s.indices.byteOffset, kind.size(), s.count) },
+            .values = try r.elements(s.values.bufferView, s.values.byteOffset, size, s.count),
+        };
     }
 
     fn readElement(comptime n: usize, out: *[n]f32, c: Component, width: u32, normalized: bool, bytes: []const u8) void {
@@ -450,10 +457,18 @@ const Reader = struct {
     fn readIndices(r: *Reader, index: u32) Error![]u32 {
         const a = try get(r.doc.accessors, index);
         const c = try component(a.componentType);
-        if (!std.mem.eql(u8, a.type, "SCALAR") or a.sparse != null or a.bufferView == null) return error.InvalidModel;
+        if (!std.mem.eql(u8, a.type, "SCALAR") or (a.sparse == null and a.bufferView == null)) return error.InvalidModel;
         const source = try r.elements(a.bufferView, a.byteOffset, c.size(), a.count);
         const out = try r.temp.alloc(u32, a.count);
-        for (out, 0..) |*o, i| o.* = try c.readInt(source.at(i).?);
+        for (out, 0..) |*o, i| o.* = if (source.at(i)) |bytes| try c.readInt(bytes) else 0;
+        if (a.sparse) |s| {
+            const changes = try r.sparse(s, c.size());
+            for (0..s.count) |i| {
+                const at = try changes.places.kind.readInt(changes.places.source.at(i).?);
+                if (at >= out.len) return error.InvalidModel;
+                out[at] = try c.readInt(changes.values.at(i).?);
+            }
+        }
         return out;
     }
 
@@ -860,6 +875,23 @@ fn readGeometry(gpa: Allocator) !void {
 
 test "nodes and meshes" {
     try testing.checkAllAllocationFailures(testing.allocator, readGeometry, .{});
+}
+
+test "indices can be given by what differs" {
+    const gpa = testing.allocator;
+    const change = "\"componentType\": 5123, \"count\": 6, \"type\": \"SCALAR\", \"sparse\": {\"count\": 1, \"indices\": {\"bufferView\": 3, \"componentType\": 5121}, \"values\": {\"bufferView\": 1, \"byteOffset\": 10}}}";
+    const before = "\"componentType\": 5123, \"count\": 6, \"type\": \"SCALAR\"}";
+    const kept = try std.mem.replaceOwned(u8, gpa, test_json, before, change);
+    defer gpa.free(kept);
+    const m = try read(gpa, kept, .{ .files = test_files.files() });
+    defer m.deinit(gpa);
+    try testing.expectEqualSlices([3]u32, &.{ .{ 0, 1, 2 }, .{ 3, 1, 3 } }, m.parts[1].mesh.triangles);
+    // Without data, everything else is zero.
+    const blank = try std.mem.replaceOwned(u8, gpa, test_json, "\"bufferView\": 1, " ++ before, change);
+    defer gpa.free(blank);
+    const n = try read(gpa, blank, .{ .files = test_files.files() });
+    defer n.deinit(gpa);
+    try testing.expectEqualSlices([3]u32, &.{ .{ 0, 0, 0 }, .{ 3, 0, 0 } }, n.parts[1].mesh.triangles);
 }
 
 /// Makes a binary file. The caller frees it.

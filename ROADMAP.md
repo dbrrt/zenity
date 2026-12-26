@@ -123,7 +123,7 @@ A wave may change the API of an earlier one until version 1.0.
 | **Loose ends** | | |
 | 101 | Occlusion textures, also from glTF | yes |
 | 102 | JPEG orientation tags | yes |
-| 103 | Sparse accessors in glTF | |
+| 103 | Sparse accessors in glTF | yes |
 | 104 | TGA, BMP and QOI images | |
 | 105 | Specular strength and index of refraction, also from glTF | |
 | **Speed in the browser** | | |
