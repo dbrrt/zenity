@@ -109,8 +109,8 @@ A wave may change the API of an earlier one until version 1.0.
 | 090 | Vertex cache optimisation | yes |
 | 091 | CPU rendering on several threads | yes |
 | **Audio** | | |
-| 092 | WAV files and a mixer | |
-| 093 | Positional audio | |
+| 092 | WAV files and a mixer | yes |
+| 093 | Positional audio | yes |
 | 094 | Audio in the browser | |
 | **Desktop** | | |
 | 095 | X11 windows showing the CPU renderer | |
