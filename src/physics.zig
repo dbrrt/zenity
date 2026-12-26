@@ -10,4 +10,7 @@ test {
     _ = World;
     _ = @import("physics/Mat3.zig");
     _ = @import("physics/shape.zig");
+    _ = @import("physics/gjk.zig");
+    _ = @import("physics/Polytope.zig");
+    _ = @import("physics/collide.zig");
 }

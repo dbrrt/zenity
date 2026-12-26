@@ -86,7 +86,7 @@ A wave may change the API of an earlier one until version 1.0.
 | **Physics** | | |
 | 070 | Rigid body motion | yes |
 | 071 | Broad phase: find pairs that may touch | yes |
-| 072 | Contacts between spheres, boxes and capsules | |
+| 072 | Contacts between spheres, boxes and capsules | yes |
 | 073 | Contact response with friction and bounce | |
 | 074 | Stable stacks and sleeping bodies | |
 | 075 | Convex hull shapes | |
