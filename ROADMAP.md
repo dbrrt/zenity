@@ -116,7 +116,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 095 | X11 windows showing the CPU renderer | yes |
 | 096 | X11 keyboard and mouse | yes |
 | **Release** | | |
-| 097 | Command to inspect, convert and render models | |
-| 098 | Scene files | |
+| 097 | Command to inspect, convert and render models | yes |
+| 098 | Scene files | yes |
 | 099 | Fuzzing of every decoder | |
 | 100 | New benchmark run, documentation, version 0.1.0 | |

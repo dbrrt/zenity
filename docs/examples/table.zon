@@ -1,0 +1,28 @@
+// Draw it with: zig build model -Doptimize=ReleaseFast -- render docs/examples/table.zon table.png
+.{
+    .camera = .{ .position = .{ 3.2, 3, 4.6 }, .target = .{ 0, 0.8, 0 }, .fov_y = 38 },
+    .light = .{ .direction = .{ -0.6, -1, -0.45 }, .color = .{ 1.25, 1.15, 1 }, .shadow = 8 },
+    .shadow_map_size = 2048,
+    .ambient = .{ 0.2, 0.24, 0.3 },
+    .ambient_ground = .{ 0.1, 0.085, 0.07 },
+    .background = .{ 0.5, 0.62, 0.75 },
+    .finish = .{},
+    .materials = .{
+        .{ .name = "wood", .shading = .physical, .roughness = 0.6 },
+        .{ .name = "gold", .shading = .physical, .metallic = 0.9, .roughness = 0.35 },
+        .{ .name = "clay", .shading = .physical, .roughness = 0.9 },
+        .{ .name = "glass", .shading = .physical, .roughness = 0.1, .alpha = .blend, .opacity = 0.35 },
+    },
+    .objects = .{
+        .{ .shape = .plane, .scale = .{ 14, 1, 14 }, .color = .{ 0.3, 0.28, 0.25 } },
+        // The table.
+        .{ .shape = .{ .cylinder = .{ .top_radius = 1.6, .bottom_radius = 1.6, .height = 0.1, .segments = 64 } }, .position = .{ 0, 0.95, 0 }, .color = .{ 0.4, 0.2, 0.09 }, .material = "wood" },
+        .{ .shape = .{ .cylinder = .{ .top_radius = 0.12, .bottom_radius = 0.7, .height = 0.9 } }, .position = .{ 0, 0.45, 0 }, .color = .{ 0.3, 0.14, 0.06 }, .material = "wood" },
+        // What is on it.
+        .{ .shape = .{ .sphere = .{ .radius = 0.35 } }, .position = .{ -0.7, 1.35, 0.3 }, .color = .{ 1, 0.72, 0.3 }, .material = "gold" },
+        .{ .shape = .{ .torus = .{ .radius = 0.4, .tube_radius = 0.13 } }, .position = .{ 0.75, 1.13, 0.5 }, .color = .{ 0.75, 0.16, 0.1 }, .material = "clay" },
+        .{ .shape = .{ .cone = .{ .radius = 0.35, .height = 0.9 } }, .position = .{ 0.35, 1.45, -0.7 }, .color = .{ 0.15, 0.42, 0.25 }, .material = "clay" },
+        .{ .shape = .{ .capsule = .{} }, .position = .{ -0.35, 1.5, -0.55 }, .color = .{ 0.5, 0.75, 0.9 }, .material = "glass" },
+        .{ .shape = .cube, .position = .{ 0.05, 1.15, 0.65 }, .rotation = .{ 0, 35, 0 }, .scale = .{ 0.3, 0.3, 0.3 }, .color = .{ 0.12, 0.25, 0.6 }, .material = "clay" },
+    },
+}

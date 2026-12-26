@@ -37,6 +37,79 @@ pub fn computeNormals(vertices: []Vertex, triangles: []const [3]u32) void {
     for (vertices) |*v| v.normal = v.normal.normalize();
 }
 
+/// Like `smoothNormals`, but keeps edges sharp where the surface bends by more than `angle`, in
+/// radians. Works for meshes whose triangles share vertices, and for those where they only touch.
+pub fn creaseNormals(gpa: Allocator, mesh: Mesh, angle: f32) Allocator.Error!Mesh {
+    const none = std.math.maxInt(u32);
+    var temp: std.heap.ArenaAllocator = .init(gpa);
+    defer temp.deinit();
+    const a = temp.allocator();
+
+    // Corners are numbered through all triangles. At first each is on its own.
+    const count = 3 * mesh.triangles.len;
+    const parent = try a.alloc(u32, count);
+    for (parent, 0..) |*p, i| p.* = @intCast(i);
+    const faces = try a.alloc(Vec3, mesh.triangles.len);
+    const places = try a.alloc(u32, mesh.vertices.len);
+    var known: std.AutoHashMapUnmanaged([3]u32, u32) = .empty;
+    for (places, mesh.vertices, 0..) |*p, v, i| {
+        // Adding zero turns -0 into 0.
+        p.* = (try known.getOrPutValue(a, @bitCast(v.position.add(.zero)), @intCast(i))).value_ptr.*;
+    }
+    // From the two ends of an edge to the corner where it starts.
+    var edges: std.AutoHashMapUnmanaged([2]u32, u32) = .empty;
+    try edges.ensureTotalCapacity(a, @intCast(count));
+    for (mesh.triangles, faces, 0..) |t, *face, i| {
+        const p = [3]Vec3{ mesh.vertices[t[0]].position, mesh.vertices[t[1]].position, mesh.vertices[t[2]].position };
+        face.* = p[1].sub(p[0]).normalize().cross(p[2].sub(p[0]).normalize()).normalize();
+        for (0..3) |k| edges.putAssumeCapacity(.{ places[t[k]], places[t[(k + 1) % 3]] }, @intCast(3 * i + k));
+    }
+    const limit = @cos(angle);
+    const corner = struct {
+        fn next(c: usize) usize {
+            return if (c % 3 == 2) c - 2 else c + 1;
+        }
+        fn root(parents: []u32, c: usize) u32 {
+            var i: u32 = @intCast(c);
+            while (parents[i] != i) {
+                parents[i] = parents[parents[i]];
+                i = parents[i];
+            }
+            return i;
+        }
+        fn join(m: Mesh, parents: []u32, x: usize, y: usize) void {
+            // Textures and colours may still differ there.
+            const v, const w = .{ m.vertices[m.triangles[x / 3][x % 3]], m.vertices[m.triangles[y / 3][y % 3]] };
+            if (std.meta.eql(v.uv, w.uv) and std.meta.eql(v.color, w.color)) parents[root(parents, x)] = root(parents, y);
+        }
+    };
+    for (mesh.triangles, 0..) |t, i| for (0..3) |k| {
+        const other = edges.get(.{ places[t[(k + 1) % 3]], places[t[k]] }) orelse continue;
+        if (faces[i].dot(faces[other / 3]) < limit) continue;
+        const own = 3 * i + k;
+        corner.join(mesh, parent, own, corner.next(other));
+        corner.join(mesh, parent, corner.next(own), other);
+    };
+
+    // Each group of corners becomes a vertex.
+    const numbers = try a.alloc(u32, count);
+    @memset(numbers, none);
+    var vertices: std.ArrayList(Vertex) = .empty;
+    defer vertices.deinit(gpa);
+    const triangles = try gpa.alloc([3]u32, mesh.triangles.len);
+    errdefer gpa.free(triangles);
+    for (mesh.triangles, triangles, 0..) |from, *to, i| for (from, to, 0..) |v, *o, k| {
+        const number = &numbers[corner.root(parent, 3 * i + k)];
+        if (number.* == none) {
+            number.* = @intCast(vertices.items.len);
+            try vertices.append(gpa, mesh.vertices[v]);
+        }
+        o.* = number.*;
+    };
+    computeNormals(vertices.items, triangles);
+    return .{ .vertices = try vertices.toOwnedSlice(gpa), .triangles = triangles };
+}
+
 /// Gives every triangle its own three vertices and its own normal, for a faceted look.
 pub fn flatNormals(gpa: Allocator, mesh: Mesh) Allocator.Error!Mesh {
     const vertices = try gpa.alloc(Vertex, mesh.triangles.len * 3);
@@ -424,4 +497,36 @@ test "optimize keeps every triangle, and shares more vertices" {
     const odd = try optimize(gpa, .{ .vertices = grid.vertices, .triangles = &.{ .{ 5, 5, 7 }, .{ 7, 5, 9 } } });
     defer odd.deinit(gpa);
     try testing.expectEqual(3, odd.vertices.len);
+}
+
+test "creases stay sharp and the rest becomes smooth" {
+    const gpa = testing.allocator;
+    const shapes = @import("shapes.zig");
+    // Without the seams of textures, which would keep vertices apart.
+    const plain = struct {
+        fn plain(mesh: Mesh) !Mesh {
+            const flat = try flatNormals(testing.allocator, mesh);
+            for (@constCast(flat.vertices)) |*v| v.uv = .{ 0, 0 };
+            return flat;
+        }
+    }.plain;
+    const cylinder = try shapes.cylinder(gpa, .{ .segments = 24 });
+    defer cylinder.deinit(gpa);
+    const loose = try plain(cylinder);
+    defer loose.deinit(gpa);
+    const joined = try weld(gpa, loose, .{});
+    defer joined.deinit(gpa);
+    for ([_]Mesh{ loose, joined }) |mesh| {
+        const m = try creaseNormals(gpa, mesh, 0.6);
+        defer m.deinit(gpa);
+        // Two rings around the side, and two caps whose middle may be a vertex.
+        try testing.expect(m.vertices.len >= 4 * 24 and m.vertices.len <= 4 * 24 + 2);
+        for (m.vertices) |v| {
+            const around = Vec3.init(v.position.x, 0, v.position.z).normalize();
+            try testing.expect(@abs(v.normal.y) > 0.9999 or v.normal.dot(around) > 0.999);
+        }
+    }
+    const same = try creaseNormals(gpa, cube, 0.6);
+    defer same.deinit(gpa);
+    try testing.expectEqual(24, same.vertices.len);
 }

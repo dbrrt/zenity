@@ -14,7 +14,8 @@ A 3D engine in pure Zig, with no third-party dependencies. Requires Zig 0.16.
 *Both drawn by the CPU renderer.*
 
 **Status:** early, and the API still changes. It draws in the browser with WebGPU, and on the CPU to
-an image; a check compares the two. There are no native windows or sound yet.
+an image or a window on Linux; a check compares the two. Sound plays in the browser only, and the GPU
+is not used outside of it yet.
 
 It has:
 
@@ -29,6 +30,9 @@ It has:
   particles
 - path finding over graphs, grids and ground
 - mesh simplification, levels of detail and vertex cache optimisation
+- scenes written by hand in ZON, and a command that inspects, converts, simplifies and draws models
+- sound: WAV files, a mixer, and places that sounds come from
+- windows on Linux, with keyboard and mouse, for the CPU renderer
 - text, also from TrueType fonts, and widgets such as buttons and sliders
 
 With 10,000 or more moving objects it is about twice as fast as three.js's `InstancedMesh`, and far
@@ -41,11 +45,25 @@ What comes next is in the [roadmap](ROADMAP.md).
 ```sh
 zig build serve -Doptimize=ReleaseFast           # browser demo on http://localhost:8080
 zig build demo -Doptimize=ReleaseFast -- out.png # CPU renderer, to a file
+zig build window -Doptimize=ReleaseFast          # CPU renderer, in a window on Linux
 zig build test                                   # needs no display, GPU, or network
 zig build web-check                              # compares browser and CPU output in Chrome
 ```
 
 `serve` takes another port with `-Dport=<number>`. `web-check` and `web-bench` use `google-chrome`; pass `-Dbrowser=<command>` for another Chrome.
+
+## Look at models
+
+`zig build -Doptimize=ReleaseFast` makes a command, `zig-out/bin/zenity`:
+
+```sh
+zenity info chair.glb
+zenity render chair.glb chair.png --turn 45 --sky studio.hdr
+zenity convert scan.stl small.glb --simplify 0.1 --optimize
+zenity render docs/examples/table.zon table.png
+```
+
+The last one draws [a scene written by hand](docs/examples/table.zon).
 
 ## Use it in a browser
 

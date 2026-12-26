@@ -21,6 +21,20 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(demo);
 
+    const command = b.addExecutable(.{
+        .name = "zenity",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/zenity.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zenity", .module = mod }},
+        }),
+    });
+    b.installArtifact(command);
+    const run_command = b.addRunArtifact(command);
+    if (b.args) |args| run_command.addArgs(args);
+    b.step("model", "Inspect, convert or render models: zig build model -- info chair.glb").dependOn(&run_command.step);
+
     const run_demo = b.addRunArtifact(demo);
     if (b.args) |args| run_demo.addArgs(args);
     b.step("demo", "Render the demo scene: zig build demo -- out.png").dependOn(&run_demo.step);
@@ -38,9 +52,11 @@ pub fn build(b: *std.Build) void {
 
     const unit_step = b.step("unit", "Run only the tests, without compiling the programs");
     unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
+    unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = command.root_module })).step);
     const test_step = b.step("test", "Run tests and check that the core compiles for the web");
     test_step.dependOn(unit_step);
     test_step.dependOn(&demo.step);
+    test_step.dependOn(&command.step);
     // Only systems with X servers have what it needs.
     if (target.result.os.tag == .linux) test_step.dependOn(&window.step);
 
