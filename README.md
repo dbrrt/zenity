@@ -2,6 +2,24 @@
 
 A 3D engine in pure Zig, with no third-party dependencies. Requires Zig 0.16.
 
+![Three oranges, a turquoise vase with cotton twigs, a glass, and a brass candlestick on two books, on a wooden table by a window](docs/images/still_life.jpg)
+
+*Drawn by the path tracer: soft light from a window, glass, brass, glazed clay and a lens that blurs what is
+out of focus.*
+
+## Light that behaves like light
+
+The path tracer follows light from the camera back to its sources, bounce by bounce. It draws the same scenes
+as the real-time renderers. These pictures come from
+[docs/examples/gallery.zig](docs/examples/gallery.zig), which makes every shape and texture in code.
+
+| | |
+|---|---|
+| ![A closed room with an orange and a teal wall, a mirror block and a glass ball](docs/images/room.jpg) | ![Neon tubes on a brick wall at night, mirrored in a wet street and in balls of chrome and glass](docs/images/neon.jpg) |
+| One lamp: walls tint what is near them, and the glass ball gathers light on the floor | Glowing tubes are the only lights, with reflections in wet asphalt, chrome and glass |
+
+## In real time
+
 ![The browser demo: a field of 576 coloured cubes that turn and cast shadows, with a small settings panel](docs/images/demo.png)
 
 *The browser demo, drawn with WebGPU.*
@@ -14,10 +32,11 @@ A 3D engine in pure Zig, with no third-party dependencies. Requires Zig 0.16.
 ![A steel ball knocks the upper half off a tower of wooden blocks](docs/images/physics.png)
 
 *A ball hits a tower: [docs/examples/tower.zig](docs/examples/tower.zig). This and the two above are
-drawn by the CPU renderer.*
+drawn by the CPU version of the same renderer.*
 
 **Status:** version 0.1.0. It is young, and the API still changes. It draws in the browser with WebGPU, and on the CPU to
-an image or a window on Linux; a check compares the two. Sound plays in the browser only, and the GPU
+an image or a window on Linux; a check compares the two. The path tracer runs on the CPU, and takes seconds to
+minutes for a picture. Sound plays in the browser only, and the GPU
 is not used outside of it yet.
 
 It has:
@@ -25,6 +44,7 @@ It has:
 - physically based, matt, toon and unlit materials, with textures and transparency
 - directional, point and spot lights, shadows, fog, and light and reflections from panoramic images
 - antialiasing, tone mapping and bloom
+- a path tracer on the CPU, with light that bounces, soft shadows, glass, depth of field and noise removal
 - models from glTF, OBJ, STL and PLY files, and images from PNG, JPEG, TGA, BMP, QOI and Radiance HDR
   files
 - animation with skins, morph targets, blending and inverse kinematics
@@ -52,6 +72,7 @@ The [guide](docs/guide.md) shows how the parts fit together and what is missing,
 zig build serve -Doptimize=ReleaseFast           # browser demo on http://localhost:8080
 zig build demo -Doptimize=ReleaseFast -- out.png # CPU renderer, to a file
 zig build tower -Doptimize=ReleaseFast -- t.png  # physics, to a file
+zig build gallery -Doptimize=ReleaseFast -- still_life s.png 64 # path tracer; also sunlight, room, neon
 zig build window -Doptimize=ReleaseFast          # CPU renderer, in a window on Linux
 zig build test                                   # needs no display, GPU, or network
 zig build web-check                              # compares browser and CPU output in Chrome
@@ -67,11 +88,12 @@ zig build fuzz -Doptimize=ReleaseSafe            # feeds damaged files to every 
 ```sh
 zenity info chair.glb
 zenity render chair.glb chair.png --turn 45 --sky studio.hdr
+zenity render chair.glb photo.png --trace 128
 zenity convert scan.stl small.glb --simplify 0.1 --optimize
 zenity render docs/examples/table.zon table.png
 ```
 
-The last one draws [a scene written by hand](docs/examples/table.zon).
+`--trace` follows light with that many paths for each pixel. The last one draws [a scene written by hand](docs/examples/table.zon).
 
 ## Use it in a browser
 
