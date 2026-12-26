@@ -17,6 +17,8 @@ const collide_mod = @import("collide.zig");
 const solver = @import("solver.zig");
 const Contact = solver.Contact;
 const Mover = solver.Mover;
+const joint_mod = @import("joint.zig");
+const Joint = joint_mod.Joint;
 
 const World = @This();
 
@@ -36,6 +38,10 @@ last_contacts: std.ArrayList(Contact) = .empty,
 known: std.AutoHashMapUnmanaged(Pair, u32) = .empty,
 /// Shared by all free bodies that touch, directly or not. Refers to another slot, up to the first.
 groups: std.ArrayList(u32) = .empty,
+joints: std.ArrayList(JointSlot) = .empty,
+first_free_joint: u32 = none,
+/// Pairs that a joint keeps from touching.
+joined: std.AutoHashMapUnmanaged(Pair, void) = .empty,
 /// Counts groups that fell asleep.
 naps: u32 = 0,
 /// Seconds for which bodies must be at rest to fall asleep. Null to keep them awake.
@@ -44,6 +50,11 @@ sleep_after: ?f32 = 0.5,
 const none = std.math.maxInt(u32);
 
 const Slot = struct { body: ?Body, generation: u32 = 0, next_free: u32 = none };
+
+const JointSlot = struct { joint: ?Joint, generation: u32 = 0, next_free: u32 = none };
+
+/// Refers to a joint, and notices when it is gone.
+pub const JointId = struct { index: u32, generation: u32 };
 
 /// Refers to a body, and notices when it is gone.
 pub const Id = struct { index: u32, generation: u32 };
@@ -157,6 +168,8 @@ pub fn deinit(w: *World) void {
     w.last_contacts.deinit(w.gpa);
     w.known.deinit(w.gpa);
     w.groups.deinit(w.gpa);
+    w.joints.deinit(w.gpa);
+    w.joined.deinit(w.gpa);
     w.* = undefined;
 }
 
@@ -202,6 +215,9 @@ pub fn remove(w: *World, id: Id) void {
     if (id.index < w.boxes.items.len) for (w.boxes.items, 0..) |box, i| {
         if (i < w.slots.items.len and box.overlaps(w.boxes.items[id.index])) w.wakeSlot(@intCast(i));
     };
+    for (w.joints.items, 0..) |slot, i| if (slot.joint) |j| {
+        if (j.a == id.index or j.b == id.index) w.removeJoint(.{ .index = @intCast(i), .generation = slot.generation });
+    };
     const slot = &w.slots.items[id.index];
     slot.* = .{ .body = null, .generation = slot.generation +% 1, .next_free = w.first_free };
     w.first_free = id.index;
@@ -217,6 +233,76 @@ pub fn get(w: *World, id: Id) ?*Body {
 
 pub fn idOf(w: *const World, index: u32) Id {
     return .{ .index = index, .generation = w.slots.items[index].generation };
+}
+
+pub const JointOptions = struct {
+    kind: joint_mod.Kind,
+    /// Where they are joined, in the world.
+    at: Vec3,
+    /// For rods and springs, where the second body is held. `at` is for the first.
+    at_b: ?Vec3 = null,
+    /// What hinges turn about, and sliders move along.
+    axis: Vec3 = .init(1, 0, 0),
+    /// Whether the two bodies can touch each other.
+    collide: bool = false,
+};
+
+/// Joins two bodies as they are now. To join one to the world, use a fixed body. The joint goes
+/// away with either of them.
+pub fn join(w: *World, a: Id, b: Id, options: JointOptions) (Allocator.Error || error{InvalidJoint})!JointId {
+    const at_b = options.at_b orelse options.at;
+    const body_a, const body_b = .{ w.get(a) orelse return error.InvalidJoint, w.get(b) orelse return error.InvalidJoint };
+    if (a.index == b.index or !options.at.isFinite() or !at_b.isFinite() or !options.axis.isFinite() or options.axis.maxAbs() == 0) return error.InvalidJoint;
+    const ok = switch (options.kind) {
+        .ball, .weld => true,
+        inline .hinge, .slider => |v| v.limits.min <= v.limits.max and (if (v.motor) |m| std.math.isFinite(m.speed) and m.strength >= 0 else true),
+        .rod => |v| v.min >= 0 and v.min <= v.max,
+        .spring => |v| v.length >= 0 and std.math.isFinite(v.length) and v.frequency > 0 and std.math.isFinite(v.frequency) and v.damping >= 0,
+    };
+    if (!ok) return error.InvalidJoint;
+    const turn: Quat = .between(.init(1, 0, 0), options.axis);
+    const joint: Joint = .{
+        .a = a.index,
+        .b = b.index,
+        .kind = options.kind,
+        .frames = .{ body_a.pose().inverse().mul(.{ .position = options.at, .rotation = turn }), body_b.pose().inverse().mul(.{ .position = at_b, .rotation = turn }) },
+        .collide = options.collide,
+    };
+    w.wake(a);
+    w.wake(b);
+    if (w.first_free_joint != none) {
+        const index = w.first_free_joint;
+        const slot = &w.joints.items[index];
+        w.first_free_joint = slot.next_free;
+        slot.joint = joint;
+        return .{ .index = index, .generation = slot.generation };
+    }
+    try w.joints.append(w.gpa, .{ .joint = joint });
+    return .{ .index = @intCast(w.joints.items.len - 1), .generation = 0 };
+}
+
+/// Does nothing if the joint is gone already.
+pub fn removeJoint(w: *World, id: JointId) void {
+    const joint = w.getJoint(id) orelse return;
+    w.wakeSlot(joint.a);
+    w.wakeSlot(joint.b);
+    w.joints.items[id.index] = .{ .joint = null, .generation = id.generation +% 1, .next_free = w.first_free_joint };
+    w.first_free_joint = id.index;
+}
+
+/// Null if the joint is gone. Its `kind` may be changed, such as for the speed of a motor. Wake one
+/// of its bodies after that.
+pub fn getJoint(w: *World, id: JointId) ?*Joint {
+    if (id.index >= w.joints.items.len) return null;
+    const slot = &w.joints.items[id.index];
+    if (slot.generation != id.generation) return null;
+    return if (slot.joint) |*j| j else null;
+}
+
+/// The angle of a hinge, how far a slider has moved, or how far apart the points of others are.
+pub fn travel(w: *World, id: JointId) ?f32 {
+    const j = w.getJoint(id) orelse return null;
+    return j.travel(w.slots.items[j.a].body.?.pose(), w.slots.items[j.b].body.?.pose());
 }
 
 /// Wakes a body and all that fell asleep with it.
@@ -242,10 +328,16 @@ pub fn step(w: *World, seconds: f32) Allocator.Error!void {
         const pushed = b.velocity.maxAbs() + b.spin.maxAbs() + b.force.maxAbs() + b.torque.maxAbs() > 0;
         if (b.asleep and pushed) w.wakeSlot(@intCast(i));
     };
+    w.wakeJoined();
+    w.joined.clearRetainingCapacity();
+    for (w.joints.items) |slot| if (slot.joint) |j| {
+        if (!j.collide) try w.joined.put(w.gpa, .{ .a = @min(j.a, j.b), .b = @max(j.a, j.b) }, {});
+    };
     // Each round wakes at least one body, or is the last.
     while (true) {
         try w.findPairs(seconds);
         if (!try w.findContacts(seconds)) break;
+        w.wakeJoined();
     }
     try w.groups.resize(w.gpa, w.slots.items.len);
     // Everything that needs memory is done.
@@ -258,11 +350,14 @@ pub fn step(w: *World, seconds: f32) Allocator.Error!void {
         for (w.slots.items) |*slot| if (slot.body) |*b| {
             if (b.kind == .free and !b.asleep) accelerate(b, w.gravity, h);
         };
+        w.solveJoints(h, soft, .start);
         for (contacts) |*c| c.warmStart(w.mover(c.a), w.mover(c.b));
+        w.solveJoints(h, .init(@min(60, 0.25 / h), 2, h), .solve);
         for (contacts) |*c| c.solve(w.mover(c.a), w.mover(c.b), h, soft);
         for (w.slots.items) |*slot| if (slot.body) |*b| {
             if (b.kind != .fixed and !b.asleep) move(b, h);
         };
+        w.solveJoints(h, null, .solve);
         // Takes back the speed that pushing overlaps apart has added.
         for (contacts) |*c| c.solve(w.mover(c.a), w.mover(c.b), h, null);
     }
@@ -272,6 +367,30 @@ pub fn step(w: *World, seconds: f32) Allocator.Error!void {
         b.torque = .zero;
     };
     w.fallAsleep(contacts, seconds);
+}
+
+/// Bodies that are joined to one that moves cannot sleep.
+fn wakeJoined(w: *World) void {
+    var again = true;
+    while (again) {
+        again = false;
+        for (w.joints.items) |slot| if (slot.joint) |j| {
+            const a, const b = .{ &w.slots.items[j.a].body.?, &w.slots.items[j.b].body.? };
+            if (a.asleep and looks(b.*)) w.wakeSlot(j.a) else if (b.asleep and looks(a.*)) w.wakeSlot(j.b) else continue;
+            again = true;
+        };
+    }
+}
+
+fn solveJoints(w: *World, h: f32, soft: ?solver.Softness, stage: enum { start, solve }) void {
+    for (w.joints.items) |*slot| if (slot.joint) |*j| {
+        const a, const b = .{ w.mover(j.a), w.mover(j.b) };
+        if (!looks(a.body.*) and !looks(b.body.*)) continue;
+        switch (stage) {
+            .start => j.warmStart(a, b, h),
+            .solve => j.solve(a, b, h, soft),
+        }
+    };
 }
 
 fn mover(w: *World, index: u32) Mover {
@@ -340,6 +459,15 @@ fn fallAsleep(w: *World, contacts: []const Contact, seconds: f32) void {
         const x, const y = .{ firstOf(groups, c.a), firstOf(groups, c.b) };
         groups[@max(x, y)] = @min(x, y);
     }
+    for (w.joints.items) |slot| if (slot.joint) |j| {
+        const a, const b = .{ &w.slots.items[j.a].body.?, &w.slots.items[j.b].body.? };
+        for ([_]*Body{ a, b }, [_]*Body{ b, a }) |one, other| {
+            if (one.kind == .guided and looks(one.*)) other.still_for = 0;
+        }
+        if (a.kind != .free or b.kind != .free) continue;
+        const x, const y = .{ firstOf(groups, j.a), firstOf(groups, j.b) };
+        groups[@max(x, y)] = @min(x, y);
+    };
     // The first of each group gets the shortest rest of all.
     for (w.slots.items, 0..) |slot, i| if (slot.body) |b| {
         if (b.kind != .free or b.asleep) continue;
@@ -424,7 +552,9 @@ fn findPairs(w: *World, seconds: f32) Allocator.Error!void {
             if (looks(other) and j < i) continue;
             if (b.kind != .free and other.kind != .free) continue;
             if (b.layers & other.touches == 0 or other.layers & b.touches == 0) continue;
-            try w.pairs.append(w.gpa, .{ .a = @intCast(@min(i, j)), .b = @intCast(@max(i, j)) });
+            const pair: Pair = .{ .a = @intCast(@min(i, j)), .b = @intCast(@max(i, j)) };
+            if (w.joined.contains(pair)) continue;
+            try w.pairs.append(w.gpa, pair);
         }
     }
 }
@@ -763,4 +893,127 @@ test "a ball rolls over a gently rounded hill without sinking in" {
         const height = w.get(id).?.position.length();
         try testing.expect(height > 20.45 and height < 20.52);
     }
+}
+
+const small_box: Shape = .{ .box = .splat(0.1) };
+
+test "a pendulum swings as long as the formula says, and keeps its length" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    const hook = try w.add(.{ .shape = small_box, .kind = .fixed }, .{});
+    for ([_]joint_mod.Kind{ .{ .rod = .{ .min = 2, .max = 2 } }, .ball }) |kind| {
+        const start: Vec3 = .init(2 * @sin(0.2), -2 * @cos(0.2), 0);
+        const bob = try w.add(.{ .shape = .{ .sphere = .{ .radius = 0.01 } }, .position = start, .spin_drag = 0 }, .{});
+        _ = try w.join(hook, bob, .{ .kind = kind, .at = .zero, .at_b = if (kind == .rod) start else null });
+        var crossings: usize = 0;
+        var last: f32 = 1;
+        var time: f32 = 0;
+        // The third crossing of the middle is after one and a quarter swings.
+        while (crossings < 3) : (time += 1.0 / 60.0) {
+            try testing.expect(time < 10);
+            try w.step(1.0 / 60.0);
+            const p = w.get(bob).?.position;
+            try testing.expectApproxEqAbs(2, p.length(), 0.01);
+            if (p.x * last < 0) crossings += 1;
+            last = p.x;
+        }
+        // Wider swings take slightly longer.
+        const period = std.math.tau * @sqrt(2.0 / 9.81) * (1 + 0.04 / 16.0);
+        try testing.expectApproxEqAbs(1.25 * period, time, 0.04);
+        w.remove(bob);
+    }
+}
+
+test "a hinge turns about its axis only, up to its limits, and its motor drives it" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    const wall = try w.add(.{ .shape = small_box, .kind = .fixed }, .{});
+    const door = try w.add(.{ .shape = .{ .box = .init(0.5, 1, 0.05) }, .position = .init(0.6, 0, 0) }, .{});
+    const hinge = try w.join(wall, door, .{ .kind = .{ .hinge = .{ .limits = .{ .min = -0.5, .max = 1.2 } } }, .at = .init(0.1, 0, 0), .axis = .init(0, 1, 0) });
+    w.get(door).?.applyImpulse(.init(0, 200, -400), .init(1, 0.4, 0));
+    var most: f32 = 0;
+    for (0..120) |_| {
+        try w.step(1.0 / 60.0);
+        most = @max(most, w.travel(hinge).?);
+        try testing.expect(w.get(door).?.rotation.rotate(.init(0, 1, 0)).y > 0.9999);
+        try testing.expectApproxEqAbs(0, w.get(door).?.position.y, 0.01);
+    }
+    try testing.expect(most > 1.1 and most < 1.23);
+    w.getJoint(hinge).?.kind.hinge.motor = .{ .speed = 2, .strength = 1e4 };
+    w.wake(door);
+    try run(&w, 1.5);
+    try testing.expectApproxEqAbs(1.2, w.travel(hinge).?, 0.02);
+    w.getJoint(hinge).?.kind.hinge.motor.?.speed = -2;
+    w.wake(door);
+    try run(&w, 0.4);
+    try testing.expectApproxEqAbs(-2, w.get(door).?.spin.y, 0.02);
+    try run(&w, 1.5);
+    try testing.expectApproxEqAbs(-0.5, w.travel(hinge).?, 0.02);
+}
+
+test "a slider with a motor lifts as much as it is strong" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    const base = try w.add(.{ .shape = small_box, .kind = .fixed }, .{});
+    const cage = try w.add(.{ .shape = small_box, .position = .init(0.5, 0, 0) }, .{ .mass = 10 });
+    const lift = try w.join(base, cage, .{ .kind = .{ .slider = .{ .limits = .{ .min = -1, .max = 2 }, .motor = .{ .speed = 1, .strength = 120 } } }, .at = .init(0.5, 0, 0), .axis = .init(0, 1, 0) });
+    try run(&w, 1);
+    // It has 21.9 N to spare, so it takes about half a second to get up to speed.
+    try testing.expectApproxEqAbs(1, w.get(cage).?.velocity.y, 0.02);
+    try testing.expectApproxEqAbs(0.77, w.travel(lift).?, 0.05);
+    try run(&w, 2);
+    try testing.expectApproxEqAbs(2, w.travel(lift).?, 0.02);
+    // Too weak.
+    w.getJoint(lift).?.kind.slider.motor.?.strength = 90;
+    w.wake(cage);
+    try run(&w, 4);
+    try testing.expectApproxEqAbs(-1, w.travel(lift).?, 0.02);
+    try testing.expect(@abs(w.get(cage).?.position.x - 0.5) < 0.01);
+    try testing.expect(w.get(cage).?.rotation.rotate(.init(1, 0, 0)).x > 0.999);
+}
+
+test "a spring swings at its frequency and comes to rest where forces balance" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    const hook = try w.add(.{ .shape = small_box, .kind = .fixed }, .{});
+    const bob = try w.add(.{ .shape = small_box, .position = .init(0, -1, 0) }, .{});
+    _ = try w.join(hook, bob, .{ .kind = .{ .spring = .{ .length = 1, .frequency = 1, .damping = 0.1 } }, .at = .zero, .at_b = .init(0, -1, 0) });
+    // The stretch is g / (2 pi f)^2.
+    const rest = -1 - 9.81 / (std.math.tau * std.math.tau);
+    try run(&w, 0.5);
+    // The far end of the first swing, which damping makes a little shorter.
+    try testing.expectApproxEqAbs(rest - 0.248 * 0.73, w.get(bob).?.position.y, 0.03);
+    try run(&w, 8);
+    try testing.expectApproxEqAbs(rest, w.get(bob).?.position.y, 0.01);
+}
+
+test "a chain hangs together, and a welded cantilever stays stiff" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    var ids: [2][8]Id = undefined;
+    for (&ids, [_]joint_mod.Kind{ .ball, .weld }, 0..) |*row, kind, k| {
+        const z: f32 = @floatFromInt(k * 5);
+        for (row, 0..) |*id, i| {
+            const x: f32 = @floatFromInt(i);
+            id.* = try w.add(.{ .shape = .{ .box = .init(0.5, 0.1, 0.1) }, .kind = if (i == 0) .fixed else .free, .position = .init(x, 0, z) }, .{});
+            if (i > 0) _ = try w.join(row[i - 1], id.*, .{ .kind = kind, .at = .init(x - 0.5, 0, z) });
+        }
+    }
+    for (0..240) |_| {
+        try w.step(1.0 / 60.0);
+        const row = ids[0];
+        for (row[0 .. row.len - 1], row[1..]) |a, b| {
+            const end = w.get(a).?.pose().apply(.init(0.5, 0, 0));
+            try testing.expect(end.distance(w.get(b).?.pose().apply(.init(-0.5, 0, 0))) < 0.03);
+        }
+    }
+    try testing.expect(w.get(ids[1][7]).?.position.y > -1);
+    // Without the first link, everything falls, and its joint is gone.
+    const joints = w.joints.items.len;
+    w.remove(ids[1][0]);
+    try testing.expectEqual(1, w.joints.items[7].generation);
+    try testing.expectEqual(joints, w.joints.items.len);
+    try run(&w, 1);
+    try testing.expect(w.get(ids[1][7]).?.velocity.y < -8);
+    try testing.expectError(error.InvalidJoint, w.join(ids[0][0], ids[1][0], .{ .kind = .ball, .at = .zero }));
 }

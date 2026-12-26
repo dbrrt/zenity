@@ -7,6 +7,7 @@ pub const Hull = @import("physics/Hull.zig");
 pub const Surface = @import("physics/Surface.zig");
 pub const Body = World.Body;
 pub const Id = World.Id;
+pub const Joint = @import("physics/joint.zig").Joint;
 
 test {
     _ = World;
@@ -18,4 +19,5 @@ test {
     _ = @import("physics/Polytope.zig");
     _ = @import("physics/collide.zig");
     _ = @import("physics/solver.zig");
+    _ = @import("physics/joint.zig");
 }
