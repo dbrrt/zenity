@@ -28,6 +28,7 @@ const raster = @import("raster.zig");
 const finish = @import("finish.zig");
 const overlay = @import("overlay.zig");
 const parallel = @import("parallel.zig");
+const denoise = @import("denoise.zig");
 
 pub const Options = struct {
     /// Paths for each pixel. Noise halves with four times as many. Powers of two work best.
@@ -49,6 +50,8 @@ pub const Options = struct {
     /// Light that arrives after a bounce is cut off here, for each path. Prevents single bright pixels, at the
     /// price of slightly darker pictures.
     most_light: f32 = 20,
+    /// Takes out what noise is left, for clean pictures with few samples. Fine shadows may get smoother.
+    denoise: bool = false,
 };
 
 pub const Error = raster.RenderError;
@@ -73,22 +76,33 @@ pub fn light(gpa: Allocator, width: u32, height: u32, scene: Scene, options: Opt
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const world: World = try .init(arena.allocator(), scene, options);
+    const pixels = try gpa.alloc(denoise.Pixel, if (options.denoise) out.len else 0);
+    defer gpa.free(pixels);
     var next_row: std.atomic.Value(u32) = .init(0);
     parallel.run(options.threads, struct {
         world: *const World,
         width: u32,
         height: u32,
         out: []Vec3,
+        pixels: []denoise.Pixel,
         next_row: *std.atomic.Value(u32),
 
         pub fn run(c: @This(), _: usize, _: usize) void {
             while (true) {
                 const y = c.next_row.fetchAdd(1, .monotonic);
                 if (y >= c.height) return;
-                for (c.out[@as(usize, y) * c.width ..][0..c.width], 0..) |*o, x| o.* = c.world.pixel(@intCast(x), y, c.width, c.height);
+                for (@as(usize, y) * c.width..(@as(usize, y) + 1) * c.width, 0..) |i, x| {
+                    const p = c.world.pixel(@intCast(x), y, c.width, c.height);
+                    c.out[i] = p.light;
+                    if (c.pixels.len > 0) c.pixels[i] = p;
+                }
             }
         }
-    }{ .world = &world, .width = width, .height = height, .out = out, .next_row = &next_row });
+    }{ .world = &world, .width = width, .height = height, .out = out, .pixels = pixels, .next_row = &next_row });
+    if (options.denoise) {
+        try denoise.run(gpa, options.threads, width, height, pixels);
+        for (out, pixels) |*o, p| o.* = p.light;
+    }
 }
 
 fn mix(v: u32) u32 {
@@ -441,13 +455,14 @@ const World = struct {
         return .{ p.matrix.transformPoint(v[t[0]].position), p.matrix.transformPoint(v[t[1]].position), p.matrix.transformPoint(v[t[2]].position) };
     }
 
-    fn pixel(w: *const World, x: u32, y: u32, width: u32, height: u32) Vec3 {
+    fn pixel(w: *const World, x: u32, y: u32, width: u32, height: u32) denoise.Pixel {
         const camera = w.scene.camera;
         const count = @max(1, w.options.samples);
         const seed = mix(x ^ mix(y ^ mix(w.options.seed)));
         const lens: Frame = .init(camera.target.sub(camera.position).normalize());
         const focus = w.options.focus orelse camera.target.distance(camera.position);
-        var sum: Vec3 = .zero;
+        var out: denoise.Pixel = .{ .light = .zero, .color = .zero, .variance = 0 };
+        var squares: f32 = 0;
         for (0..count) |i| {
             var dice: Dice = .{ .index = @intCast(i), .seed = seed };
             const at = dice.two();
@@ -462,9 +477,18 @@ const World = struct {
                 ray.origin = ray.origin.add(lens.x.scale(d[0] * w.options.lens_radius)).add(lens.y.scale(d[1] * w.options.lens_radius));
                 ray.direction = sharp.sub(ray.origin).normalize();
             }
-            sum = sum.add(w.follow(ray, &dice));
+            const found = w.follow(ray, &dice, &out);
+            out.light = out.light.add(found);
+            squares += brightness(found) * brightness(found);
         }
-        return sum.scale(1 / @as(f32, @floatFromInt(count))).min(.splat(finish.max_light));
+        const n: f32 = @floatFromInt(count);
+        out.light = out.light.scale(1 / n).min(.splat(finish.max_light));
+        out.color = out.color.scale(1 / n);
+        out.normal = out.normal.scale(1 / n);
+        // Of the average. One sample alone tells nothing about its noise.
+        const b = brightness(out.light);
+        out.variance = if (count == 1) b * b else @max(0, squares / n - b * b) / (n - 1);
+        return out;
     }
 
     fn tent(r: f32) f32 {
@@ -472,7 +496,8 @@ const World = struct {
     }
 
     /// The light that comes along one path, against the direction of `first`.
-    fn follow(w: *const World, first: Ray, dice: *Dice) Vec3 {
+    /// Adds the first colour and normal that are not only seen in a mirror or through clear glass to `shown`.
+    fn follow(w: *const World, first: Ray, dice: *Dice, shown: *denoise.Pixel) Vec3 {
         var ray = first;
         var sum: Vec3 = .zero;
         // The share of light that gets from here to the camera.
@@ -486,9 +511,11 @@ const World = struct {
         // Whether the camera looks here, if need be through things.
         var direct = true;
         var fogged = false;
+        var noted = false;
         while (true) {
             const p = w.nearest(ray) orelse {
                 var c = w.beyond(ray.direction, direct);
+                if (!noted) shown.color = shown.color.add(share.min(.one));
                 if (w.sky) |s| c = c.scale(weigh(density, s.density(ray.direction)));
                 return sum.add(w.limited(share.mul(c), bounces));
             };
@@ -516,9 +543,12 @@ const World = struct {
                 share = share.scale(clarity);
             };
             fogged = true;
+            if (material.shading == .unlit and !noted) shown.color = shown.color.add(share.min(.one));
             if (material.shading == .unlit) return sum.add(w.limited(share.mul(p.color().add(p.emissive())), bounces));
             const glow = p.emissive();
             if (glow.maxAbs() > 0) {
+                if (!noted) shown.color = shown.color.add(share.min(.one));
+                noted = true;
                 const distance = before + p.distance;
                 const other = p.placed.glow * distance * distance / @max(1e-6, @abs(p.face.dot(ray.direction)));
                 sum = sum.add(w.limited(share.mul(glow).scale(if (p.placed.glow > 0) weigh(density, other) else 1), bounces));
@@ -537,6 +567,12 @@ const World = struct {
             const roughness = material.roughness * mr.y;
             const color = p.color();
             const transmission = if (material.shading == .physical) material.transmission * (1 - metallic) else 0;
+            const clear_view = roughness < 0.1 and (transmission > 0.5 or (material.shading == .physical and metallic > 0.9));
+            if (!noted and !clear_view) {
+                shown.color = shown.color.add(share.mul(color).min(.one));
+                shown.normal = shown.normal.add(normal);
+                noted = true;
+            }
             if (transmission > 0 and dice.one() < transmission) {
                 if (p.front) {
                     // Paths never hit these lights by chance.
@@ -909,6 +945,26 @@ test "colours spread to what is near, and glass casts light" {
     const with = try average(.{ .camera = under, .ambient = .zero, .instances = &.{ floor, glowing, glass } }, .{ .samples = 1024, .most_light = 1000 });
     const without = try average(.{ .camera = under, .ambient = .zero, .instances = &.{ floor, glowing } }, .{ .samples = 256 });
     try testing.expect(with.x > 3 * without.x);
+}
+
+test "denoising brings a picture closer to one with many samples" {
+    const gpa = testing.allocator;
+    const scene: Scene = .{ .camera = .{ .position = .init(1, 1.2, 2) }, .ambient = .splat(0.1), .instances = &.{
+        floor,
+        .{ .mesh = &meshes.cube, .color = .init(0.8, 0.3, 0.1) },
+        .{ .mesh = &meshes.cube, .material = &.{ .emissive = .splat(8) }, .transform = .{ .translation = .init(-2, 2, 1) } },
+    } };
+    const size = 32;
+    var good: [size * size]Vec3 = undefined;
+    try light(gpa, size, size, scene, .{ .samples = 512, .bounces = 2, .threads = 4 }, &good);
+    var errors: [2]f32 = undefined;
+    for (&errors, [_]bool{ false, true }) |*e, clean| {
+        var colors: [size * size]Vec3 = undefined;
+        try light(gpa, size, size, scene, .{ .samples = 8, .bounces = 2, .denoise = clean, .threads = 4 }, &colors);
+        e.* = 0;
+        for (colors, good) |c, g| e.* += c.min(.one).distance(g.min(.one));
+    }
+    try testing.expect(errors[1] < errors[0] * 0.65);
 }
 
 test "threads do not change the picture, and mistakes are told" {

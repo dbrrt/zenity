@@ -26,6 +26,7 @@ renderer:
 | In memory, or to a PNG file | `zenity.render`, or `zenity.renderOn` with several threads |
 | In a window on Linux | the same, then `zenity.x11.Window.present` |
 | In a browser, on the GPU | `zenity.web.Renderer.render` |
+| Like a photo, in seconds to minutes | `zenity.trace.render`, which follows light; see [gallery.zig](examples/gallery.zig) |
 
 Functions that allocate take an allocator first. What they return has a `deinit`.
 
@@ -45,14 +46,14 @@ draws the moment. [src/window.zig](../src/window.zig) does the same in a window,
 | place and animate models | `Model.place`, or `Actor` for one that moves; `animation`, `ik`, `easing` |
 | keep a tree of objects | `Graph` |
 | light a scene with a panorama | `hdr`, `Environment`, `Scene.surroundings` |
-| make it look like a photo | `Scene.finish` |
+| make it look like a photo | `Scene.finish`, `trace` |
 | read keyboard, mouse, touch and gamepads | `Input`, `controls` for ready-made cameras |
 | find what is under the pointer | `Picker`, `picking` |
 | move solid things | `physics.World`, `physics.Character` |
 | find ways | `path` for grids and graphs, `NavMesh` for ground |
 | show text and buttons | `Font`, `text`, `Ui` |
 | play sounds | `wav`, `Mixer`; in browsers through `web.Frame.audio` |
-| draw smoke, sparks and lines | `Particles`, `LineList` |
+| draw smoke, sparks and lines | `Particles`, `Spray` for very many, `LineList` |
 
 ## What it cannot do
 

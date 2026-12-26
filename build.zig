@@ -73,6 +73,19 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| run_tower.addArgs(args);
     b.step("tower", "Knock over a tower, and draw it: zig build tower -- tower.png").dependOn(&run_tower.step);
 
+    const gallery = b.addExecutable(.{
+        .name = "zenity-gallery",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("docs/examples/gallery.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zenity", .module = mod }},
+        }),
+    });
+    const run_gallery = b.addRunArtifact(gallery);
+    if (b.args) |args| run_gallery.addArgs(args);
+    b.step("gallery", "Draw a scene with the path tracer: zig build gallery -Doptimize=ReleaseFast -- room out.png").dependOn(&run_gallery.step);
+
     const fuzz_module = b.createModule(.{
         .root_source_file = b.path("tools/fuzz.zig"),
         .target = target,
@@ -96,6 +109,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(unit_step);
     test_step.dependOn(&demo.step);
     test_step.dependOn(&tower.step);
+    test_step.dependOn(&gallery.step);
     test_step.dependOn(&command.step);
     // Only systems with X servers have what it needs.
     if (target.result.os.tag == .linux) test_step.dependOn(&window.step);

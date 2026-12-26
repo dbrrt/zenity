@@ -165,7 +165,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 137 | A path tracer on the CPU for matt surfaces and sky light | yes |
 | 138 | Physical materials and glass in the path tracer | yes |
 | 139 | Direct sampling of lights and panoramas | yes |
-| 140 | Noise removal | |
+| 140 | Noise removal | yes |
 | 141 | Path tracing from the command and scene files | |
 | 142 | Lightmaps baked with the path tracer | |
 | **Geometry** | | |
