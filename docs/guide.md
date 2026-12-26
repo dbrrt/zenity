@@ -63,6 +63,5 @@ draws the moment. [src/window.zig](../src/window.zig) does the same in a window,
   TrueType, not `.otf` with PostScript outlines.
 - The X11 keyboard does not know dead keys, or layouts such as Cyrillic whose letters have old-style
   codes.
-- JPEG orientation tags are ignored.
 - Files are damaged on purpose to test the decoders (`zig build fuzz`), but no one outside has audited
   them.

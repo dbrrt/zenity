@@ -4,13 +4,59 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Image = @import("Image.zig");
 
-/// The caller owns the result. Colour profiles and orientation tags are ignored.
+/// The caller owns the result. Orientation tags are followed, so the picture is
+/// upright. Colour profiles are ignored.
 pub fn decode(gpa: Allocator, bytes: []const u8) Image.DecodeError!Image {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var d: Decoder = .{ .temp = arena.allocator(), .bytes = bytes };
     try d.readMarkers();
-    return d.toImage(gpa);
+    const image = try d.toImage(gpa);
+    if (d.orientation == 1) return image;
+    defer image.deinit(gpa);
+    return turned(gpa, image, d.orientation);
+}
+
+/// How a camera was held, from the Exif data of a picture. 1, which is normal, if it does not say.
+fn readOrientation(data: []const u8) u8 {
+    const tiff = std.mem.cutPrefix(u8, data, "Exif\x00\x00") orelse return 1;
+    if (tiff.len < 8) return 1;
+    const endian: std.builtin.Endian = if (std.mem.startsWith(u8, tiff, "II*\x00")) .little else if (std.mem.startsWith(u8, tiff, "MM\x00*")) .big else return 1;
+    const start = std.mem.readInt(u32, tiff[4..8], endian);
+    if (start > tiff.len or tiff.len - start < 2) return 1;
+    const count = std.mem.readInt(u16, tiff[start..][0..2], endian);
+    var entries = tiff[start + 2 ..];
+    for (0..count) |_| {
+        if (entries.len < 12) return 1;
+        if (std.mem.readInt(u16, entries[0..2], endian) == 0x0112) {
+            const value = std.mem.readInt(u16, entries[8..10], endian);
+            return if (value >= 1 and value <= 8) @intCast(value) else 1;
+        }
+        entries = entries[12..];
+    }
+    return 1;
+}
+
+/// A copy of the image, turned upright.
+fn turned(gpa: Allocator, image: Image, orientation: u8) Allocator.Error!Image {
+    const w, const h = .{ image.width, image.height };
+    const sideways = orientation >= 5;
+    const out: Image = .{ .width = if (sideways) h else w, .height = if (sideways) w else h, .pixels = try gpa.alloc([4]u8, image.pixels.len) };
+    for (out.pixels, 0..) |*p, i| {
+        const x, const y = .{ i % out.width, i / out.width };
+        const from_x, const from_y = switch (orientation) {
+            2 => .{ w - 1 - x, y },
+            3 => .{ w - 1 - x, h - 1 - y },
+            4 => .{ x, h - 1 - y },
+            5 => .{ y, x },
+            6 => .{ y, h - 1 - x },
+            7 => .{ w - 1 - y, h - 1 - x },
+            8 => .{ w - 1 - y, x },
+            else => .{ x, y },
+        };
+        p.* = image.pixels[from_y * w + from_x];
+    }
+    return out;
 }
 
 /// Where each coefficient belongs, in the order in which they are stored.
@@ -173,6 +219,8 @@ const Decoder = struct {
     /// Of an Adobe marker.
     color_transform: ?u8 = null,
     scans: u32 = 0,
+    /// As in Exif.
+    orientation: u8 = 1,
 
     fn readMarkers(d: *Decoder) Image.DecodeError!void {
         if (!std.mem.startsWith(u8, d.bytes, "\xff\xd8")) return error.InvalidImage;
@@ -201,6 +249,9 @@ const Decoder = struct {
                 0xdd => {
                     if (data.len != 2) return error.InvalidImage;
                     d.restart_interval = std.mem.readInt(u16, data[0..2], .big);
+                },
+                0xe1 => if (d.orientation == 1) {
+                    d.orientation = readOrientation(data);
                 },
                 0xee => if (data.len >= 12 and std.mem.startsWith(u8, data, "Adobe")) {
                     d.color_transform = data[11];
@@ -571,6 +622,49 @@ test "pictures look like those of the reference decoder" {
 
 fn decodeOnce(gpa: Allocator, bytes: []const u8) !void {
     (try decode(gpa, bytes)).deinit(gpa);
+}
+
+test "pictures taken sideways are turned upright" {
+    const gpa = testing.allocator;
+    const good = @embedFile("testdata/jpeg/rgb.jpg");
+    const plain = try decode(gpa, good);
+    defer plain.deinit(gpa);
+    const w, const h = .{ plain.width, plain.height };
+    try testing.expect(w != h);
+    // Where the top left corner of the upright picture is in the file.
+    const corners = [_][2]u32{ .{ 0, 0 }, .{ w - 1, 0 }, .{ w - 1, h - 1 }, .{ 0, h - 1 }, .{ 0, 0 }, .{ 0, h - 1 }, .{ w - 1, h - 1 }, .{ w - 1, 0 } };
+    // And the pixel to the right of it.
+    const next = [_][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ -1, 0 }, .{ 1, 0 }, .{ 0, 1 }, .{ 0, -1 }, .{ 0, -1 }, .{ 0, 1 } };
+    for (corners, next, 1..) |corner, step, orientation| for ([_]std.builtin.Endian{ .little, .big }) |endian| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        const o = &out.writer;
+        try o.writeAll("\xff\xd8\xff\xe1");
+        try o.writeInt(u16, 2 + 6 + 8 + 2 + 24, .big);
+        try o.writeAll("Exif\x00\x00");
+        try o.writeAll(if (endian == .little) "II*\x00" else "MM\x00*");
+        try o.writeInt(u32, 8, endian);
+        try o.writeInt(u16, 2, endian);
+        for ([_][2]u16{ .{ 0x0100, 7 }, .{ 0x0112, @intCast(orientation) } }) |entry| {
+            try o.writeInt(u16, entry[0], endian);
+            try o.writeInt(u16, 3, endian);
+            try o.writeInt(u32, 1, endian);
+            try o.writeInt(u16, entry[1], endian);
+            try o.writeInt(u16, 0, endian);
+        }
+        try o.writeAll(good[2..]);
+        const image = try decode(gpa, out.written());
+        defer image.deinit(gpa);
+        try testing.expectEqual(if (orientation >= 5) .{ h, w } else .{ w, h }, .{ image.width, image.height });
+        try testing.expectEqual(plain.pixels[corner[1] * w + corner[0]], image.pixels[0]);
+        const x: usize = @intCast(@as(i32, @intCast(corner[0])) + step[0]);
+        const y: usize = @intCast(@as(i32, @intCast(corner[1])) + step[1]);
+        try testing.expectEqual(plain.pixels[y * w + x], image.pixels[1]);
+    };
+    // Nonsense is ignored.
+    for ([_][]const u8{ "", "Exif\x00\x00", "Exif\x00\x00II*\x00\xff\xff\xff\xff", "Exif\x00\x00II*\x00\x08\x00\x00\x00\xff\xff", "Exif\x00\x00MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x09\x00\x00" }) |data| {
+        try testing.expectEqual(1, readOrientation(data));
+    }
 }
 
 test "damaged pictures never crash or leak" {
