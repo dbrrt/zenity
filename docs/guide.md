@@ -58,6 +58,8 @@ draws the moment. [src/window.zig](../src/window.zig) does the same in a window,
 
 ## What it cannot do
 
+- The path tracer runs on the CPU, and is far from real time. Only it shows `Material.transmission`; the other
+  renderers draw such glass solid.
 - Outside of browsers it draws on the CPU only, plays no sound, and has windows only on systems with an
   X server.
 - Touch and gamepads work in browsers only.

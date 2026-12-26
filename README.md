@@ -13,10 +13,20 @@ The path tracer follows light from the camera back to its sources, bounce by bou
 as the real-time renderers. These pictures come from
 [docs/examples/gallery.zig](docs/examples/gallery.zig), which makes every shape and texture in code.
 
+![A room with sunlight falling through a window onto a table, a rug and a plant](docs/images/sunlight.jpg)
+
+*Only the sun and the sky light this room. Everything the sun does not reach is lit by what bounces off the
+floor, the walls and the ceiling.*
+
 | | |
 |---|---|
 | ![A closed room with an orange and a teal wall, a mirror block and a glass ball](docs/images/room.jpg) | ![Neon tubes on a brick wall at night, mirrored in a wet street and in balls of chrome and glass](docs/images/neon.jpg) |
 | One lamp: walls tint what is near them, and the glass ball gathers light on the floor | Glowing tubes are the only lights, with reflections in wet asphalt, chrome and glass |
+
+![A circle of standing stones on grass in low evening sun](docs/images/stones.jpg)
+
+*A quarter past six on an evening in July: the colours of the sky and the sun follow from the hour, the day and
+the latitude.*
 
 ## In real time
 
@@ -43,6 +53,7 @@ It has:
 
 - physically based, matt, toon and unlit materials, with textures and transparency
 - directional, point and spot lights, shadows, fog, and light and reflections from panoramic images
+- a sky and a sun for every time of day
 - antialiasing, tone mapping and bloom
 - a path tracer on the CPU, with light that bounces, soft shadows, glass, depth of field and noise removal
 - models from glTF, OBJ, STL and PLY files, and images from PNG, JPEG, TGA, BMP, QOI and Radiance HDR
@@ -72,7 +83,7 @@ The [guide](docs/guide.md) shows how the parts fit together and what is missing,
 zig build serve -Doptimize=ReleaseFast           # browser demo on http://localhost:8080
 zig build demo -Doptimize=ReleaseFast -- out.png # CPU renderer, to a file
 zig build tower -Doptimize=ReleaseFast -- t.png  # physics, to a file
-zig build gallery -Doptimize=ReleaseFast -- still_life s.png 64 # path tracer; also sunlight, room, neon
+zig build gallery -Doptimize=ReleaseFast -- still_life s.png 64 # path tracer; also sunlight, stones, room, neon
 zig build window -Doptimize=ReleaseFast          # CPU renderer, in a window on Linux
 zig build test                                   # needs no display, GPU, or network
 zig build web-check                              # compares browser and CPU output in Chrome
