@@ -57,6 +57,8 @@ pub const ik = @import("ik.zig");
 pub const Input = @import("Input.zig");
 pub const controls = @import("controls.zig");
 pub const picking = @import("picking.zig");
+pub const Bvh = @import("Bvh.zig");
+pub const MeshTree = @import("MeshTree.zig");
 pub const hdr = @import("hdr.zig");
 pub const stl = @import("stl.zig");
 pub const ply = @import("ply.zig");
@@ -106,6 +108,8 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = MeshTree;
+    _ = Bvh;
     _ = picking;
     _ = controls;
     _ = Input;
