@@ -2,8 +2,30 @@
 
 A 3D engine in pure Zig, with no third-party dependencies. Requires Zig 0.16.
 
-**Status:** early. It draws lit triangle meshes in the browser with WebGPU, and on the CPU to an image.
-There are no textures, shadows, antialiasing, or native windows yet.
+![The browser demo: a field of 576 coloured cubes that turn and cast shadows, with a small settings panel](docs/images/demo.png)
+
+*The browser demo, drawn with WebGPU.*
+
+| | |
+|---|---|
+| ![Two rows of spheres, gold above and red plastic below, from smooth to rough](docs/images/materials.png) | ![Glowing shapes and cubes at night, lit by spot lights that cast shadows](docs/images/lights.png) |
+| Metal and plastic from smooth to rough, lit by a panoramic sky | Spot lights with shadows, and bloom around things that glow |
+
+*Both drawn by the CPU renderer.*
+
+**Status:** early, and the API still changes. It draws in the browser with WebGPU, and on the CPU to
+an image; a check compares the two. There are no native windows or sound yet, and physics has only
+just begun: bodies fall and spin, but do not collide.
+
+It has:
+
+- physically based, matt, toon and unlit materials, with textures and transparency
+- directional, point and spot lights, shadows, fog, and light and reflections from panoramic images
+- antialiasing, tone mapping and bloom
+- models from glTF, OBJ, STL and PLY files, and images from PNG, JPEG and Radiance HDR files
+- animation with skins, morph targets, blending and inverse kinematics
+- keyboard, mouse, touch and gamepad input, orbit and fly cameras, and picking
+- text, also from TrueType fonts, and widgets such as buttons and sliders
 
 With 10,000 or more moving objects it is about twice as fast as three.js's `InstancedMesh`, and far
 faster than one `Mesh` per object. See [the benchmark](docs/benchmark.md) for conditions and limits.
