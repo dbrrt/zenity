@@ -193,6 +193,11 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .mesh = &cube, .material = &.{ .occlusion_texture = &roughness_texture, .shading = .physical }, .transform = .{ .translation = .init(-1.2, 0.8, 0), .rotation = tilt } },
         .{ .mesh = &cube, .material = &.{ .occlusion_texture = &roughness_texture, .occlusion_strength = 0.4, .color_texture = &linear_texture }, .transform = .{ .translation = .init(0.8, 0.8, 0), .rotation = tilt } },
     } } },
+    .{ .name = "refraction index and specular", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .surroundings = .{ .map = &surroundings, .rotation = 2 }, .instances = &.{
+        .{ .mesh = &sphere, .color = .init(0.2, 0.05, 0.05), .material = &.{ .shading = .physical, .roughness = 0.2, .ior = 2.4 }, .transform = .{ .translation = .init(-1.2, 0.5, 0) } },
+        .{ .mesh = &sphere, .color = .init(0.2, 0.05, 0.05), .material = &.{ .shading = .physical, .roughness = 0.2, .specular = 0.3 }, .transform = .{ .translation = .init(0, 0.5, 0) } },
+        .{ .mesh = &sphere, .color = .init(0.2, 0.05, 0.05), .material = &.{ .shading = .physical, .roughness = 0.2, .ior = 3, .specular_color = .init(0.2, 1, 2) }, .transform = .{ .translation = .init(1.2, 0.5, 0) } },
+    } } },
     .{ .name = "point lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &.{
         .{ .position = .init(-0.6, 0.8, 1), .color = .init(1, 0.2, 0.1) },
         .{ .position = .init(1.8, 1.5, 0.5), .color = .init(0.2, 0.5, 2), .range = 2.5 },

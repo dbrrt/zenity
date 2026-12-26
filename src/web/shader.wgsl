@@ -68,6 +68,9 @@ struct Material {
     // Zero for smooth light.
     bands: f32,
     occlusion_strength: f32,
+    // Reflectance if it is not metal: straight on, and at grazing angles.
+    reflectance: vec3f,
+    grazing: f32,
 }
 const COLOR_TEXTURE = 1u;
 const EMISSIVE_TEXTURE = 2u;
@@ -146,6 +149,7 @@ fn vertex(in: VertexIn) -> VertexOut {
 struct Brdf {
     diffuse: vec3f,
     specular: vec3f,
+    grazing: f32,
     physical: bool,
     a: f32,
     roughness: f32,
@@ -159,7 +163,8 @@ fn make_brdf(color: vec3f, metallic: f32, roughness_in: f32, normal: vec3f, to_e
     let roughness = max(roughness_in, 0.045);
     var b: Brdf;
     b.diffuse = select(color, color * (1.0 - metallic), physical);
-    b.specular = select(vec3f(0.0), mix(vec3f(0.04), color, metallic), physical);
+    b.specular = select(vec3f(0.0), mix(material.reflectance, color, metallic), physical);
+    b.grazing = mix(material.grazing, 1.0, metallic);
     b.physical = physical;
     b.a = roughness * roughness;
     b.roughness = roughness;
@@ -189,14 +194,14 @@ fn reflect_light(b: Brdf, l: vec3f) -> vec3f {
     let distribution = a2 / (d * d);
     let visibility = 0.5 / (n_dot_l * sqrt(b.n_dot_v * b.n_dot_v * (1.0 - a2) + a2) +
         b.n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2));
-    let fresnel = mix(b.specular, vec3f(1.0), pow(1.0 - v_dot_h, 5.0));
+    let fresnel = mix(b.specular, vec3f(b.grazing), pow(1.0 - v_dot_h, 5.0));
     return (b.diffuse * (1.0 - fresnel) + fresnel * distribution * visibility) * n_dot_l;
 }
 
 fn ambient_specular(b: Brdf) -> vec3f {
     let r = b.roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
     let a004 = min(r.x * r.x, exp2(-9.28 * b.n_dot_v)) * r.x + r.y;
-    return b.specular * (-1.04 * a004 + r.z) + vec3f(1.04 * a004 + r.w);
+    return b.specular * (-1.04 * a004 + r.z) + b.grazing * (1.04 * a004 + r.w);
 }
 
 // See bendNormal and alongUv in shading.zig. Neighbouring pixels stand in for the corners.

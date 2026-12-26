@@ -125,7 +125,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 102 | JPEG orientation tags | yes |
 | 103 | Sparse accessors in glTF | yes |
 | 104 | TGA, BMP and QOI images | yes |
-| 105 | Specular strength and index of refraction, also from glTF | |
+| 105 | Specular strength and index of refraction, also from glTF | yes |
 | **Speed in the browser** | | |
 | 106 | Smaller instances, so that less is uploaded each frame | |
 | 107 | Only changed instances are uploaded | |

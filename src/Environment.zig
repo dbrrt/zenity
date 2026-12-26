@@ -320,7 +320,7 @@ test "rough reflections match a sum over the highlight model" {
     try testing.expectEqual(4, e.levels);
     for ([_]f32{ 1.0 / 3.0, 2.0 / 3.0, 1 }) |roughness| for ([_]Vec3{ .init(0.6, 0, -0.8), .init(0, 1, 0), .init(-0.6, 0.8, 0) }) |n| {
         // Seen straight on, by a perfect metal.
-        const brdf: Brdf = .init(.physical, .one, 1, roughness, n, n);
+        const brdf: Brdf = .init(.{ .shading = .physical }, .one, 1, roughness, n, n);
         var sum: Vec3 = .zero;
         var total: f32 = 0;
         for (colors, 0..) |c, i| {

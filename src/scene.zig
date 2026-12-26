@@ -35,6 +35,13 @@ pub const Material = struct {
     metallic: f32 = 0,
     /// From 0 for a mirror to 1 for chalk.
     roughness: f32 = 1,
+    /// How strongly the material bends light: 1.33 for water, 1.5 for glass and most plastics, 2.4 for
+    /// diamond. The higher, the more it mirrors. Has no effect on metals, and needs `physical` shading.
+    ior: f32 = 1.5,
+    /// Weakens what a material that is not metal mirrors, from 1 to 0 for nothing.
+    specular: f32 = 1,
+    /// Tints what a material that is not metal mirrors when seen straight on.
+    specular_color: Vec3 = .one,
     /// How many shades `toon` shading has on the lit side, from 1.
     bands: u32 = 3,
     /// Multiplies `roughness` by its green and `metallic` by its blue channel. Must be `linear`.
@@ -75,6 +82,12 @@ pub const Material = struct {
         toon,
     };
 
+    /// How much light a material that is not metal mirrors when seen straight on.
+    pub fn reflectance(m: Material) Vec3 {
+        const r = (m.ior - 1) / (m.ior + 1);
+        return m.specular_color.scale(r * r).min(.one).scale(m.specular);
+    }
+
     /// The names of the fields that hold textures.
     pub const texture_fields = [_][]const u8{ "color_texture", "emissive_texture", "metallic_roughness_texture", "normal_texture", "occlusion_texture" };
     /// How each of them should be read from a file.
@@ -84,6 +97,8 @@ pub const Material = struct {
         validateColor(m.emissive) catch return error.InvalidMaterial;
         for ([_]f32{ m.opacity, m.metallic, m.roughness, m.occlusion_strength }) |v| if (!(v >= 0 and v <= 1)) return error.InvalidMaterial;
         if (!std.math.isFinite(m.normal_scale)) return error.InvalidMaterial;
+        validateColor(m.specular_color) catch return error.InvalidMaterial;
+        if (!(m.ior >= 1 and m.ior <= 100 and m.specular >= 0 and m.specular <= 1)) return error.InvalidMaterial;
         if (m.bands == 0 or m.bands > 1000) return error.InvalidMaterial;
         if (m.alpha == .cutout and !std.math.isFinite(m.alpha.cutout)) return error.InvalidMaterial;
         inline for (texture_fields) |name| if (@field(m, name)) |t| try t.validate();
