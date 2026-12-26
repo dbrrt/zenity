@@ -1,7 +1,6 @@
 //! CPU renderer: validation, clipping, rasterisation and shading.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const math = @import("math.zig");
 const Vec3 = math.Vec3;
 const Vec4 = math.Vec4;
@@ -15,6 +14,7 @@ const Framebuffer = @import("Framebuffer.zig");
 const shading = @import("shading.zig");
 const shadows = @import("shadows.zig");
 const finish = @import("finish.zig");
+const parallel = @import("parallel.zig");
 const overlay = @import("overlay.zig");
 const Surface = shading.Surface;
 
@@ -105,7 +105,7 @@ pub fn renderOn(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene, threads:
     };
     // Each part goes through the whole scene, but only fills its own rows. Those keep the order in
     // which one thread alone would fill them.
-    inParts(threads, struct {
+    parallel.run(threads, struct {
         target: Target,
         scene: *const Scene,
         lighting: *const shading.Lighting,
@@ -114,9 +114,9 @@ pub fn renderOn(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene, threads:
         arranged: @TypeOf(arranged),
         fb: *const Framebuffer,
 
-        pub fn run(c: @This(), rows: Rows) void {
+        pub fn run(c: @This(), part: usize, parts: usize) void {
             var t = c.target;
-            t.rows = rows;
+            t.rows = .{ .part = part, .parts = parts };
             const solid = c.arranged.solid_count;
             for (c.arranged.instances[0..solid]) |instance| drawInstance(t, c.lighting.*, c.view_proj, instance);
             for (c.scene.lines) |line| drawLine(t, c.lighting.*, c.view_proj, line);
@@ -124,7 +124,7 @@ pub fn renderOn(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene, threads:
             for (c.arranged.instances[solid..]) |instance| drawInstance(t, c.lighting.*, c.view_proj, instance);
             const n = t.samples.len;
             if (n == 1) return;
-            for (0..t.height) |y| if (rows.has(y)) {
+            for (0..t.height) |y| if (t.rows.has(y)) {
                 for (y * t.width..(y + 1) * t.width) |i| c.fb.depth[i] = std.mem.min(f32, t.depth[i * n ..][0..n]);
                 const colors = t.colors.?;
                 if (colors == .encoded) resolve(c.fb.pixels[y * t.width ..][0..t.width], colors.encoded[y * t.width * n ..][0 .. t.width * n]);
@@ -138,7 +138,7 @@ pub fn renderOn(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene, threads:
             for (light[i * n ..][0..n]) |c| sum = sum.add(c);
             light[i] = sum.scale(1 / @as(f32, @floatFromInt(n)));
         }
-        try finish.apply(gpa, f, fb.width, fb.height, light[0..fb.pixels.len], fb.pixels);
+        try finish.apply(gpa, threads, f, fb.width, fb.height, light[0..fb.pixels.len], fb.pixels);
     }
     overlay.draw(fb, scene.overlay);
 }
@@ -162,22 +162,6 @@ const Rows = struct {
         return first + (r.part + r.parts - first % r.parts) % r.parts <= last;
     }
 };
-
-/// Calls `work.run` for all rows, and waits until all is done.
-fn inParts(threads: usize, work: anytype) void {
-    const most = 64;
-    const parts = std.math.clamp(threads, 1, most);
-    if (builtin.single_threaded or parts == 1) return work.run(Rows{});
-    var others: [most]?std.Thread = @splat(null);
-    for (others[1..parts], 1..) |*t, part| {
-        t.* = std.Thread.spawn(.{}, @TypeOf(work).run, .{ work, Rows{ .part = part, .parts = parts } }) catch null;
-    }
-    work.run(.{ .parts = parts });
-    for (others[1..parts], 1..) |t, part| {
-        // Without a thread of its own, the part is done here.
-        if (t) |thread| thread.join() else work.run(.{ .part = part, .parts = parts });
-    }
-}
 
 /// Averages the samples of each pixel.
 fn resolve(pixels: []Framebuffer.Pixel, samples: []const Framebuffer.Pixel) void {
@@ -217,14 +201,14 @@ fn drawShadow(gpa: std.mem.Allocator, scene: Scene, shadow: shadows.Shadow, arra
     const target: Target = .{ .width = scene.shadow_map_size, .height = scene.shadow_map_size, .depth = depth, .colors = null, .samples = &one_sample };
     const view = shadow.camera.view(1) catch return error.InvalidShadow;
     const casters = try arranger.arrange(gpa, view, MeshBounds{}, scene.instances);
-    inParts(threads, struct {
+    parallel.run(threads, struct {
         target: Target,
         instances: @TypeOf(casters.instances),
         matrix: Mat4,
 
-        pub fn run(c: @This(), rows: Rows) void {
+        pub fn run(c: @This(), part: usize, parts: usize) void {
             var t = c.target;
-            t.rows = rows;
+            t.rows = .{ .part = part, .parts = parts };
             for (c.instances) |instance| drawInstance(t, null, c.matrix, instance);
         }
     }{ .target = target, .instances = casters.instances[0..casters.solid_count], .matrix = shadow.projection.matrix });

@@ -126,6 +126,7 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = @import("parallel.zig");
     _ = simplify;
     _ = lod;
     _ = sdf;
