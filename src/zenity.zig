@@ -73,6 +73,7 @@ pub const noise = @import("noise.zig");
 pub const Terrain = @import("Terrain.zig");
 pub const Particles = @import("Particles.zig");
 pub const parallel = @import("parallel.zig");
+pub const sky = @import("sky.zig");
 pub const trace = @import("trace.zig");
 pub const Spray = @import("Spray.zig");
 pub const curves = @import("curves.zig");
@@ -165,6 +166,7 @@ test {
     _ = noise;
     _ = Terrain;
     _ = Particles;
+    _ = sky;
     _ = trace;
     _ = @import("denoise.zig");
     _ = Spray;

@@ -9,7 +9,7 @@ const Material = zenity.Material;
 const Mesh = zenity.Mesh;
 
 const Picture = struct { scene: zenity.Scene, options: zenity.trace.Options = .{} };
-const names = .{ "still_life", "room", "neon", "sunlight" };
+const names = .{ "still_life", "room", "neon", "sunlight", "stones" };
 
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
@@ -421,6 +421,98 @@ fn sunlight(s: *Set) !Picture {
         },
         .options = .{ .bounces = 12, .most_light = 8 },
     };
+}
+
+fn ground(x: f32, z: f32) f32 {
+    const far = std.math.hypot(x, z);
+    const rolling = noise.layered(.init(x * 0.022, 0.3, z * 0.022), .{ .seed = 5, .count = 4 }) * std.math.clamp((far - 9) / 30, 0, 1) * 9;
+    return rolling + 0.07 * noise.layered(.init(x * 0.6, 0.7, z * 0.6), .{ .count = 5 });
+}
+
+/// A circle of stones in the evening. The sky and the sun follow from the hour.
+fn stones(s: *Set) !Picture {
+    const o: zenity.sky.Options = .{ .to_sun = zenity.sky.sunDirection(18.25, 205, 51), .haze = 2.5, .size = 512, .ground = .init(0.1, 0.11, 0.05) };
+    const map = try s.a.create(zenity.Environment);
+    map.* = try zenity.sky.environment(s.a, o);
+
+    const land = try zenity.shapes.grid(s.a, .{ .width = 260, .depth = 260, .columns = 400, .rows = 400 });
+    const vertices = try s.a.dupe(zenity.Vertex, land.vertices);
+    for (vertices) |*v| {
+        const p = v.position;
+        v.position.y = ground(p.x, p.z);
+        const dry = 0.5 + 0.5 * noise.layered(.init(p.x * 0.35, 0.2, p.z * 0.35), .{ .seed = 8, .count = 6 });
+        const c = Vec3.init(0.065, 0.095, 0.02).lerp(.init(0.2, 0.165, 0.055), dry);
+        v.color = .{ @intFromFloat(c.x * 255), @intFromFloat(c.y * 255), @intFromFloat(c.z * 255), 255 };
+    }
+    zenity.mesh_tools.computeNormals(vertices, land.triangles);
+    try s.add(.{ .vertices = vertices, .triangles = land.triangles }, .{}, .splat(1.3), .{});
+    // Blades of grass near the camera.
+    const blade: Mesh = .{ .vertices = &.{
+        .{ .position = .init(-0.5, 0, 0), .normal = .init(0, 0.8, 0.6) },
+        .{ .position = .init(0.5, 0, 0), .normal = .init(0, 0.8, 0.6) },
+        .{ .position = .init(0.3, 0.6, 0.12), .normal = .init(0, 0.8, 0.6) },
+        .{ .position = .init(0, 1, 0.45), .normal = .init(0, 0.8, 0.6) },
+        .{ .position = .init(-0.3, 0.6, 0.12), .normal = .init(0, 0.8, 0.6) },
+    }, .triangles = &.{ .{ 0, 1, 2 }, .{ 0, 2, 4 }, .{ 4, 2, 3 } } };
+    const parts = try s.a.alloc(zenity.mesh_tools.Part, 1500);
+    for (parts) |*p| p.* = .{ .mesh = blade, .transform = .{
+        .translation = .init(s.between(-0.5, 0.5), 0, s.between(-0.5, 0.5)),
+        .rotation = .fromAxisAngle(.init(0, 1, 0), s.between(0, 6.3)),
+        .scale = .init(s.between(0.006, 0.011), s.between(0.05, 0.17), 0.13),
+    } };
+    const tuft = try s.a.create(Mesh);
+    tuft.* = try zenity.mesh_tools.merge(s.a, parts);
+    for (0..26) |i| for (0..18) |k| {
+        const at: Vec3 = .init(@as(f32, @floatFromInt(i)) - 12.5, 0, 15 - @as(f32, @floatFromInt(k)));
+        try s.place(tuft, .{ .double_sided = true }, Vec3.init(0.15, 0.2, 0.045).scale(s.between(0.8, 1.2)), .{ .translation = at.add(.init(0, ground(at.x, at.z) - 0.02, 0)), .rotation = .fromAxisAngle(.init(0, 1, 0), s.between(0, 6.3)) });
+    };
+
+    const count = 13;
+    for (0..count) |i| {
+        const angle = std.math.tau * (@as(f32, @floatFromInt(i)) + 0.35) / count;
+        const at: Vec3 = .init(7.2 * @cos(angle), 0, 7.2 * @sin(angle));
+        const half: Vec3 = .init(s.between(0.62, 0.85), 1.95, s.between(0.36, 0.48));
+        try stone(s, half, .{ .translation = at.add(.init(0, 1.75, 0)), .rotation = .fromEuler(.init(s.between(-0.03, 0.03), std.math.pi / 2.0 - angle, s.between(-0.04, 0.04))) });
+        // Some still carry a lintel.
+        if (i % 13 < 6 or i == 9) {
+            const middle = angle + std.math.pi / @as(f32, count);
+            try stone(s, .init(1.75, 0.33, 0.45), .{ .translation = .init(7.0 * @cos(middle), 4.0, 7.0 * @sin(middle)), .rotation = .fromEuler(.init(0, std.math.pi / 2.0 - middle, s.between(-0.015, 0.015))) });
+        }
+    }
+    try stone(s, .init(1.5, 0.35, 0.7), .{ .translation = .init(1.0, 0.25, 1.2), .rotation = .fromEuler(.init(0.05, 0.5, 0.08)) });
+    try stone(s, .init(0.6, 0.4, 0.45), .{ .translation = .init(-3.2, 0.25, 9.4), .rotation = .fromEuler(.init(0.2, 1.3, 0.1)) });
+    return .{
+        .scene = .{
+            .camera = .{ .position = .init(3.6, 1.5, 17.2), .target = .init(-0.4, 2.35, 0), .fov_y = 0.68, .far = 400 },
+            .light = zenity.sky.sunlight(o),
+            .surroundings = .{ .map = map },
+            .finish = .{ .tone_mapping = .filmic, .exposure = 1.9, .bloom = 0.04, .vignette = 0.2 },
+        },
+        .options = .{ .bounces = 5 },
+    };
+}
+
+/// A block, worn by the weather.
+fn stone(s: *Set, half: Vec3, transform: zenity.Transform) !void {
+    const Field = struct {
+        half: Vec3,
+        seed: u32,
+
+        pub fn distance(f: @This(), p: Vec3) f32 {
+            const from = p.add(.splat(@floatFromInt(f.seed % 97)));
+            const dents = 0.17 * noise.layered(from.scale(1.1), .{ .seed = f.seed, .count = 5 });
+            return zenity.sdf.box(p, f.half.sub(.splat(0.1))) - 0.1 - dents;
+        }
+    };
+    const field: Field = .{ .half = half, .seed = s.prng.random().int(u16) };
+    const mesh = try zenity.sdf.mesh(s.a, .fromCenter(.zero, half.add(.splat(0.3))), 40, field);
+    const vertices = try s.a.dupe(zenity.Vertex, mesh.vertices);
+    for (vertices) |*v| {
+        const lichen = std.math.clamp(noise.layered(v.position.scale(2.3), .{ .seed = field.seed, .count = 6 }) * 3 + 0.3, 0, 1);
+        const c = Vec3.init(0.215, 0.19, 0.16).lerp(.init(0.14, 0.14, 0.105), lichen);
+        v.color = .{ @intFromFloat(c.x * 255), @intFromFloat(c.y * 255), @intFromFloat(c.z * 255), 255 };
+    }
+    try s.add(.{ .vertices = vertices, .triangles = mesh.triangles }, .{ .shading = .physical, .roughness = 0.9 }, .splat(1.3), transform);
 }
 
 /// Points along -Z.
