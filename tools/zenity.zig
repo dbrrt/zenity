@@ -10,17 +10,19 @@ const usage =
     \\  zenity info <file>
     \\  zenity convert <file> <out.glb|out.stl> [--simplify <share>] [--optimize]
     \\  zenity render <file> <out.png> [--size <W>x<H>] [--turn <degrees>] [--tilt <degrees>]
-    \\                [--clip <name>] [--time <seconds>] [--sky <file>]
+    \\                [--clip <name>] [--time <seconds>] [--sky <file>] [--trace <samples>]
     \\
     \\Files are models (.gltf, .glb, .obj, .stl, .ply) or scenes (.zon).
     \\
     \\  --simplify   Keeps about this share of the triangles, such as 0.25, or more if the shape
     \\               would suffer. Animated parts stay as they are.
     \\  --optimize   Orders triangles so that graphics cards draw them faster. Not for animated parts.
-    \\  --turn       Looks from another side. Has no effect on scenes, nor have the options below.
+    \\  --turn       Looks from another side. Has no effect on scenes, nor have those below.
     \\  --tilt       Looks from higher up.
     \\  --clip       Shows the model during this animation, at the time that --time says.
     \\  --sky        Lights the model with a panoramic image.
+    \\  --trace      Follows light with this many paths for each pixel, such as 64. Slow, but looks real.
+    \\               Works for scenes too.
     \\
 ;
 
@@ -50,6 +52,7 @@ const Options = struct {
     clip: ?[]const u8 = null,
     time: f32 = 0,
     sky: ?[]const u8 = null,
+    trace: ?u32 = null,
 
     /// Takes the options out of `args`, and returns the rest.
     fn parse(o: *Options, a: Allocator, args: []const []const u8, allowed: []const []const u8) ![]const []const u8 {
@@ -74,6 +77,9 @@ const Options = struct {
             if (std.mem.eql(u8, name, "size")) {
                 const x = std.mem.indexOfScalar(u8, value, 'x') orelse return error.Usage;
                 o.size = .{ std.fmt.parseInt(u32, value[0..x], 10) catch return error.Usage, std.fmt.parseInt(u32, value[x + 1 ..], 10) catch return error.Usage };
+            } else if (std.mem.eql(u8, name, "trace")) {
+                o.trace = std.fmt.parseInt(u32, value, 10) catch return error.Usage;
+                if (o.trace == 0) return error.Usage;
             } else if (std.mem.eql(u8, name, "clip")) {
                 o.clip = value;
             } else if (std.mem.eql(u8, name, "sky")) {
@@ -97,7 +103,7 @@ fn run(a: Allocator, io: Io, args: []const []const u8, out: *Io.Writer) !void {
     const names = try o.parse(a, args[1..], switch (command) {
         .info => &.{},
         .convert => &.{ "simplify", "optimize" },
-        .render => &.{ "size", "turn", "tilt", "clip", "time", "sky" },
+        .render => &.{ "size", "turn", "tilt", "clip", "time", "sky", "trace" },
     });
     if (names.len != @as(usize, if (command == .info) 1 else 2)) return error.Usage;
     var input: Input = try .open(io, names[0]);
@@ -245,7 +251,9 @@ fn improve(a: Allocator, m: *zenity.Model, o: Options) !void {
 fn render(a: Allocator, input: *Input, path: []const u8, o: Options) !void {
     var fb = zenity.Framebuffer.init(a, o.size[0], o.size[1]) catch |err| fatal("error: cannot make a picture of this size: {t}\n", .{err});
     const scene = if (input.isScene()) try input.scene(a) else try portrait(a, try input.model(a), input.io, o);
-    zenity.renderOn(a, &fb, scene, std.Thread.getCpuCount() catch 1) catch |err| fatal("error: cannot draw '{s}': {t}\n", .{ input.path, err });
+    const threads = std.Thread.getCpuCount() catch 1;
+    const result = if (o.trace) |samples| zenity.trace.render(a, &fb, scene, .{ .samples = samples, .threads = threads, .denoise = true }) else zenity.renderOn(a, &fb, scene, threads);
+    result catch |err| fatal("error: cannot draw '{s}': {t}\n", .{ input.path, err });
     zenity.png.save(a, input.io, .cwd(), path, fb) catch |err| fatal("error: cannot write '{s}': {t}\n", .{ path, err });
 }
 
@@ -341,8 +349,9 @@ test "models are converted, simplified, described and drawn" {
         const count = try std.fmt.parseInt(usize, out.written()[at..end], 10);
         try testing.expect(count <= ball.triangles.len / 4 + 2 and count > ball.triangles.len / 6);
     }
-    for ([_][]const u8{ "ball.stl", "s.zon" }) |name| {
-        try run(a, io, &.{ "render", try file(a, base, name), try file(a, base, "out.png"), "--size", "40x30" }, &none.writer);
+    for ([_][]const u8{ "ball.stl", "s.zon", "ball.stl", "s.zon" }, 0..) |name, i| {
+        const command = [_][]const u8{ "render", try file(a, base, name), try file(a, base, "out.png"), "--size", "40x30", "--trace", "2" };
+        try run(a, io, command[0..if (i < 2) 5 else 7], &none.writer);
         const image = try zenity.png.decode(a, try tmp.dir.readFileAlloc(io, "out.png", a, .unlimited));
         try testing.expect(image.width == 40 and image.height == 30);
         try testing.expect(!std.meta.eql(image.pixels[15 * 40 + 20], image.pixels[0]));

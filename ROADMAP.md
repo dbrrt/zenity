@@ -166,7 +166,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 138 | Physical materials and glass in the path tracer | yes |
 | 139 | Direct sampling of lights and panoramas | yes |
 | 140 | Noise removal | yes |
-| 141 | Path tracing from the command and scene files | |
+| 141 | Path tracing from the command and scene files | yes |
 | 142 | Lightmaps baked with the path tracer | |
 | **Geometry** | | |
 | 143 | Convex hulls and splitting of concave meshes | |

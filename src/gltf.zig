@@ -64,6 +64,7 @@ const supported_extensions = [_][]const u8{
     "KHR_materials_emissive_strength",
     "KHR_materials_ior",
     "KHR_materials_specular",
+    "KHR_materials_transmission",
     "KHR_materials_unlit",
     "KHR_mesh_quantization",
     "KHR_texture_transform",
@@ -142,6 +143,7 @@ const Document = struct {
             KHR_materials_unlit: ?struct {} = null,
             KHR_materials_emissive_strength: struct { emissiveStrength: f32 = 1 } = .{},
             KHR_materials_ior: struct { ior: f32 = 1.5 } = .{},
+            KHR_materials_transmission: struct { transmissionFactor: f32 = 0 } = .{},
             KHR_materials_specular: struct { specularFactor: f32 = 1, specularColorFactor: [3]f32 = .{ 1, 1, 1 } } = .{},
         } = .{},
     };
@@ -311,6 +313,7 @@ const Reader = struct {
                 // 0 stands for a material that mirrors everything.
                 .ior = if (m.extensions.KHR_materials_ior.ior == 0) 100 else m.extensions.KHR_materials_ior.ior,
                 .specular = m.extensions.KHR_materials_specular.specularFactor,
+                .transmission = m.extensions.KHR_materials_transmission.transmissionFactor,
                 .specular_color = .fromArray(m.extensions.KHR_materials_specular.specularColorFactor),
                 .emissive = Vec3.fromArray(m.emissiveFactor).scale(m.extensions.KHR_materials_emissive_strength.emissiveStrength),
                 .double_sided = m.doubleSided,

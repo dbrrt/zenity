@@ -67,6 +67,7 @@ const Material = struct {
         KHR_materials_unlit: ?Empty,
         KHR_materials_emissive_strength: ?struct { emissiveStrength: f32 },
         KHR_materials_ior: ?struct { ior: f32 },
+        KHR_materials_transmission: ?struct { transmissionFactor: f32 },
         KHR_materials_specular: ?struct { specularFactor: f32, specularColorFactor: [3]f32 },
     },
 };
@@ -286,6 +287,7 @@ const Writer = struct {
             .extensions = .{
                 .KHR_materials_unlit = if (m.shading == .unlit) .{} else null,
                 .KHR_materials_emissive_strength = if (strength > 1) .{ .emissiveStrength = strength } else null,
+                .KHR_materials_transmission = if (m.transmission != 0) .{ .transmissionFactor = m.transmission } else null,
                 .KHR_materials_ior = if (m.ior != 1.5) .{ .ior = m.ior } else null,
                 .KHR_materials_specular = if (m.specular != 1 or !std.meta.eql(m.specular_color, .one)) .{ .specularFactor = m.specular, .specularColorFactor = m.specular_color.toArray() } else null,
             },
@@ -372,7 +374,7 @@ fn roundTrip(gpa: Allocator) !void {
     const sphere = try shapes.sphere(gpa, .{ .segments = 8, .rings = 4 });
     defer sphere.deinit(gpa);
     const texture: Texture = .{ .width = 2, .height = 2, .pixels = &.{ .{ 1, 2, 3, 4 }, .{ 5, 6, 7, 8 }, .{ 9, 10, 11, 12 }, .{ 13, 14, 15, 16 } }, .filter = .nearest, .wrap_u = .clamp };
-    const shiny: scene.Material = .{ .shading = .physical, .metallic = 0.5, .roughness = 0.25, .color_texture = &texture, .occlusion_texture = &texture, .occlusion_strength = 0.5, .ior = 1.25, .specular = 0.5, .specular_color = .init(1, 0.5, 0.25), .emissive = .init(0, 6, 3), .double_sided = true };
+    const shiny: scene.Material = .{ .shading = .physical, .metallic = 0.5, .roughness = 0.25, .color_texture = &texture, .occlusion_texture = &texture, .occlusion_strength = 0.5, .ior = 1.25, .transmission = 0.75, .specular = 0.5, .specular_color = .init(1, 0.5, 0.25), .emissive = .init(0, 6, 3), .double_sided = true };
     const see_through: scene.Material = .{ .shading = .unlit, .alpha = .blend, .opacity = 0.5 };
     const tilt: math.Quat = .fromAxisAngle(.init(1, 2, 3), 1);
     var built = try Model.fromInstances(gpa, &.{
@@ -416,7 +418,7 @@ fn roundTrip(gpa: Allocator) !void {
     try testing.expectEqualSlices([4]u8, texture.pixels, t.pixels[0..4]);
     try testing.expect(t.filter == .nearest and t.wrap_u == .clamp and t.wrap_v == .repeat);
     try testing.expect(first.occlusion_strength == 0.5 and first.occlusion_texture.?.encoding == .linear);
-    try testing.expect(first.ior == 1.25 and first.specular == 0.5 and std.meta.eql(first.specular_color, shiny.specular_color));
+    try testing.expect(first.ior == 1.25 and first.transmission == 0.75 and first.specular == 0.5 and std.meta.eql(first.specular_color, shiny.specular_color));
     const second = after.instances[1].material.?;
     try testing.expect(second.shading == .unlit and second.alpha == .blend and second.opacity == 0.5);
     try testing.expectEqual(0.75, after.cameras[0].fov_y);
