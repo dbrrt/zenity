@@ -243,6 +243,13 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .shadow_softness = 2.5,
         .instances = &room,
     } },
+    .{ .name = "shadow cascades", .scene = .{
+        .camera = camera,
+        .light = .{ .direction = .init(0.7, -1, -0.3), .shadow = .{ .size = 90, .cascades = 3 } },
+        .ambient = ambient,
+        .shadow_map_size = 256,
+        .instances = &room,
+    } },
     .{ .name = "round shadows", .scene = .{
         .camera = camera,
         .ambient = .init(0.05, 0.05, 0.05),

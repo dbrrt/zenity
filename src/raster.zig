@@ -1095,6 +1095,40 @@ test "a point light casts shadows all around, without seams" {
     };
 }
 
+test "cascades sharpen shadows near the camera, without seams" {
+    const gpa = testing.allocator;
+    const ground: Instance = .{ .mesh = &meshes.plane, .transform = .{ .scale = .splat(300) } };
+    const post: Instance = .{ .mesh = &meshes.cube, .transform = .{ .translation = .init(0, 1, 0), .scale = .init(0.3, 2, 0.3) } };
+    var scene: Scene = .{
+        .camera = .{ .position = .init(1, 3, 5), .target = .init(1, 0, 0), .far = 400 },
+        .light = .{ .direction = .init(1, -1, 0.3), .shadow = .{ .size = 8 } },
+        .ambient = .splat(0.1),
+        .shadow_map_size = 1024,
+        .instances = &.{ ground, post },
+    };
+    var good = try renderTest(80, scene);
+    defer good.deinit(gpa);
+    var wrong: [2]usize = @splat(0);
+    for (&wrong, [_]u32{ 1, 4 }) |*n, cascades| {
+        scene.shadow_map_size = 256;
+        scene.light.?.shadow = .{ .size = 400, .cascades = cascades };
+        var fb = try renderTest(80, scene);
+        defer fb.deinit(gpa);
+        for (fb.pixels, good.pixels) |a, b| n.* += @intFromBool(@max(a[0], b[0]) - @min(a[0], b[0]) > 40);
+    }
+    try testing.expect(wrong[0] > 50 and wrong[0] > 10 * wrong[1]);
+
+    // Open ground is lit evenly from near to far.
+    scene.instances = &.{ground};
+    scene.camera.target = .init(0, 1, -10);
+    var fb = try renderTest(80, scene);
+    defer fb.deinit(gpa);
+    scene.light.?.shadow = null;
+    var plain = try renderTest(80, scene);
+    defer plain.deinit(gpa);
+    try testing.expectEqualSlices(Framebuffer.Pixel, plain.pixels, fb.pixels);
+}
+
 test "added light brightens what is behind, up to white, in any order, and fades in fog" {
     const spark: scene_mod.Material = .{ .shading = .unlit, .alpha = .add, .opacity = 0.5 };
     const wall: Instance = .{ .mesh = &square, .color = .init(0, 0.4, 0), .material = &.{ .shading = .unlit }, .transform = .{ .translation = .init(0, 0, -1), .scale = .splat(9) } };

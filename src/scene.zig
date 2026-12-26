@@ -357,6 +357,11 @@ pub const DirectionalLight = struct {
     pub const Shadow = struct {
         center: Vec3 = .zero,
         size: f32 = 20,
+        /// How many areas there are, up to `max_cascades`. All but the first lie in front of the camera, each
+        /// a quarter as wide as the one before, for shadows that are sharp up close in large scenes.
+        cascades: u32 = 1,
+
+        pub const max_cascades = 4;
     };
 };
 
@@ -515,6 +520,7 @@ pub const Scene = struct {
         const light = scene.light orelse return;
         if (light.shadow) |s| {
             if (!s.center.isFinite() or !(s.size > 0 and std.math.isFinite(s.size))) return error.InvalidShadow;
+            if (s.cascades == 0 or s.cascades > DirectionalLight.Shadow.max_cascades) return error.InvalidShadow;
         }
         if (!light.direction.isFinite() or light.direction.maxAbs() == 0) return error.InvalidLight;
         try validateColor(light.color);

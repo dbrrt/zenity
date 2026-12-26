@@ -18,11 +18,12 @@ struct Frame {
     to_light: vec4f,
     light: vec4f,
     point_light_count: u32,
-    light_has_shadow: u32,
+    // How many of the first shadows belong to it, from the smallest to the largest.
+    light_shadows: u32,
     sky_lights: u32,
     viewport: vec2f,
     harmonics: array<vec4f, 9>,
-    shadows: array<Shadow, 17>,
+    shadows: array<Shadow, 20>,
     point_lights: array<PointLight, 32>,
 }
 
@@ -288,6 +289,19 @@ fn shadow_visibility(index: u32, position: vec3f, normal: vec3f) -> f32 {
     return sum / (4.0 * r * r);
 }
 
+// See lightVisibility in shadows.zig.
+fn light_visibility(position: vec3f, normal: vec3f) -> f32 {
+    var i = 0u;
+    for (; i + 1u < frame.light_shadows; i++) {
+        let c = abs((frame.shadows[i].matrix * vec4f(position, 1.0)).xy);
+        let border = 2.0 * (2.5 + 2.0 * frame.shadows[i].softness) / f32(textureDimensions(shadow_maps).x);
+        if (max(c.x, c.y) < 1.0 - border) {
+            break;
+        }
+    }
+    return shadow_visibility(i, position, normal);
+}
+
 // See shading.zig.
 fn turn(d: vec3f) -> vec3f {
     return vec3f(d.x * frame.sky_cos - d.z * frame.sky_sin, d.y, d.x * frame.sky_sin + d.z * frame.sky_cos);
@@ -530,7 +544,7 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     light *= open;
     var lit = 1.0;
     if (SUN_SHADOW) {
-        lit = shadow_visibility(0u, in.world, normal);
+        lit = light_visibility(in.world, normal);
     }
     light += reflect_light(brdf, frame.to_light.xyz) * frame.light.xyz * lit;
     for (var i = 0u; POINT_LIGHTS && i < frame.point_light_count; i++) {

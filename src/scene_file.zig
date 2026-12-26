@@ -60,6 +60,7 @@ pub const SceneFile = struct {
         /// The size of the area with shadows.
         shadow: ?f32 = null,
         shadow_center: Triple = .{ 0, 0, 0 },
+        shadow_cascades: u32 = 1,
     };
 
     pub const PointLight = struct {
@@ -214,7 +215,7 @@ const Loader = struct {
         if (f.light) |v| scene.light = .{
             .direction = vec(v.direction),
             .color = vec(v.color),
-            .shadow = if (v.shadow) |size| .{ .size = size, .center = vec(v.shadow_center) } else null,
+            .shadow = if (v.shadow) |size| .{ .size = size, .center = vec(v.shadow_center), .cascades = v.shadow_cascades } else null,
         };
         if (f.finish) |v| {
             scene.finish = .{};

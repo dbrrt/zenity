@@ -8,7 +8,7 @@ const scene_mod = @import("scene.zig");
 const Camera = scene_mod.Camera;
 const Scene = scene_mod.Scene;
 
-pub const max_shadows = 1 + Scene.max_spot_shadows + 6 * Scene.max_round_shadows;
+pub const max_shadows = scene_mod.DirectionalLight.Shadow.max_cascades + Scene.max_spot_shadows + 6 * Scene.max_round_shadows;
 
 /// How a light sees the scene. Matches `Shadow` in shader.wgsl.
 pub const Projection = extern struct {
@@ -26,6 +26,17 @@ pub const Shadow = struct {
     projection: Projection,
 };
 
+/// How much of half a map soft edges and the move off the surface can reach over.
+fn border(softness: f32, size: u32) f32 {
+    return 2 * (2.5 + 2 * softness) / @as(f32, @floatFromInt(size));
+}
+
+/// The share of `Scene.light` that reaches a point, by the smallest map that holds it.
+pub fn lightVisibility(maps: []const Map, position: Vec3, normal: Vec3) f32 {
+    for (maps, 1..) |m, i| if (i == maps.len or m.holds(position)) return m.visibility(position, normal);
+    return 1;
+}
+
 const faces = [6]Vec3{ .init(1, 0, 0), .init(-1, 0, 0), .init(0, 1, 0), .init(0, -1, 0), .init(0, 0, 1), .init(0, 0, -1) };
 
 /// Which of six views around a light shows what lies in direction `d` from it.
@@ -40,6 +51,8 @@ pub fn faceOf(d: Vec3) u8 {
 pub const List = struct {
     items: [max_shadows]Shadow = undefined,
     len: usize = 0,
+    /// How many of the first belong to `Scene.light`, from the smallest to the largest area.
+    of_light: usize = 0,
     /// Which shadow belongs to each of the scene's point lights. Without a cone it is the first of six, in the
     /// order of `faceOf`.
     of_point_light: [Scene.max_point_lights]?u8 = @splat(null),
@@ -48,15 +61,31 @@ pub const List = struct {
         var list: List = .{};
         if (scene.light) |light| if (light.shadow) |shadow| {
             const forward = light.direction.normalize();
-            try list.add(scene, .{
-                .position = shadow.center,
-                .target = shadow.center.add(forward),
-                .up = forward.perpendicular(),
-                .orthographic_height = shadow.size,
-                // Reaches far enough to include tall objects outside the area.
-                .near = -2 * shadow.size,
-                .far = 2 * shadow.size,
-            }, shadow.size);
+            const up = forward.perpendicular();
+            const side = forward.cross(up);
+            const ahead = scene.camera.target.sub(scene.camera.position).normalize();
+            var i = shadow.cascades;
+            while (i > 0) {
+                i -= 1;
+                const size = shadow.size / @as(f32, @floatFromInt(@as(u32, 1) << @intCast(2 * i)));
+                var center = shadow.center;
+                if (i > 0) {
+                    // Moves by whole map pixels, so that edges do not flicker with the camera.
+                    const texel = size / @as(f32, @floatFromInt(scene.shadow_map_size));
+                    const wanted = scene.camera.position.add(ahead.scale(0.4 * size)).sub(shadow.center);
+                    for ([_]Vec3{ up, side }) |axis| center = center.add(axis.scale(@round(wanted.dot(axis) / texel) * texel));
+                }
+                try list.add(scene, .{
+                    .position = center,
+                    .target = center.add(forward),
+                    .up = up,
+                    .orthographic_height = size,
+                    // Reaches far enough to include tall objects outside the area.
+                    .near = -2 * shadow.size,
+                    .far = 2 * shadow.size,
+                }, size);
+            }
+            list.of_light = list.len;
         };
         for (scene.point_lights, 0..) |light, i| {
             const far = @min(light.range, 1000);
@@ -64,8 +93,7 @@ pub const List = struct {
                 if (!light.casts_shadow) continue;
                 list.of_point_light[i] = @intCast(list.len);
                 // A little wider than a quarter turn, so that soft edges do not reach over the border.
-                const border = 2 * (2.5 + 2 * scene.shadow_softness) / @as(f32, @floatFromInt(scene.shadow_map_size));
-                const half = 1 / (1 - @min(0.8, border));
+                const half = 1 / (1 - @min(0.8, border(scene.shadow_softness, scene.shadow_map_size)));
                 for (faces) |forward| try list.add(scene, .{
                     .position = light.position,
                     .target = light.position.add(forward),
@@ -117,6 +145,12 @@ pub const Map = struct {
     /// Row by row from the top left.
     depth: []const f32,
 
+    /// Whether the map shows all that `visibility` looks at. Only for light without perspective.
+    fn holds(m: Map, position: Vec3) bool {
+        const c = m.projection.matrix.mulVec(.init(position.x, position.y, position.z, 1));
+        return @max(@abs(c.x), @abs(c.y)) < 1 - border(m.projection.softness, m.size);
+    }
+
     /// The share of the light that reaches a point, from 0 to 1.
     pub fn visibility(m: Map, position: Vec3, normal: Vec3) f32 {
         const p = m.projection;
@@ -157,6 +191,22 @@ pub const Map = struct {
         return if (depth <= stored) 1 else 0;
     }
 };
+
+test "small areas follow the camera by whole map pixels" {
+    var scene: Scene = .{ .camera = .{ .position = .init(3, 2, 1) }, .shadow_map_size = 512, .light = .{ .direction = .init(1, -2, 0.5), .shadow = .{ .size = 256, .cascades = 4 } } };
+    const before: List = try .init(scene);
+    try std.testing.expectEqual(4, before.of_light);
+    scene.camera.position = .init(3.37, 2.11, 0.4);
+    const after: List = try .init(scene);
+    const place: math.Vec4 = .init(1, 0, 2, 1);
+    for (0..4) |i| {
+        const a, const b = .{ before.items[i].projection.matrix.mulVec(place), after.items[i].projection.matrix.mulVec(place) };
+        const moved = [2]f32{ (b.x - a.x) * 256, (b.y - a.y) * 256 };
+        for (moved) |m| try std.testing.expect(@abs(m - @round(m)) < 0.01);
+        if (i == 0) try std.testing.expect(@abs(moved[0]) + @abs(moved[1]) > 1);
+        if (i == 3) try std.testing.expectEqual(a, b);
+    }
+}
 
 test "a map pixel is lit up to its depth, and outside the map all is lit" {
     const scene: Scene = .{

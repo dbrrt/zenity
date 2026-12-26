@@ -68,9 +68,9 @@ pub const Lighting = struct {
     to_light: Vec3,
     light: Vec3,
     point_lights: []const scene_mod.PointLight,
-    /// The first belongs to `light` if it casts shadows.
+    /// The first `light_shadows` belong to `light`.
     shadows: []const shadows.Map,
-    light_has_shadow: bool,
+    light_shadows: usize,
     shadow_of_point_light: [scene_mod.Scene.max_point_lights]?u8,
     position: Vec3,
     fog: ?scene_mod.Fog,
@@ -86,7 +86,7 @@ pub const Lighting = struct {
             .light = light.color,
             .point_lights = scene.point_lights,
             .shadows = maps,
-            .light_has_shadow = light.shadow != null,
+            .light_shadows = list.of_light,
             .shadow_of_point_light = list.of_point_light,
             .position = scene.camera.position,
             .fog = scene.fog,
@@ -151,7 +151,7 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     var light = brdf.diffuse.mul(ambientLight(lighting, normal));
     if (material.shading == .physical) light = light.add(brdf.ambientSpecular().mul(mirrored(lighting, brdf)));
     if (material.occlusion_texture) |t| light = light.scale(1 + material.occlusion_strength * (sample(t.*, s, footprint).x - 1));
-    const lit = if (lighting.light_has_shadow) lighting.shadows[0].visibility(s.position, normal) else 1;
+    const lit = shadows.lightVisibility(lighting.shadows[0..lighting.light_shadows], s.position, normal);
     light = light.add(brdf.reflect(lighting.to_light).mul(lighting.light).scale(lit));
     for (lighting.point_lights, lighting.shadow_of_point_light[0..lighting.point_lights.len]) |l, shadow| {
         const offset = l.position.sub(s.position);

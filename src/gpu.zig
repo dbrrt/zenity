@@ -29,7 +29,7 @@ pub const Uniforms = extern struct {
     to_light: math.Vec4,
     light: math.Vec4,
     point_light_count: u32,
-    light_has_shadow: u32,
+    light_shadows: u32,
     sky_lights: u32,
     padding: u32 = 0,
     /// In pixels.
@@ -96,7 +96,7 @@ pub const Uniforms = extern struct {
             .light = pad(light.color),
             .point_light_count = @intCast(scene.point_lights.len),
             .point_lights = point_lights,
-            .light_has_shadow = @intFromBool(light.shadow != null),
+            .light_shadows = @intCast(list.of_light),
             .shadows = projections,
             .sky_lights = if (scene.surroundings) |s| @intFromBool(s.lights) else 0,
             .harmonics = harmonics,
