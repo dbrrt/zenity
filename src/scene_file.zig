@@ -135,7 +135,10 @@ pub const SceneFile = struct {
 /// wrong and where, with its `deinit`.
 pub fn parse(gpa: Allocator, text: [:0]const u8, diagnostics: ?*std.zon.parse.Diagnostics) error{ OutOfMemory, ParseZon }!SceneFile {
     @setEvalBranchQuota(10_000);
-    return std.zon.parse.fromSliceAlloc(SceneFile, gpa, text, diagnostics, .{});
+    // Zig 0.16 leaks messages that nobody takes.
+    var unwanted: std.zon.parse.Diagnostics = .{};
+    defer unwanted.deinit(gpa);
+    return std.zon.parse.fromSliceAlloc(SceneFile, gpa, text, diagnostics orelse &unwanted, .{});
 }
 
 /// Leaves out what is as usual.

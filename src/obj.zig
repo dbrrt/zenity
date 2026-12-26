@@ -192,7 +192,7 @@ const Reader = struct {
     fn faceNormal(r: Reader, t: Triangle) Vec3 {
         const p = r.positions.items;
         const a = p[t.corners[0].position];
-        return p[t.corners[1].position].sub(a).cross(p[t.corners[2].position].sub(a)).normalize();
+        return .faceNormal(a, p[t.corners[1].position], p[t.corners[2].position]);
     }
 
     const SmoothKey = struct { position: u32, group: u32 };

@@ -118,5 +118,5 @@ A wave may change the API of an earlier one until version 1.0.
 | **Release** | | |
 | 097 | Command to inspect, convert and render models | yes |
 | 098 | Scene files | yes |
-| 099 | Fuzzing of every decoder | |
+| 099 | Fuzzing of every decoder | yes |
 | 100 | New benchmark run, documentation, version 0.1.0 | |

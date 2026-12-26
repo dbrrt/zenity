@@ -53,9 +53,42 @@ pub fn build(b: *std.Build) void {
     const unit_step = b.step("unit", "Run only the tests, without compiling the programs");
     unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
     unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = command.root_module })).step);
+    const tower = b.addExecutable(.{
+        .name = "zenity-tower",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("docs/examples/tower.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zenity", .module = mod }},
+        }),
+    });
+    const run_tower = b.addRunArtifact(tower);
+    if (b.args) |args| run_tower.addArgs(args);
+    b.step("tower", "Knock over a tower, and draw it: zig build tower -- tower.png").dependOn(&run_tower.step);
+
+    const fuzz_module = b.createModule(.{
+        .root_source_file = b.path("tools/fuzz.zig"),
+        .target = target,
+        // Fast, but still with checks, which are the point.
+        .optimize = if (optimize == .Debug) .Debug else .ReleaseSafe,
+        .imports = &.{.{ .name = "zenity", .module = mod }},
+    });
+    for ([_][]const u8{ "full.jpg", "gray.jpg", "progressive.jpg", "progressive_restart.jpg", "quarter.jpg", "rgb.jpg" }) |name| {
+        fuzz_module.addAnonymousImport(name, .{ .root_source_file = b.path(b.fmt("src/testdata/jpeg/{s}", .{name})) });
+    }
+    for ([_][]const u8{ "gray16.png", "gray1_interlaced.png", "gray2_key.png", "gray_alpha8.png", "palette1_alpha.png", "palette4.png", "rgb16_interlaced.png", "rgb8.png", "rgba8.png", "rgb_key.png" }) |name| {
+        fuzz_module.addAnonymousImport(name, .{ .root_source_file = b.path(b.fmt("src/testdata/png/{s}", .{name})) });
+    }
+    const fuzz = b.addExecutable(.{ .name = "zenity-fuzz", .root_module = fuzz_module });
+    const run_fuzz = b.addRunArtifact(fuzz);
+    if (b.args) |args| run_fuzz.addArgs(args);
+    b.step("fuzz", "Feed damaged files to every decoder: zig build fuzz -Doptimize=ReleaseSafe").dependOn(&run_fuzz.step);
+    unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fuzz_module })).step);
+
     const test_step = b.step("test", "Run tests and check that the core compiles for the web");
     test_step.dependOn(unit_step);
     test_step.dependOn(&demo.step);
+    test_step.dependOn(&tower.step);
     test_step.dependOn(&command.step);
     // Only systems with X servers have what it needs.
     if (target.result.os.tag == .linux) test_step.dependOn(&window.step);

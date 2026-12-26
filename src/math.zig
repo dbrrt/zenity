@@ -98,6 +98,14 @@ pub const Vec3 = extern struct {
         return s.scale(1 / @sqrt(s.dot(s)));
     }
 
+    /// The direction that a counter-clockwise triangle faces, or zero if it has no area. Finite even
+    /// for corners at the ends of what numbers can hold.
+    pub fn faceNormal(a: Vec3, b: Vec3, c: Vec3) Vec3 {
+        // Halved, so that the differences stay in range.
+        const p = a.scale(0.5);
+        return b.scale(0.5).sub(p).normalize().cross(c.scale(0.5).sub(p).normalize()).normalize();
+    }
+
     pub fn isFinite(a: Vec3) bool {
         return std.math.isFinite(a.x) and std.math.isFinite(a.y) and std.math.isFinite(a.z);
     }
@@ -572,4 +580,13 @@ test "slerp turns evenly and takes the shorter way" {
         try expectRotation(.fromAxisAngle(axis, 0.2 + 1.6 * t), a.slerp(flipped, t));
     }
     try expectRotation(a, a.slerp(a, 0.5));
+}
+
+test "faces have a direction at any size" {
+    const huge = std.math.floatMax(f32);
+    for ([_]f32{ 1e-40, 1e-20, 1, 1e20, huge }) |size| {
+        const n: Vec3 = .faceNormal(.init(-size, -size, 0), .init(size, -size, 0), .init(-size, size, 0));
+        try std.testing.expect(n.distance(.init(0, 0, 1)) < 1e-6);
+    }
+    try std.testing.expectEqual(Vec3.zero, Vec3.faceNormal(.one, .one, .init(huge, 0, 0)));
 }

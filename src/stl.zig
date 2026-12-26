@@ -41,7 +41,7 @@ pub fn read(gpa: Allocator, bytes: []const u8) Model.ReadError!Mesh {
     const triangles = try gpa.alloc([3]u32, corners.items.len / 3);
     for (triangles, 0..) |*t, i| {
         const p = corners.items[i * 3 ..][0..3];
-        const normal = p[1].sub(p[0]).cross(p[2].sub(p[0])).normalize();
+        const normal: Vec3 = .faceNormal(p[0], p[1], p[2]);
         for (t, p, 0..) |*index, position, c| {
             index.* = @intCast(i * 3 + c);
             vertices[index.*] = .{ .position = position, .normal = normal };
@@ -69,7 +69,7 @@ pub fn write(out: *std.Io.Writer, mesh: Mesh) std.Io.Writer.Error!void {
     for (mesh.triangles) |t| {
         var p: [3]Vec3 = undefined;
         for (&p, t) |*to, i| to.* = mesh.vertices[i].position;
-        const normal = p[1].sub(p[0]).cross(p[2].sub(p[0])).normalize();
+        const normal: Vec3 = .faceNormal(p[0], p[1], p[2]);
         for ([_]Vec3{ normal, p[0], p[1], p[2] }) |v| for (v.toArray()) |c| try out.writeInt(u32, @bitCast(c), .little);
         try out.writeInt(u16, 0, .little);
     }

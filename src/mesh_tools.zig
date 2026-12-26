@@ -25,10 +25,11 @@ pub fn computeNormals(vertices: []Vertex, triangles: []const [3]u32) void {
     for (vertices) |*v| v.normal = .zero;
     for (triangles) |t| {
         const p = [3]Vec3{ vertices[t[0]].position, vertices[t[1]].position, vertices[t[2]].position };
-        const face = p[1].sub(p[0]).normalize().cross(p[2].sub(p[0]).normalize()).normalize();
+        const face: Vec3 = .faceNormal(p[0], p[1], p[2]);
         for (t, 0..) |vertex, i| {
-            const a = p[(i + 1) % 3].sub(p[i]).normalize();
-            const b = p[(i + 2) % 3].sub(p[i]).normalize();
+            const own = p[i].scale(0.5);
+            const a = p[(i + 1) % 3].scale(0.5).sub(own).normalize();
+            const b = p[(i + 2) % 3].scale(0.5).sub(own).normalize();
             // Weighting by angle makes the result independent of how a face is split up.
             const angle = std.math.acos(std.math.clamp(a.dot(b), -1, 1));
             vertices[vertex].normal = vertices[vertex].normal.add(face.scale(angle));
@@ -61,7 +62,7 @@ pub fn creaseNormals(gpa: Allocator, mesh: Mesh, angle: f32) Allocator.Error!Mes
     try edges.ensureTotalCapacity(a, @intCast(count));
     for (mesh.triangles, faces, 0..) |t, *face, i| {
         const p = [3]Vec3{ mesh.vertices[t[0]].position, mesh.vertices[t[1]].position, mesh.vertices[t[2]].position };
-        face.* = p[1].sub(p[0]).normalize().cross(p[2].sub(p[0]).normalize()).normalize();
+        face.* = .faceNormal(p[0], p[1], p[2]);
         for (0..3) |k| edges.putAssumeCapacity(.{ places[t[k]], places[t[(k + 1) % 3]] }, @intCast(3 * i + k));
     }
     const limit = @cos(angle);
@@ -120,8 +121,7 @@ pub fn flatNormals(gpa: Allocator, mesh: Mesh) Allocator.Error!Mesh {
         to.* = .{ base, base + 1, base + 2 };
         const out = vertices[base..][0..3];
         for (out, from) |*v, index| v.* = mesh.vertices[index];
-        const normal = out[1].position.sub(out[0].position).normalize()
-            .cross(out[2].position.sub(out[0].position).normalize()).normalize();
+        const normal: Vec3 = .faceNormal(out[0].position, out[1].position, out[2].position);
         for (out) |*v| v.normal = normal;
     }
     return .{ .vertices = vertices, .triangles = triangles };
