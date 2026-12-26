@@ -25,7 +25,10 @@ It has:
 - animation with skins, morph targets, blending and inverse kinematics
 - keyboard, mouse, touch and gamepad input, orbit and fly cameras, and picking
 - physics with stacks, joints, meshes, sensors, queries and a walking character
-- curves, tubes, lathes, extrusions, triangulation, noise, terrain and particles
+- curves, tubes, lathes, extrusions, triangulation, surfaces from distance fields, noise, terrain and
+  particles
+- path finding over graphs, grids and ground
+- mesh simplification, levels of detail and vertex cache optimisation
 - text, also from TrueType fonts, and widgets such as buttons and sliders
 
 With 10,000 or more moving objects it is about twice as fast as three.js's `InstancedMesh`, and far

@@ -74,6 +74,8 @@ pub const triangulate = @import("triangulate.zig");
 pub const sdf = @import("sdf.zig");
 pub const path = @import("path.zig");
 pub const NavMesh = @import("NavMesh.zig");
+pub const simplify = @import("simplify.zig");
+pub const lod = @import("lod.zig");
 pub const hdr = @import("hdr.zig");
 pub const stl = @import("stl.zig");
 pub const ply = @import("ply.zig");
@@ -123,6 +125,8 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = simplify;
+    _ = lod;
     _ = sdf;
     _ = path;
     _ = NavMesh;

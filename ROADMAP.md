@@ -104,9 +104,9 @@ A wave may change the API of an earlier one until version 1.0.
 | 086 | Surfaces from distance fields | yes |
 | 087 | Path finding | yes |
 | **Performance** | | |
-| 088 | Level of detail | |
-| 089 | Mesh simplification | |
-| 090 | Vertex cache optimisation | |
+| 088 | Level of detail | yes |
+| 089 | Mesh simplification | yes |
+| 090 | Vertex cache optimisation | yes |
 | 091 | CPU rendering on several threads | |
 | **Audio** | | |
 | 092 | WAV files and a mixer | |

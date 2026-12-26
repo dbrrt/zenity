@@ -179,6 +179,133 @@ fn sameAttributes(a: Vertex, b: Vertex) bool {
         @abs(a.uv[0] - b.uv[0]) < 1e-5 and @abs(a.uv[1] - b.uv[1]) < 1e-5;
 }
 
+/// How many vertices a graphics card works out for each triangle if it remembers the last `cache`
+/// ones. From about 0.5 for a good order up to 3.
+pub fn verticesPerTriangle(gpa: Allocator, mesh: Mesh, cache: u32) Allocator.Error!f32 {
+    const added = try gpa.alloc(u32, mesh.vertices.len);
+    defer gpa.free(added);
+    @memset(added, 0);
+    var count: u32 = 0;
+    for (mesh.triangles) |t| for (t) |v| if (added[v] == 0 or count - added[v] >= cache) {
+        count += 1;
+        added[v] = count;
+    };
+    return @as(f32, @floatFromInt(count)) / @as(f32, @floatFromInt(@max(1, mesh.triangles.len)));
+}
+
+/// The same mesh in an order that is faster to draw: triangles that share vertices are near each
+/// other, and vertices come in the order in which they are first used. Vertices that nothing uses
+/// are left out. The mesh must be valid. The caller owns the result.
+pub fn optimize(gpa: Allocator, mesh: Mesh) Allocator.Error!Mesh {
+    // By Tom Forsyth: vertices score for being used lately and for having few triangles left, and
+    // the triangle with the best sum comes next.
+    const cache_size = 32;
+    const none = std.math.maxInt(u32);
+    const Info = struct { start: u32 = 0, left: u32 = 0, place: u32 = none, score: f32 = 0 };
+    const score = struct {
+        fn of(i: Info) f32 {
+            if (i.left == 0) return -1;
+            var s: f32 = 0;
+            if (i.place < 3) {
+                // The last triangle, whose neighbours are not favoured over each other.
+                s = 0.75;
+            } else if (i.place != none) {
+                s = std.math.pow(f32, 1 - @as(f32, @floatFromInt(i.place - 3)) / (cache_size - 3), 1.5);
+            }
+            return s + 2 / @sqrt(@as(f32, @floatFromInt(i.left)));
+        }
+    }.of;
+    const infos = try gpa.alloc(Info, mesh.vertices.len);
+    defer gpa.free(infos);
+    @memset(infos, .{});
+    for (mesh.triangles) |t| for (t) |v| {
+        infos[v].left += 1;
+    };
+    var sum: u32 = 0;
+    for (infos) |*i| {
+        i.start = sum;
+        sum += i.left;
+        i.left = 0;
+    }
+    // The triangles of each vertex, of which the first `left` are still to come.
+    const around = try gpa.alloc(u32, sum);
+    defer gpa.free(around);
+    for (mesh.triangles, 0..) |t, k| for (t) |v| {
+        around[infos[v].start + infos[v].left] = @intCast(k);
+        infos[v].left += 1;
+    };
+    for (infos) |*i| i.score = score(i.*);
+    const done = try gpa.alloc(bool, mesh.triangles.len);
+    defer gpa.free(done);
+    @memset(done, false);
+
+    const triangles = try gpa.alloc([3]u32, mesh.triangles.len);
+    errdefer gpa.free(triangles);
+    var cache: [cache_size + 3]u32 = undefined;
+    var cached: usize = 0;
+    var first_left: usize = 0;
+    var best: ?u32 = null;
+    for (triangles) |*out| {
+        const next = best orelse blk: {
+            // Nothing in the cache has triangles left, so it starts anew elsewhere.
+            while (done[first_left]) first_left += 1;
+            break :blk first_left;
+        };
+        const t = mesh.triangles[next];
+        out.* = t;
+        done[next] = true;
+        var new: [cache_size + 3]u32 = undefined;
+        var len: usize = 0;
+        for (t) |v| {
+            const i = &infos[v];
+            const list = around[i.start..][0..i.left];
+            // A triangle can have the same vertex twice.
+            if (std.mem.indexOfScalar(u32, list, @intCast(next))) |k| {
+                list[k] = list[list.len - 1];
+                i.left -= 1;
+            }
+            if (std.mem.indexOfScalar(u32, new[0..len], v) == null) {
+                new[len] = v;
+                len += 1;
+            }
+        }
+        for (cache[0..cached]) |v| if (std.mem.indexOfScalar(u32, &t, v) == null) {
+            new[len] = v;
+            len += 1;
+        };
+        for (new[0..len], 0..) |v, place| {
+            infos[v].place = if (place < cache_size) @intCast(place) else none;
+            infos[v].score = score(infos[v]);
+        }
+        best = null;
+        var most: f32 = 0;
+        for (new[0..len]) |v| for (around[infos[v].start..][0..infos[v].left]) |k| {
+            const c = mesh.triangles[k];
+            const total = infos[c[0]].score + infos[c[1]].score + infos[c[2]].score;
+            if (total > most) {
+                most = total;
+                best = k;
+            }
+        };
+        cached = @min(len, cache_size);
+        cache = new;
+    }
+
+    var vertices: std.ArrayList(Vertex) = .empty;
+    defer vertices.deinit(gpa);
+    try vertices.ensureTotalCapacity(gpa, mesh.vertices.len);
+    for (infos) |*i| i.start = none;
+    for (triangles) |*t| for (t) |*v| {
+        const i = &infos[v.*];
+        if (i.start == none) {
+            i.start = @intCast(vertices.items.len);
+            vertices.appendAssumeCapacity(mesh.vertices[v.*]);
+        }
+        v.* = i.start;
+    };
+    return .{ .vertices = try vertices.toOwnedSlice(gpa), .triangles = triangles };
+}
+
 const testing = std.testing;
 const cube = scene.meshes.cube;
 
@@ -264,4 +391,37 @@ fn useAll(gpa: Allocator) !void {
 
 test "nothing leaks when allocation fails" {
     try testing.checkAllAllocationFailures(testing.allocator, useAll, .{});
+}
+
+test "optimize keeps every triangle, and shares more vertices" {
+    const gpa = testing.allocator;
+    const grid = try @import("shapes.zig").grid(gpa, .{ .columns = 60, .rows = 60 });
+    defer grid.deinit(gpa);
+    // As bad as it gets.
+    const shuffled = try gpa.dupe([3]u32, grid.triangles);
+    defer gpa.free(shuffled);
+    var prng: std.Random.DefaultPrng = .init(1);
+    prng.random().shuffle([3]u32, shuffled);
+    const bad: Mesh = .{ .vertices = grid.vertices, .triangles = shuffled };
+    try testing.expect(try verticesPerTriangle(gpa, bad, 16) > 2.5);
+    const good = try optimize(gpa, bad);
+    defer good.deinit(gpa);
+    try testing.expect(try verticesPerTriangle(gpa, good, 16) < 0.8);
+    try testing.expectEqual(grid.vertices.len, good.vertices.len);
+
+    var seen: std.AutoHashMapUnmanaged([6]u32, void) = .empty;
+    defer seen.deinit(gpa);
+    for (good.triangles) |t| try seen.put(gpa, @bitCast([3][2]f32{ good.vertices[t[0]].uv, good.vertices[t[1]].uv, good.vertices[t[2]].uv }), {});
+    try testing.expectEqual(grid.triangles.len, seen.count());
+    for (grid.triangles) |t| try testing.expect(seen.contains(@bitCast([3][2]f32{ grid.vertices[t[0]].uv, grid.vertices[t[1]].uv, grid.vertices[t[2]].uv })));
+    // The first use of each vertex is in order.
+    var next: u32 = 0;
+    for (good.triangles) |t| for (t) |v| {
+        try testing.expect(v <= next);
+        if (v == next) next += 1;
+    };
+
+    const odd = try optimize(gpa, .{ .vertices = grid.vertices, .triangles = &.{ .{ 5, 5, 7 }, .{ 7, 5, 9 } } });
+    defer odd.deinit(gpa);
+    try testing.expectEqual(3, odd.vertices.len);
 }
