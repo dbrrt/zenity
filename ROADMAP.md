@@ -113,8 +113,8 @@ A wave may change the API of an earlier one until version 1.0.
 | 093 | Positional audio | yes |
 | 094 | Audio in the browser | yes |
 | **Desktop** | | |
-| 095 | X11 windows showing the CPU renderer | |
-| 096 | X11 keyboard and mouse | |
+| 095 | X11 windows showing the CPU renderer | yes |
+| 096 | X11 keyboard and mouse | yes |
 | **Release** | | |
 | 097 | Command to inspect, convert and render models | |
 | 098 | Scene files | |

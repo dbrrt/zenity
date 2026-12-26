@@ -25,11 +25,24 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| run_demo.addArgs(args);
     b.step("demo", "Render the demo scene: zig build demo -- out.png").dependOn(&run_demo.step);
 
+    const window = b.addExecutable(.{
+        .name = "zenity-window",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/window.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zenity", .module = mod }},
+        }),
+    });
+    b.step("window", "Show a scene in a window on Linux: zig build window -Doptimize=ReleaseFast").dependOn(&b.addRunArtifact(window).step);
+
     const unit_step = b.step("unit", "Run only the tests, without compiling the programs");
     unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
     const test_step = b.step("test", "Run tests and check that the core compiles for the web");
     test_step.dependOn(unit_step);
     test_step.dependOn(&demo.step);
+    // Only systems with X servers have what it needs.
+    if (target.result.os.tag == .linux) test_step.dependOn(&window.step);
 
     const wasm = b.addObject(.{
         .name = "zenity-wasm-check",

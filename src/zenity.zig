@@ -79,6 +79,7 @@ pub const lod = @import("lod.zig");
 pub const Sound = @import("Sound.zig");
 pub const wav = @import("wav.zig");
 pub const Mixer = @import("Mixer.zig");
+pub const x11 = @import("x11.zig");
 pub const hdr = @import("hdr.zig");
 pub const stl = @import("stl.zig");
 pub const ply = @import("ply.zig");
@@ -129,6 +130,7 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = x11;
     _ = Sound;
     _ = wav;
     _ = Mixer;
