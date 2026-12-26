@@ -57,7 +57,21 @@ pub const Batch = struct {
     runs: []Run,
     instances: Handle,
 
-    const Run = struct { run: gpu.Run, bounds: Aabb };
+    /// Room for the instances in view. Missing if no run is large enough to look at each instance.
+    visible: Handle = .none,
+    draws: Handle = .none,
+
+    const Run = struct {
+        run: gpu.Run,
+        bounds: Aabb,
+        /// For large runs.
+        cull: ?struct { settings: Handle, group: Handle, index: u32 } = null,
+        /// In the current frame, whether only some of it is drawn.
+        partly: bool = false,
+    };
+
+    /// Drawing fewer than this costs less than finding out which are in view.
+    const large = 64;
 };
 
 pub const Renderer = struct {
@@ -65,6 +79,10 @@ pub const Renderer = struct {
     meshes: std.AutoHashMapUnmanaged(*const Mesh, GpuMesh) = .empty,
     /// For meshes of actors.
     bendings: std.AutoHashMapUnmanaged(*const Mesh, Bending) = .empty,
+    /// For large batches.
+    cull_layout: Handle = .none,
+    cull_pipeline: Handle = .none,
+    cull_view: Handle = .none,
     deform_layout: Handle = .none,
     deform_pipeline: Handle = .none,
     textures: std.AutoHashMapUnmanaged(*const Texture, GpuTexture) = .empty,
@@ -118,7 +136,7 @@ pub const Renderer = struct {
     seen: Gathered = .{},
     /// What casts each shadow.
     casters: [shadows.max_shadows]Gathered = @splat(.{}),
-    /// What the last frame drew.
+    /// What the last frame drew. Instances of large batches count even if the GPU leaves them out.
     stats: Stats = .{},
 
     pub const Stats = struct { instances: usize = 0, draw_calls: usize = 0 };
@@ -499,16 +517,8 @@ pub const Renderer = struct {
     }
 
     fn initDeform(r: *Renderer) Allocator.Error!void {
-        var entries: [6]struct { binding: usize, visibility: u32 = js.stage.compute, buffer: struct { type: []const u8 = "read-only-storage" } = .{} } = undefined;
-        for (&entries, 0..) |*e, i| e.* = .{ .binding = i };
-        entries[0].buffer.type = "uniform";
-        entries[5].buffer.type = "storage";
-        r.deform_layout = try js.create(r.gpa, "createBindGroupLayout", .{ .entries = entries });
-        const layout = try js.create(r.gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{r.deform_layout} });
-        defer js.release(layout);
-        const module = try js.create(r.gpa, "createShaderModule", .{ .code = @as([]const u8, @embedFile("web/deform.wgsl")) });
-        defer js.release(module);
-        r.deform_pipeline = try js.create(r.gpa, "createComputePipeline", .{ .layout = layout, .compute = .{ .module = module, .entryPoint = "deform" } });
+        r.deform_layout = try r.computeLayout(&.{ "uniform", "read-only-storage", "read-only-storage", "read-only-storage", "read-only-storage", "storage" });
+        r.deform_pipeline = try r.computePipeline(r.deform_layout, @embedFile("web/deform.wgsl"), "deform");
     }
 
     fn makeBending(r: *Renderer, actor: *const Actor, part: @import("Model.zig").Part, vertices: Handle) Allocator.Error!Bending {
@@ -537,7 +547,7 @@ pub const Renderer = struct {
         b.shapes = try r.upload(js.buffer_usage.storage, std.mem.sliceAsBytes(changes));
         const share_size = std.mem.alignForward(usize, part.shapes.len, 4) * @sizeOf(f32) + joint_count * @sizeOf(Mat4);
         b.shares = try js.create(r.gpa, "createBuffer", .{ .size = share_size, .usage = js.buffer_usage.storage | js.buffer_usage.copy_dst });
-        var entries: [6]struct { binding: usize, resource: struct { buffer: Handle } } = undefined;
+        var entries: [6]BufferEntry = undefined;
         for (&entries, [_]Handle{ b.settings, b.rest, b.influences, b.shapes, b.shares, vertices }, 0..) |*e, buffer, i| e.* = .{ .binding = i, .resource = .{ .buffer = buffer } };
         b.group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.deform_layout, .entries = entries });
         return b;
@@ -816,13 +826,105 @@ pub const Renderer = struct {
         const small = try r.gpa.alloc(Packed, instances.len);
         defer r.gpa.free(small);
         for (small, instances) |*to, *from| to.* = .init(from);
-        const buffer = try r.upload(js.buffer_usage.vertex, std.mem.sliceAsBytes(small));
+        const buffer = try r.upload(js.buffer_usage.vertex | js.buffer_usage.storage, std.mem.sliceAsBytes(small));
         errdefer js.release(buffer);
-        return .{ .runs = try runs.toOwnedSlice(r.gpa), .instances = buffer };
+        var batch: Batch = .{ .runs = try runs.toOwnedSlice(r.gpa), .instances = buffer };
+        errdefer r.gpa.free(batch.runs);
+        try r.prepareCulling(&batch, small.len);
+        return batch;
+    }
+
+    fn prepareCulling(r: *Renderer, batch: *Batch, count: usize) Allocator.Error!void {
+        var larges: u32 = 0;
+        for (batch.runs) |b| larges += @intFromBool(isCulled(b.run));
+        if (larges == 0) return;
+        if (r.cull_pipeline == .none) try r.initCulling();
+        const visible = try js.create(r.gpa, "createBuffer", .{ .size = count * @sizeOf(Packed), .usage = js.buffer_usage.vertex | js.buffer_usage.storage });
+        errdefer js.release(visible);
+        const draws = try js.create(r.gpa, "createBuffer", .{ .size = larges * @sizeOf(IndirectDraw), .usage = js.buffer_usage.indirect | js.buffer_usage.storage | js.buffer_usage.copy_dst });
+        errdefer js.release(draws);
+        errdefer releaseCulling(batch.runs);
+        var index: u32 = 0;
+        for (batch.runs) |*b| {
+            if (!isCulled(b.run)) continue;
+            const sphere = r.meshes.getPtr(b.run.mesh).?.bounds;
+            const Settings = extern struct { center: [3]f32, radius: f32, first: u32, count: u32, index: u32, padding: u32 = 0 };
+            const settings = try r.upload(js.buffer_usage.uniform, std.mem.asBytes(&Settings{ .center = sphere.center.toArray(), .radius = sphere.radius, .first = b.run.first, .count = b.run.count, .index = index }));
+            errdefer js.release(settings);
+            var entries: [5]BufferEntry = undefined;
+            for (&entries, [_]Handle{ r.cull_view, settings, batch.instances, visible, draws }, 0..) |*e, handle, i| e.* = .{ .binding = i, .resource = .{ .buffer = handle } };
+            b.cull = .{ .settings = settings, .group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.cull_layout, .entries = entries }), .index = index };
+            index += 1;
+        }
+        batch.visible = visible;
+        batch.draws = draws;
+    }
+
+    const IndirectDraw = extern struct { index_count: u32, instance_count: u32 = 0, first_index: u32 = 0, base_vertex: u32 = 0, first_instance: u32 = 0 };
+    const BufferEntry = struct { binding: usize, resource: struct { buffer: Handle } };
+
+    /// The order of blended instances matters, and culling does not keep it.
+    fn isCulled(run: gpu.Run) bool {
+        const blends = if (run.material) |m| m.alpha == .blend else false;
+        return !blends and run.count >= Batch.large;
+    }
+
+    fn releaseCulling(runs: []Batch.Run) void {
+        for (runs) |b| if (b.cull) |c| {
+            js.release(c.group);
+            js.release(c.settings);
+        };
+    }
+
+    fn initCulling(r: *Renderer) Allocator.Error!void {
+        r.cull_view = try js.create(r.gpa, "createBuffer", .{ .size = 6 * 16, .usage = js.buffer_usage.uniform | js.buffer_usage.copy_dst });
+        r.cull_layout = try r.computeLayout(&.{ "uniform", "uniform", "read-only-storage", "storage", "storage" });
+        r.cull_pipeline = try r.computePipeline(r.cull_layout, @embedFile("web/cull.wgsl"), "cull");
+    }
+
+    fn computeLayout(r: *Renderer, comptime kinds: []const []const u8) Allocator.Error!Handle {
+        var entries: [kinds.len]struct { binding: usize, visibility: u32 = js.stage.compute, buffer: struct { type: []const u8 } } = undefined;
+        for (&entries, kinds, 0..) |*e, kind, i| e.* = .{ .binding = i, .buffer = .{ .type = kind } };
+        return js.create(r.gpa, "createBindGroupLayout", .{ .entries = entries });
+    }
+
+    fn computePipeline(r: *Renderer, group_layout: Handle, code: []const u8, name: []const u8) Allocator.Error!Handle {
+        const layout = try js.create(r.gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{group_layout} });
+        defer js.release(layout);
+        const module = try js.create(r.gpa, "createShaderModule", .{ .code = code });
+        defer js.release(module);
+        return js.create(r.gpa, "createComputePipeline", .{ .layout = layout, .compute = .{ .module = module, .entryPoint = name } });
+    }
+
+    /// Finds the instances of large runs that are in view, unless all or none are.
+    fn cull(r: *Renderer, batches: []const Batch, frustum: geometry.Frustum) void {
+        var passing = false;
+        for (batches) |batch| for (batch.runs) |*b| {
+            const c = b.cull orelse continue;
+            b.partly = frustum.overlapsBox(b.bounds) and !frustum.containsBox(b.bounds);
+            if (!b.partly) continue;
+            js.writeBuffer(batch.draws, c.index * @sizeOf(IndirectDraw), std.mem.asBytes(&IndirectDraw{ .index_count = r.meshes.getPtr(b.run.mesh).?.index_count }));
+            if (!passing) {
+                var planes: [6][4]f32 = undefined;
+                for (&planes, frustum.planes) |*to, p| to.* = p.normal.toArray() ++ .{p.distance};
+                js.writeBuffer(r.cull_view, 0, std.mem.asBytes(&planes));
+                js.beginComputePass();
+                js.setPipeline(r.cull_pipeline);
+                passing = true;
+            }
+            js.setBindGroup(0, c.group);
+            js.dispatch(std.math.divCeil(u32, b.run.count, 64) catch unreachable);
+        };
+        if (passing) js.endPass();
     }
 
     pub fn destroyBatch(r: *Renderer, batch: *Batch) void {
         js.release(batch.instances);
+        releaseCulling(batch.runs);
+        if (batch.visible != .none) {
+            js.release(batch.visible);
+            js.release(batch.draws);
+        }
         r.gpa.free(batch.runs);
         batch.* = undefined;
     }
@@ -927,6 +1029,7 @@ pub const Renderer = struct {
         }
         r.stats = .{};
 
+        r.cull(batches, view.frustum);
         const canvas = js.canvasView();
         defer js.release(canvas);
         const target = if (scene.finish != null) r.light.view else canvas;
@@ -964,7 +1067,13 @@ pub const Renderer = struct {
                 js.setVertexBuffer(1, batch.instances);
                 for (batch.runs) |b| {
                     const run_blends = if (b.run.material) |m| m.alpha == .blend else false;
-                    if (run_blends == blend and view.frustum.overlapsBox(b.bounds)) r.drawVisible(b.run);
+                    if (run_blends != blend or !view.frustum.overlapsBox(b.bounds)) continue;
+                    if (b.partly) {
+                        r.bindForDraw(b.run, r.pipelineKey(b.run.mirrored, if (b.run.material) |m| m.* else .{}));
+                        js.setVertexBufferAt(1, batch.visible, b.run.first * @sizeOf(Packed));
+                        js.drawIndexedIndirect(batch.draws, b.cull.?.index * @sizeOf(IndirectDraw));
+                        js.setVertexBuffer(1, batch.instances);
+                    } else r.drawVisible(b.run);
                 }
             }
             const runs = if (blend) seen.runs.items[seen.solid_runs..] else seen.runs.items[0..seen.solid_runs];
@@ -1106,12 +1215,16 @@ pub const Renderer = struct {
     }
 
     fn draw(r: *Renderer, run: gpu.Run, pipeline: PipelineKey) void {
-        const mesh = r.meshes.get(run.mesh).?;
+        r.bindForDraw(run, pipeline);
+        js.drawIndexed(r.meshes.getPtr(run.mesh).?.index_count, run.count, run.first);
+    }
+
+    fn bindForDraw(r: *Renderer, run: gpu.Run, pipeline: PipelineKey) void {
+        const mesh = r.meshes.getPtr(run.mesh).?;
         js.setPipeline(r.pipelines.get(pipeline).?);
         js.setBindGroup(1, r.materials.getPtr(run.material).?.group);
         js.setVertexBuffer(0, mesh.vertices);
         js.setIndexBuffer(mesh.indices);
-        js.drawIndexed(mesh.index_count, run.count, run.first);
         r.stats.instances += run.count;
         r.stats.draw_calls += 1;
     }

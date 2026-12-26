@@ -248,6 +248,17 @@ pub const Frustum = struct {
         return true;
     }
 
+    /// Whether all of the box is inside.
+    pub fn containsBox(f: Frustum, b: Aabb) bool {
+        const c = b.center();
+        const h = b.halfSize();
+        for (f.planes) |p| {
+            const reach = @abs(p.normal.x) * h.x + @abs(p.normal.y) * h.y + @abs(p.normal.z) * h.z;
+            if (p.signedDistance(c) < reach) return false;
+        }
+        return true;
+    }
+
     /// May say yes for a box just outside a corner, and never says no for a visible one.
     pub fn overlapsBox(f: Frustum, b: Aabb) bool {
         const c = b.center();
@@ -338,6 +349,26 @@ test "rays hit triangles from either side, with the right weights" {
         try testing.expectEqual(null, (Ray{ .origin = origin, .direction = outside.sub(origin) }).hitTriangle(a, b, c));
         try testing.expectEqual(null, (Ray{ .origin = origin, .direction = origin.sub(target) }).hitTriangle(a, b, c));
     }
+}
+
+test "boxes inside a frustum have all corners inside" {
+    var prng: std.Random.DefaultPrng = .init(8);
+    const random = prng.random();
+    const f: Frustum = .fromViewProjection(Mat4.perspective(1, 1.5, 0.5, 20).mul(.lookAt(.init(0, 0, 5), .zero, .init(0, 1, 0))));
+    var counts: [2]usize = @splat(0);
+    for (0..2000) |_| {
+        const b: Aabb = .fromCenter(randomVec(random, 8), .init(random.float(f32) * 2, random.float(f32), 1));
+        var inside = true;
+        for (0..8) |i| {
+            const corner: Vec3 = .init(if (i & 1 == 0) b.min.x else b.max.x, if (i & 2 == 0) b.min.y else b.max.y, if (i & 4 == 0) b.min.z else b.max.z);
+            for (f.planes) |p| inside = inside and p.signedDistance(corner) >= 0;
+        }
+        // Rounding may differ for corners right on a plane.
+        try testing.expectEqual(inside, f.containsBox(b));
+        if (inside) try testing.expect(f.overlapsBox(b));
+        counts[@intFromBool(inside)] += 1;
+    }
+    try testing.expect(counts[0] > 100 and counts[1] > 100);
 }
 
 test "a frustum agrees with projection" {

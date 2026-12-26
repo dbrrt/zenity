@@ -342,6 +342,7 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .mesh = &cube, .color = .init(1, 1, 0), .transform = .{ .translation = .init(1.5, 0, 0) } },
     } } },
     .{ .name = "many", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &many } },
+    .{ .name = "among many", .scene = .{ .camera = .{ .position = .init(0.3, 0.3, 0.2), .target = .init(1, 0.5, -3), .fov_y = 0.8 }, .light = light, .ambient = ambient, .instances = &many } },
 };
 
 const many = blk: {

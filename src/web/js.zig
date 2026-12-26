@@ -28,10 +28,11 @@ const extern_fns = struct {
     extern "zenity" fn dispatch(groups: u32) void;
     extern "zenity" fn setPipeline(pipeline: Handle) void;
     extern "zenity" fn setBindGroup(index: u32, group: Handle) void;
-    extern "zenity" fn setVertexBuffer(slot: u32, buffer: Handle) void;
+    extern "zenity" fn setVertexBuffer(slot: u32, buffer: Handle, offset: usize) void;
     extern "zenity" fn setIndexBuffer(buffer: Handle) void;
     extern "zenity" fn draw(vertices: u32, instances: u32, first_instance: u32) void;
     extern "zenity" fn drawIndexed(indices: u32, instances: u32, first_instance: u32) void;
+    extern "zenity" fn drawIndexedIndirect(buffer: Handle, offset: usize) void;
     extern "zenity" fn endPass() void;
     extern "zenity" fn submit() void;
     extern "zenity" fn capturePointer(wanted: bool) void;
@@ -51,10 +52,16 @@ pub const beginComputePass = extern_fns.beginComputePass;
 pub const dispatch = extern_fns.dispatch;
 pub const setPipeline = extern_fns.setPipeline;
 pub const setBindGroup = extern_fns.setBindGroup;
-pub const setVertexBuffer = extern_fns.setVertexBuffer;
+pub fn setVertexBuffer(slot: u32, buffer: Handle) void {
+    extern_fns.setVertexBuffer(slot, buffer, 0);
+}
+
+/// Starts at `offset`, in bytes.
+pub const setVertexBufferAt = extern_fns.setVertexBuffer;
 pub const setIndexBuffer = extern_fns.setIndexBuffer;
 pub const draw = extern_fns.draw;
 pub const drawIndexed = extern_fns.drawIndexed;
+pub const drawIndexedIndirect = extern_fns.drawIndexedIndirect;
 pub const endPass = extern_fns.endPass;
 pub const submit = extern_fns.submit;
 pub const capturePointer = extern_fns.capturePointer;
@@ -100,6 +107,7 @@ pub const buffer_usage = struct {
     pub const vertex = 0x20;
     pub const uniform = 0x40;
     pub const storage = 0x80;
+    pub const indirect = 0x100;
 };
 
 /// Values of GPUTextureUsage.

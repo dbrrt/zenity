@@ -66,10 +66,11 @@ export async function load(canvas, wasmUrl, { powerPreference = "high-performanc
     },
     setPipeline: (id) => pass.setPipeline(objects[id]),
     setBindGroup: (index, id) => pass.setBindGroup(index, objects[id]),
-    setVertexBuffer: (slot, id) => pass.setVertexBuffer(slot, objects[id]),
+    setVertexBuffer: (slot, id, offset) => pass.setVertexBuffer(slot, objects[id], offset),
     setIndexBuffer: (id) => pass.setIndexBuffer(objects[id], "uint32"),
     draw: (vertices, instances, firstInstance) => pass.draw(vertices, instances, 0, firstInstance),
     drawIndexed: (indices, instances, firstInstance) => pass.drawIndexed(indices, instances, 0, 0, firstInstance),
+    drawIndexedIndirect: (id, offset) => pass.drawIndexedIndirect(objects[id], offset),
     endPass: () => pass.end(),
     capturePointer: (wanted) => {
       app.wantsPointer = Boolean(wanted);
