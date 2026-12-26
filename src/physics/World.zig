@@ -13,6 +13,10 @@ const Mat3 = @import("Mat3.zig");
 const shape_mod = @import("shape.zig");
 const Shape = shape_mod.Shape;
 const Pose = shape_mod.Pose;
+const collide = @import("collide.zig").collide;
+const solver = @import("solver.zig");
+const Contact = solver.Contact;
+const Mover = solver.Mover;
 
 const World = @This();
 
@@ -26,6 +30,16 @@ first_free: u32 = none,
 boxes: std.ArrayList(Aabb) = .empty,
 tree: Bvh = .{ .nodes = &.{}, .items = &.{} },
 pairs: std.ArrayList(Pair) = .empty,
+contacts: std.ArrayList(Contact) = .empty,
+/// Those of the last step, and where each pair is in them.
+last_contacts: std.ArrayList(Contact) = .empty,
+known: std.AutoHashMapUnmanaged(Pair, u32) = .empty,
+/// Shared by all free bodies that touch, directly or not. Refers to another slot, up to the first.
+groups: std.ArrayList(u32) = .empty,
+/// Counts groups that fell asleep.
+naps: u32 = 0,
+/// Seconds for which bodies must be at rest to fall asleep. Null to keep them awake.
+sleep_after: ?f32 = 0.5,
 
 const none = std.math.maxInt(u32);
 
@@ -63,6 +77,17 @@ pub const Body = struct {
     /// The share of speed lost per second, roughly, as through air.
     drag: f32 = 0,
     spin_drag: f32 = 0.05,
+    /// How hard it is to slide on, from 0. Pairs use the geometric mean.
+    friction: f32 = 0.6,
+    /// The share of speed left after bouncing, from 0 to 1. Pairs use the larger one.
+    restitution: f32 = 0,
+    /// At rest until something touches it. Changing its velocity or pushing it wakes it. After
+    /// moving it by hand, call `World.wake`.
+    asleep: bool = false,
+    /// For how many seconds it has been at rest.
+    still_for: f32 = 0,
+    /// Which bodies it fell asleep with.
+    nap: u32 = 0,
     /// One bit for each group the body belongs to.
     layers: u32 = 1,
     /// Which groups it touches. Both bodies must agree.
@@ -128,6 +153,10 @@ pub fn deinit(w: *World) void {
     w.boxes.deinit(w.gpa);
     w.tree.deinit(w.gpa);
     w.pairs.deinit(w.gpa);
+    w.contacts.deinit(w.gpa);
+    w.last_contacts.deinit(w.gpa);
+    w.known.deinit(w.gpa);
+    w.groups.deinit(w.gpa);
     w.* = undefined;
 }
 
@@ -137,7 +166,13 @@ pub fn add(w: *World, body: Body, options: Options) AddError!Id {
     var b = body;
     const q = b.rotation.lengthSquared();
     if (!(b.position.isFinite() and b.velocity.isFinite() and b.spin.isFinite() and q > 1e-12 and q < 1e12)) return error.InvalidBody;
+    if (!(b.friction >= 0 and std.math.isFinite(b.friction) and b.restitution >= 0 and b.restitution <= 1)) return error.InvalidBody;
     b.rotation = b.rotation.normalize();
+    if (b.kind == .fixed) {
+        b.velocity = .zero;
+        b.spin = .zero;
+    }
+    b.asleep = false;
     b.inverse_mass = 0;
     b.inverse_inertia = .zero;
     if (b.kind == .free) {
@@ -162,6 +197,10 @@ pub fn add(w: *World, body: Body, options: Options) AddError!Id {
 /// Does nothing if the body is gone already.
 pub fn remove(w: *World, id: Id) void {
     if (w.get(id) == null) return;
+    // What rests on it has to fall.
+    if (id.index < w.boxes.items.len) for (w.boxes.items, 0..) |box, i| {
+        if (i < w.slots.items.len and box.overlaps(w.boxes.items[id.index])) w.wakeSlot(@intCast(i));
+    };
     const slot = &w.slots.items[id.index];
     slot.* = .{ .body = null, .generation = slot.generation +% 1, .next_free = w.first_free };
     w.first_free = id.index;
@@ -179,23 +218,134 @@ pub fn idOf(w: *const World, index: u32) Id {
     return .{ .index = index, .generation = w.slots.items[index].generation };
 }
 
+/// Wakes a body and all that fell asleep with it.
+pub fn wake(w: *World, id: Id) void {
+    if (w.get(id) != null) w.wakeSlot(id.index);
+}
+
+fn wakeSlot(w: *World, index: u32) void {
+    const body = w.slots.items[index].body orelse return;
+    if (!body.asleep) return;
+    for (w.slots.items) |*slot| if (slot.body) |*b| {
+        if (b.asleep and b.nap == body.nap) {
+            b.asleep = false;
+            b.still_for = 0;
+        }
+    };
+}
+
 /// Moves everything on by `seconds`. If memory runs out, nothing has moved.
 pub fn step(w: *World, seconds: f32) Allocator.Error!void {
     if (!(seconds > 0)) return;
-    try w.findPairs(seconds);
+    for (w.slots.items, 0..) |slot, i| if (slot.body) |b| {
+        const pushed = b.velocity.maxAbs() + b.spin.maxAbs() + b.force.maxAbs() + b.torque.maxAbs() > 0;
+        if (b.asleep and pushed) w.wakeSlot(@intCast(i));
+    };
+    // Each round wakes at least one body, or is the last.
+    while (true) {
+        try w.findPairs(seconds);
+        if (!try w.findContacts(seconds)) break;
+    }
+    try w.groups.resize(w.gpa, w.slots.items.len);
+    // Everything that needs memory is done.
+    std.mem.swap(std.ArrayList(Contact), &w.contacts, &w.last_contacts);
+    const contacts = w.last_contacts.items;
+
     const h = seconds / @as(f32, @floatFromInt(w.substeps));
+    const soft: solver.Softness = .forContacts(h);
     for (0..w.substeps) |_| {
         for (w.slots.items) |*slot| if (slot.body) |*b| {
-            if (b.kind == .free) accelerate(b, w.gravity, h);
+            if (b.kind == .free and !b.asleep) accelerate(b, w.gravity, h);
         };
+        for (contacts) |*c| c.warmStart(w.mover(c.a), w.mover(c.b));
+        for (contacts) |*c| c.solve(w.mover(c.a), w.mover(c.b), h, soft);
         for (w.slots.items) |*slot| if (slot.body) |*b| {
-            if (b.kind != .fixed) move(b, h);
+            if (b.kind != .fixed and !b.asleep) move(b, h);
         };
+        // Takes back the speed that pushing overlaps apart has added.
+        for (contacts) |*c| c.solve(w.mover(c.a), w.mover(c.b), h, null);
     }
+    for (contacts) |*c| c.bounce(w.mover(c.a), w.mover(c.b));
     for (w.slots.items) |*slot| if (slot.body) |*b| {
         b.force = .zero;
         b.torque = .zero;
     };
+    w.fallAsleep(contacts, seconds);
+}
+
+fn mover(w: *World, index: u32) Mover {
+    return .init(&w.slots.items[index].body.?);
+}
+
+/// Fills `contacts` for all pairs. Returns whether a body woke, so that this has to be done again.
+fn findContacts(w: *World, seconds: f32) Allocator.Error!bool {
+    w.contacts.clearRetainingCapacity();
+    w.known.clearRetainingCapacity();
+    for (w.last_contacts.items, 0..) |c, i| try w.known.put(w.gpa, .{ .a = c.a, .b = c.b }, @intCast(i));
+    var woke = false;
+    for (w.pairs.items) |pair| {
+        const a, const b = .{ w.mover(pair.a), w.mover(pair.b) };
+        // Looking ahead as far as they move keeps fast bodies from passing through thin ones.
+        const way = b.body.velocity.sub(a.body.velocity).length() * seconds;
+        const m = collide(a.body.shape, a.body.pose(), b.body.shape, b.body.pose(), nearness + way);
+        if (m.len == 0) continue;
+        for ([_]u32{ pair.a, pair.b }) |i| if (w.slots.items[i].body.?.asleep) {
+            w.wakeSlot(i);
+            woke = true;
+        };
+        var c: Contact = .init(pair.a, pair.b, a, b, m);
+        if (w.known.get(pair)) |i| c.continueFrom(&w.last_contacts.items[i]);
+        try w.contacts.append(w.gpa, c);
+    }
+    return woke;
+}
+
+/// Puts groups to sleep in which nothing has moved for a while.
+fn fallAsleep(w: *World, contacts: []const Contact, seconds: f32) void {
+    const patience = w.sleep_after orelse return;
+    const groups = w.groups.items;
+    for (groups, 0..) |*g, i| g.* = @intCast(i);
+    for (w.slots.items) |*slot| if (slot.body) |*b| {
+        if (b.asleep) continue;
+        const still = b.velocity.length() < 0.05 and b.spin.length() < 0.05;
+        b.still_for = if (still) b.still_for + seconds else 0;
+    };
+    for (contacts) |c| {
+        const a, const b = .{ &w.slots.items[c.a].body.?, &w.slots.items[c.b].body.? };
+        // What stands on a moving platform moves with it.
+        for ([_]*Body{ a, b }, [_]*Body{ b, a }) |one, other| {
+            if (one.kind == .guided and (one.velocity.maxAbs() > 0 or one.spin.maxAbs() > 0)) other.still_for = 0;
+        }
+        if (a.kind != .free or b.kind != .free) continue;
+        const x, const y = .{ firstOf(groups, c.a), firstOf(groups, c.b) };
+        groups[@max(x, y)] = @min(x, y);
+    }
+    // The first of each group gets the shortest rest of all.
+    for (w.slots.items, 0..) |slot, i| if (slot.body) |b| {
+        if (b.kind != .free or b.asleep) continue;
+        const first = &w.slots.items[firstOf(groups, @intCast(i))].body.?;
+        first.still_for = @min(first.still_for, b.still_for);
+    };
+    for (w.slots.items, 0..) |*slot, i| if (slot.body) |*b| {
+        if (b.kind != .free or b.asleep) continue;
+        const first = firstOf(groups, @intCast(i));
+        if (w.slots.items[first].body.?.still_for < patience) continue;
+        // The first of a group has the lowest index, so it is always the first to get here.
+        if (first == i) w.naps +%= 1;
+        b.nap = if (first == i) w.naps else w.slots.items[first].body.?.nap;
+        b.asleep = true;
+        b.velocity = .zero;
+        b.spin = .zero;
+    };
+}
+
+fn firstOf(groups: []u32, index: u32) u32 {
+    var i = index;
+    while (groups[i] != i) {
+        groups[i] = groups[groups[i]];
+        i = groups[i];
+    }
+    return i;
 }
 
 fn accelerate(b: *Body, gravity: Vec3, h: f32) void {
@@ -246,17 +396,26 @@ fn findPairs(w: *World, seconds: f32) Allocator.Error!void {
     w.pairs.clearRetainingCapacity();
     for (slots, w.boxes.items, 0..) |slot, box, i| {
         const b = slot.body orelse continue;
-        // Free bodies look for all others, so that pairs without one are never visited.
-        if (b.kind != .free) continue;
+        if (!looks(b)) continue;
         var it = tree.overlapping(box);
         while (it.next()) |j| {
             if (j == i or !w.boxes.items[j].overlaps(box)) continue;
             const other = slots[j].body orelse continue;
-            if (other.kind == .free and j < i) continue;
+            if (looks(other) and j < i) continue;
+            if (b.kind != .free and other.kind != .free) continue;
             if (b.layers & other.touches == 0 or other.layers & b.touches == 0) continue;
             try w.pairs.append(w.gpa, .{ .a = @intCast(@min(i, j)), .b = @intCast(@max(i, j)) });
         }
     }
+}
+
+/// Whether a body can come to touch others by itself. Pairs without such a body are never visited.
+fn looks(b: Body) bool {
+    return switch (b.kind) {
+        .fixed => false,
+        .guided => b.velocity.maxAbs() > 0 or b.spin.maxAbs() > 0,
+        .free => !b.asleep,
+    };
 }
 
 const testing = std.testing;
@@ -372,4 +531,126 @@ fn stepTwo(gpa: Allocator) !void {
 
 test "running out of memory" {
     try testing.checkAllAllocationFailures(testing.allocator, stepTwo, .{});
+}
+
+const floor: Body = .{ .shape = .{ .box = .init(50, 1, 50) }, .kind = .fixed, .position = .init(0, -1, 0) };
+
+fn run(w: *World, seconds: f32) !void {
+    for (0..@intFromFloat(@round(seconds * 60))) |_| try w.step(1.0 / 60.0);
+}
+
+test "bodies come to rest on the floor" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    _ = try w.add(floor, .{});
+    const shapes = [_]Shape{ ball, .{ .box = .init(0.5, 0.25, 0.5) }, .{ .capsule = .{ .radius = 0.2, .half_height = 0.5 } } };
+    var ids: [3]Id = undefined;
+    for (&ids, shapes, 0..) |*id, s, i| id.* = try w.add(.{ .shape = s, .position = .init(@as(f32, @floatFromInt(i)) * 3, 2, 0), .rotation = if (i == 2) .fromAxisAngle(.init(0, 0, 1), 1.2) else .identity }, .{});
+    try run(&w, 4);
+    for (ids, [_]f32{ 0.5, 0.25, 0.2 }) |id, height| {
+        const b = w.get(id).?;
+        try testing.expectApproxEqAbs(height, b.position.y, 0.01);
+        try testing.expect(b.velocity.length() < 0.05);
+    }
+}
+
+test "friction stops a sliding box after the right distance" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    _ = try w.add(floor, .{});
+    // The mean of 0.6 and this is 0.5.
+    const id = try w.add(.{ .shape = .{ .box = .init(0.5, 0.2, 0.5) }, .position = .init(0, 0.195, 0), .velocity = .init(4, 0, 0), .friction = 0.25 / 0.6 }, .{});
+    try run(&w, 2);
+    try testing.expectApproxEqAbs(4.0 * 4.0 / (2 * 0.5 * 9.81), w.get(id).?.position.x, 0.08);
+}
+
+test "a slope holds a box up to the angle of its friction" {
+    for ([_]f32{ 0.45, 0.65 }) |angle| {
+        var w: World = .init(testing.allocator);
+        defer w.deinit();
+        const turn: Quat = .fromAxisAngle(.init(0, 0, 1), angle);
+        _ = try w.add(.{ .shape = .{ .box = .init(50, 1, 50) }, .kind = .fixed, .rotation = turn }, .{});
+        const start = turn.rotate(.init(0, 1.295, 0));
+        const id = try w.add(.{ .shape = .{ .box = .init(0.5, 0.3, 0.5) }, .position = start, .rotation = turn }, .{});
+        try run(&w, 1);
+        const way = w.get(id).?.position.distance(start);
+        // The tangent of the limit is 0.6, so it is at 0.54.
+        const speeding = 9.81 * (@sin(angle) - 0.6 * @cos(angle));
+        if (angle < 0.54) try testing.expect(way < 0.01) else try testing.expectApproxEqRel(speeding / 2, way, 0.1);
+    }
+}
+
+test "bouncing keeps the given share of speed, and hits keep the momentum" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    _ = try w.add(floor, .{});
+    const id = try w.add(.{ .shape = ball, .position = .init(0, 2.5, 0), .restitution = 0.8 }, .{});
+    var top: f32 = 0;
+    for (0..90) |i| {
+        try w.step(1.0 / 60.0);
+        const b = w.get(id).?;
+        if (i > 40 and b.velocity.y > 0) top = @max(top, b.position.y - 0.5);
+    }
+    try testing.expectApproxEqAbs(0.64 * 2, top, 0.12);
+
+    w.gravity = .zero;
+    const light = try w.add(.{ .shape = ball, .position = .init(20, 5, 0), .velocity = .init(3, 0, 0), .restitution = 1, .friction = 0 }, .{ .mass = 1 });
+    const heavy = try w.add(.{ .shape = ball, .position = .init(22, 5, 0), .restitution = 1 }, .{ .mass = 2 });
+    try run(&w, 1);
+    try testing.expectApproxEqAbs(-1, w.get(light).?.velocity.x, 0.02);
+    try testing.expectApproxEqAbs(2, w.get(heavy).?.velocity.x, 0.02);
+}
+
+test "fast bodies do not pass through thin walls" {
+    for ([_]Shape{ .{ .sphere = .{ .radius = 0.1 } }, .{ .box = .splat(0.1) } }) |s| {
+        var w: World = .init(testing.allocator);
+        defer w.deinit();
+        _ = try w.add(.{ .shape = .{ .box = .init(0.02, 5, 5) }, .kind = .fixed }, .{});
+        const id = try w.add(.{ .shape = s, .position = .init(-10.3, 0, 0), .velocity = .init(300, 0, 0) }, .{});
+        try run(&w, 0.5);
+        try testing.expect(w.get(id).?.position.x < 0);
+    }
+}
+
+test "a stack stands, sleeps, and falls when its floor goes" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    const ground = try w.add(floor, .{});
+    var ids: [10]Id = undefined;
+    for (&ids, 0..) |*id, i| id.* = try w.add(.{ .shape = .{ .box = .splat(0.5) }, .position = .init(0, 0.5 + @as(f32, @floatFromInt(i)) * 1.01, 0) }, .{});
+    try run(&w, 5);
+    for (ids, 0..) |id, i| {
+        const b = w.get(id).?;
+        try testing.expect(b.asleep);
+        try testing.expect(b.position.distance(.init(0, 0.5 + @as(f32, @floatFromInt(i)), 0)) < 0.08);
+    }
+    try testing.expectEqual(0, w.last_contacts.items.len);
+    // Something that lands on top wakes them all.
+    const visitor = try w.add(.{ .shape = ball, .position = .init(0, 11, 0) }, .{});
+    try run(&w, 0.4);
+    try testing.expect(!w.get(ids[0]).?.asleep);
+    w.remove(visitor);
+    try run(&w, 4);
+    try testing.expect(w.get(ids[0]).?.asleep);
+    w.remove(ground);
+    try run(&w, 0.5);
+    for (ids) |id| try testing.expect(!w.get(id).?.asleep and w.get(id).?.velocity.y < -4);
+}
+
+test "a sleeping body notices pushes and platforms" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    const lift = try w.add(.{ .shape = .{ .box = .init(2, 0.5, 2) }, .kind = .guided, .position = .init(0, -0.5, 0) }, .{});
+    const id = try w.add(.{ .shape = .{ .box = .splat(0.5) }, .position = .init(0, 0.5, 0) }, .{});
+    try run(&w, 2);
+    try testing.expect(w.get(id).?.asleep);
+    w.get(lift).?.velocity = .init(0, 1, 0);
+    try run(&w, 1);
+    try testing.expectApproxEqAbs(1.5, w.get(id).?.position.y, 0.03);
+    w.get(lift).?.velocity = .zero;
+    try run(&w, 2);
+    try testing.expect(w.get(id).?.asleep);
+    w.get(id).?.applyImpulse(.init(0, 9000, 0), w.get(id).?.position);
+    try run(&w, 0.1);
+    try testing.expect(!w.get(id).?.asleep and w.get(id).?.velocity.y > 5);
 }

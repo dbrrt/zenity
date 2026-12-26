@@ -13,4 +13,5 @@ test {
     _ = @import("physics/gjk.zig");
     _ = @import("physics/Polytope.zig");
     _ = @import("physics/collide.zig");
+    _ = @import("physics/solver.zig");
 }
