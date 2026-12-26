@@ -9,6 +9,7 @@ const Model = @import("Model.zig");
 const Files = @import("Files.zig");
 const TextureCache = @import("TextureCache.zig");
 const mtl = @import("mtl.zig");
+const triangulate = @import("triangulate.zig");
 
 pub const Options = struct {
     /// Where material libraries and textures are. Without it there are no materials.
@@ -19,7 +20,7 @@ pub const Options = struct {
 
 pub const Error = TextureCache.Error;
 
-/// The caller owns the result. Curves and points are left out. Polygons must be convex.
+/// The caller owns the result. Curves and points are left out.
 pub fn read(gpa: Allocator, bytes: []const u8, options: Options) Error!Model {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer arena.deinit();
@@ -125,11 +126,19 @@ const Reader = struct {
                     r.part_known = false;
                 }
                 if (!r.part_known) try r.findPart();
-                for (1..corners.len - 1) |i| try r.triangles.append(r.temp, .{
-                    .corners = .{ corners[0], corners[i], corners[i + 1] },
-                    .smooth = r.smooth,
-                    .part = r.part,
-                });
+                const places = try r.temp.alloc(Vec3, corners.len);
+                defer r.temp.free(places);
+                for (places, corners) |*p, c| p.* = r.positions.items[c.position];
+                const cut = try triangulate.unlessConvex(r.temp, places);
+                defer if (cut) |c| r.temp.free(c);
+                for (0..corners.len - 2) |i| {
+                    const t: [3]u32 = if (cut) |c| c[i] else .{ 0, @intCast(i + 1), @intCast(i + 2) };
+                    try r.triangles.append(r.temp, .{
+                        .corners = .{ corners[t[0]], corners[t[1]], corners[t[2]] },
+                        .smooth = r.smooth,
+                        .part = r.part,
+                    });
+                }
             },
         }
     }
@@ -405,4 +414,26 @@ test "missing files are ignored unless the caller objects" {
     try testing.expectError(error.FileNotFound, read(testing.allocator, with_materials, .{ .missing = .fail }));
     const only_library: Files.Memory = .{ .entries = material_files.entries[0..1] };
     try testing.expectError(error.FileNotFound, read(testing.allocator, with_materials, .{ .files = only_library.files(), .missing = .fail }));
+}
+
+test "faces that are not convex" {
+    const file =
+        \\v 0 0 0
+        \\v 2 1 0
+        \\v 0 2 0
+        \\v 0.5 1 0
+        \\f 4 1 2 3
+        \\f 1 2 3 4
+    ;
+    var model = try read(testing.allocator, file, .{});
+    defer model.deinit(testing.allocator);
+    var sum: f32 = 0;
+    const mesh = model.parts[0].mesh;
+    for (mesh.triangles) |t| {
+        const a = mesh.vertices[t[0]].position;
+        const n = mesh.vertices[t[1]].position.sub(a).cross(mesh.vertices[t[2]].position.sub(a));
+        try testing.expect(n.z > 0);
+        sum += n.z / 2;
+    }
+    try testing.expectApproxEqAbs(3, sum, 1e-6);
 }

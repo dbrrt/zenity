@@ -69,6 +69,8 @@ pub const physics = @import("physics.zig");
 pub const noise = @import("noise.zig");
 pub const Terrain = @import("Terrain.zig");
 pub const Particles = @import("Particles.zig");
+pub const curves = @import("curves.zig");
+pub const triangulate = @import("triangulate.zig");
 pub const hdr = @import("hdr.zig");
 pub const stl = @import("stl.zig");
 pub const ply = @import("ply.zig");
@@ -118,6 +120,8 @@ test {
     _ = Files;
     _ = obj;
     _ = gltf;
+    _ = curves;
+    _ = triangulate;
     _ = noise;
     _ = Terrain;
     _ = Particles;

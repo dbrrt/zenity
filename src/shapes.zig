@@ -8,6 +8,7 @@ const Allocator = std.mem.Allocator;
 const Vec3 = @import("math.zig").Vec3;
 const Quat = @import("math.zig").Quat;
 const scene = @import("scene.zig");
+const triangulate = @import("triangulate.zig");
 const Mesh = scene.Mesh;
 const Vertex = scene.Vertex;
 
@@ -137,6 +138,199 @@ pub fn grid(gpa: Allocator, o: GridOptions) Error!Mesh {
     };
     try b.connect(0, o.rows, o.columns);
     return b.finish();
+}
+
+pub const LatheOptions = struct {
+    segments: u32 = 48,
+    /// Corners of the profile that turn by less than this, in radians, look round.
+    smooth: f32 = 0.6,
+};
+
+/// Turns a profile about the Y axis, as a potter does. Each point is a distance from the axis and a
+/// height, from top to bottom along the outside. To be closed, it must start and end on the axis.
+pub fn lathe(gpa: Allocator, profile: []const [2]f32, o: LatheOptions) Error!Mesh {
+    try check(&.{}, &.{.{ o.segments, 3 }});
+    if (profile.len < 2) return error.InvalidShape;
+    for (profile, 0..) |p, i| {
+        if (!(p[0] >= 0 and std.math.isFinite(p[0]) and std.math.isFinite(p[1]))) return error.InvalidShape;
+        if (i > 0 and std.meta.eql(p, profile[i - 1])) return error.InvalidShape;
+    }
+    var b: Builder = .{ .gpa = gpa };
+    defer b.deinit();
+    var points: std.ArrayList(Vertex) = .empty;
+    defer points.deinit(gpa);
+    for (0..profile.len) |i| {
+        const at: Vec3 = .init(profile[i][0], profile[i][1], 0);
+        const above: ?Vec3 = if (i > 0) sideNormal(profile[i - 1], profile[i]) else null;
+        const below: ?Vec3 = if (i + 1 < profile.len) sideNormal(profile[i], profile[i + 1]) else null;
+        const round = above != null and below != null and above.?.dot(below.?) > @cos(o.smooth);
+        try points.append(gpa, .{ .position = at, .normal = if (round) above.?.add(below.?).normalize() else above orelse below.? });
+        if (round or above == null) continue;
+        try b.revolve(points.items, o.segments);
+        points.clearRetainingCapacity();
+        if (below) |n| try points.append(gpa, .{ .position = at, .normal = n });
+    }
+    return b.finish();
+}
+
+/// Out of a line that runs down on the outside.
+fn sideNormal(from: [2]f32, to: [2]f32) Vec3 {
+    return Vec3.init(from[1] - to[1], to[0] - from[0], 0).normalize();
+}
+
+pub const ExtrudeOptions = struct {
+    depth: f32 = 1,
+    /// Corners of the outline that turn by less than this, in radians, look round.
+    smooth: f32 = 0.6,
+};
+
+/// Gives a flat shape in the XY plane some depth along Z. The first contour is its outline and the
+/// others are holes, whichever way round they go. Lines must not cross.
+pub fn extrude(gpa: Allocator, contours: []const []const [2]f32, o: ExtrudeOptions) Error!Mesh {
+    try check(&.{o.depth}, &.{});
+    if (contours.len == 0) return error.InvalidShape;
+    var low: [2]f32 = @splat(std.math.inf(f32));
+    var high: [2]f32 = @splat(-std.math.inf(f32));
+    for (contours) |c| {
+        if (c.len < 3) return error.InvalidShape;
+        for (c, 0..) |p, i| {
+            if (!std.math.isFinite(p[0]) or !std.math.isFinite(p[1]) or std.meta.eql(p, c[(i + 1) % c.len])) return error.InvalidShape;
+            low = .{ @min(low[0], p[0]), @min(low[1], p[1]) };
+            high = .{ @max(high[0], p[0]), @max(high[1], p[1]) };
+        }
+    }
+    if (low[0] == high[0] or low[1] == high[1]) return error.InvalidShape;
+    var b: Builder = .{ .gpa = gpa };
+    defer b.deinit();
+    const triangles = try triangulate.polygon(gpa, contours);
+    defer gpa.free(triangles);
+    for ([_]f32{ 1, -1 }) |side| {
+        const first: u32 = @intCast(b.vertices.items.len);
+        for (contours) |c| for (c) |p| {
+            const u = (p[0] - low[0]) / (high[0] - low[0]);
+            try b.vertices.append(gpa, .{
+                .position = .init(p[0], p[1], side * o.depth / 2),
+                .normal = .init(0, 0, side),
+                .uv = .{ if (side > 0) u else 1 - u, (high[1] - p[1]) / (high[1] - low[1]) },
+            });
+        };
+        for (triangles) |t| {
+            try b.triangles.append(gpa, if (side > 0) .{ first + t[0], first + t[1], first + t[2] } else .{ first + t[0], first + t[2], first + t[1] });
+        }
+    }
+    for (contours, 0..) |c, k| {
+        // Outlines go counter-clockwise and holes clockwise, so that the solid is always to the left.
+        const forward = (triangulate.area(c) > 0) == (k == 0);
+        const n = c.len;
+        const at = struct {
+            fn at(points: []const [2]f32, i: usize, ahead: bool) [2]f32 {
+                const m = points.len;
+                return points[if (ahead) i % m else m - 1 - i % m];
+            }
+        }.at;
+        for (0..n) |i| {
+            const before, const from, const to, const after = .{ at(c, i + n - 1, forward), at(c, i, forward), at(c, i + 1, forward), at(c, i + 2, forward) };
+            // This points inwards for lines that run down on the outside, and so has to be turned.
+            const normal = sideNormal(from, to).negate();
+            const first: u32 = @intCast(b.vertices.items.len);
+            for ([_][2]f32{ from, to }, [_]Vec3{ sideNormal(before, from).negate(), sideNormal(to, after).negate() }, 0..) |p, other, end| {
+                const round = normal.dot(other) > @cos(o.smooth);
+                for ([_]f32{ 0.5, -0.5 }, 0..) |z, row| try b.vertices.append(gpa, .{
+                    .position = .init(p[0], p[1], z * o.depth),
+                    .normal = if (round) normal.add(other).normalize() else normal,
+                    .uv = .{ fraction(i + end, @intCast(n)), @floatFromInt(row) },
+                });
+            }
+            try b.triangles.append(gpa, .{ first, first + 1, first + 2 });
+            try b.triangles.append(gpa, .{ first + 2, first + 1, first + 3 });
+        }
+    }
+    return b.finish();
+}
+
+pub const TubeOptions = struct {
+    radius: f32 = 0.1,
+    /// One for each point, instead of `radius`.
+    radii: ?[]const f32 = null,
+    segments: u32 = 12,
+    /// Joins the end to the start.
+    closed: bool = false,
+    caps: bool = true,
+};
+
+/// A tube around a line through points, such as from `curves.Path.evenly`.
+pub fn tube(gpa: Allocator, points: []const Vec3, o: TubeOptions) Error!Mesh {
+    try check(&.{o.radius}, &.{.{ o.segments, 3 }});
+    const n = points.len;
+    if (n < @as(usize, if (o.closed) 3 else 2)) return error.InvalidShape;
+    if (o.radii) |radii| {
+        if (radii.len != n) return error.InvalidShape;
+        try check(radii, &.{});
+    }
+    for (points, 0..) |p, i| {
+        if (!p.isFinite() or ((i + 1 < n or o.closed) and std.meta.eql(p, points[(i + 1) % n]))) return error.InvalidShape;
+    }
+    // Turning from each direction to the next in the shortest way keeps the tube from twisting.
+    const frames = try gpa.alloc([2]Vec3, n);
+    defer gpa.free(frames);
+    for (frames, 0..) |*f, i| {
+        const before = if (i > 0) points[i - 1] else if (o.closed) points[n - 1] else points[0];
+        const after = if (i + 1 < n) points[i + 1] else if (o.closed) points[0] else points[n - 1];
+        // Seen from the point, so that far steps do not count more than near ones.
+        const direction = points[i].sub(before).normalize().add(after.sub(points[i]).normalize());
+        const forward = if (direction.maxAbs() > 1e-5) direction.normalize() else after.sub(points[i]).normalize();
+        f.* = .{ forward, if (i == 0) forward.perpendicular() else follow(frames[i - 1], forward) };
+    }
+    var twist: f32 = 0;
+    if (o.closed) {
+        // What is missing after a full round is spread over all of it.
+        const end = follow(frames[n - 1], frames[0][0]);
+        twist = -std.math.atan2(frames[0][1].cross(end).dot(frames[0][0]), frames[0][1].dot(end));
+    }
+    var b: Builder = .{ .gpa = gpa };
+    defer b.deinit();
+    const rows: u32 = @intCast(if (o.closed) n else n - 1);
+    for (0..rows + 1) |j| {
+        const i = j % n;
+        const forward, const start = frames[i];
+        const side = forward.cross(start);
+        // The last row repeats the first exactly, so there is no gap.
+        const extra = twist * fraction(i, rows);
+        for (0..o.segments + 1) |k| {
+            const angle = extra - std.math.tau * fraction(k % o.segments, o.segments);
+            const normal = start.scale(@cos(angle)).add(side.scale(@sin(angle)));
+            const radius = if (o.radii) |radii| radii[i] else o.radius;
+            try b.vertices.append(gpa, .{
+                .position = points[i].add(normal.scale(radius)),
+                .normal = normal,
+                .uv = .{ fraction(k, o.segments), fraction(j, rows) },
+            });
+        }
+    }
+    try b.connect(0, rows, o.segments);
+    if (o.caps and !o.closed) for ([_]usize{ 0, n - 1 }) |i| {
+        const first: u32 = @intCast(b.vertices.items.len);
+        const normal = if (i == 0) frames[0][0].negate() else frames[i][0];
+        try b.vertices.append(gpa, .{ .position = points[i], .normal = normal, .uv = .{ 0.5, 0.5 } });
+        for (0..o.segments) |k| {
+            const angle = std.math.tau * fraction(k, o.segments);
+            const rim = b.vertices.items[i * (o.segments + 1) + k].position;
+            try b.vertices.append(gpa, .{ .position = rim, .normal = normal, .uv = .{ 0.5 + 0.5 * @cos(angle), 0.5 + 0.5 * @sin(angle) } });
+        }
+        for (0..o.segments) |k| {
+            const p: u32 = first + 1 + @as(u32, @intCast(k));
+            const q: u32 = first + 1 + @as(u32, @intCast((k + 1) % o.segments));
+            try b.triangles.append(gpa, if (i == 0) .{ first, p, q } else .{ first, q, p });
+        }
+    };
+    return b.finish();
+}
+
+/// The side of a frame after turning to a new direction.
+fn follow(frame: [2]Vec3, forward: Vec3) Vec3 {
+    const turned = Quat.between(frame[0], forward).rotate(frame[1]);
+    // Rounding errors would add up along the way.
+    return turned.sub(forward.scale(turned.dot(forward))).normalize();
 }
 
 const max_segments = 4096;
@@ -303,4 +497,50 @@ fn makeAll(gpa: Allocator) !void {
 
 test "nothing leaks when allocation fails" {
     try testing.checkAllAllocationFailures(testing.allocator, makeAll, .{});
+}
+
+test "lathes, extrusions and tubes are closed, face outwards and have the right volume" {
+    const gpa = testing.allocator;
+    const pi = std.math.pi;
+    var circle: [64][2]f32 = undefined;
+    var ring: [64]Vec3 = undefined;
+    var knot: [200]Vec3 = undefined;
+    for (&circle, &ring, 0..) |*c, *r, i| {
+        const a = std.math.tau * fraction(i, 64);
+        c.* = .{ @cos(a), @sin(a) };
+        r.* = .init(@cos(a), 0, @sin(a));
+    }
+    for (&knot, 0..) |*k, i| {
+        const a = std.math.tau * fraction(i, 200);
+        k.* = .init(@sin(a) + 2 * @sin(2 * a), @cos(a) - 2 * @cos(2 * a), -@sin(3 * a));
+    }
+    const square = [_][2]f32{ .{ -0.5, -0.5 }, .{ -0.5, 0.5 }, .{ 0.5, 0.5 }, .{ 0.5, -0.5 } };
+    const cases = [_]struct { Mesh, f32 }{
+        // A cylinder, and a vase with a hollow.
+        .{ try lathe(gpa, &.{ .{ 0, 1 }, .{ 0.5, 1 }, .{ 0.5, 0 }, .{ 0, 0 } }, .{ .segments = 64 }), pi / 4.0 },
+        .{ try lathe(gpa, &.{ .{ 0, 0.5 }, .{ 0.5, 0.5 }, .{ 0.5, 1 }, .{ 1, 1 }, .{ 1, 0 }, .{ 0, 0 } }, .{ .segments = 64 }), pi * (1 - 0.125) },
+        .{ try extrude(gpa, &.{&square}, .{ .depth = 2 }), 2 },
+        .{ try extrude(gpa, &.{ &circle, &square }, .{}), pi - 1 },
+        .{ try tube(gpa, &.{ .init(1, 1, 1), .init(1, 2, 1), .init(1, 4, 1) }, .{ .radius = 0.5, .segments = 64 }), 3 * pi / 4.0 },
+        .{ try tube(gpa, &ring, .{ .segments = 48, .closed = true }), 2 * pi * pi * 0.01 },
+        .{ try tube(gpa, &.{ .zero, .init(0, 0, 3) }, .{ .radii = &.{ 1, 0.5 }, .segments = 64 }), pi * (1 + 0.5 + 0.25) },
+        .{ try tube(gpa, &knot, .{ .segments = 24, .closed = true }), 0 },
+    };
+    defer for (cases) |case| case[0].deinit(gpa);
+    for (cases) |case| {
+        try expectClosed(case[0]);
+        try expectOutwardNormals(case[0]);
+        if (case[1] > 0) try testing.expectApproxEqRel(case[1], volume(case[0]), 0.01);
+    }
+    try testing.expectError(error.InvalidShape, tube(gpa, &.{ .one, .one }, .{}));
+    try testing.expectError(error.InvalidShape, extrude(gpa, &.{square[0..2]}, .{}));
+    try testing.expectError(error.InvalidShape, lathe(gpa, &.{ .{ -1, 0 }, .{ 1, 0 } }, .{}));
+}
+
+test "round corners share a normal and sharp ones do not" {
+    const gpa = testing.allocator;
+    const m = try lathe(gpa, &.{ .{ 1, 2 }, .{ 1.1, 1 }, .{ 1, 0 }, .{ 0, 0 } }, .{ .segments = 8 });
+    defer m.deinit(gpa);
+    // Three points in the first part, and two in the second.
+    try testing.expectEqual(9 * 5, m.vertices.len);
 }

@@ -126,7 +126,8 @@ test "smooth noise has no jumps, no bias, and the whole range" {
     try testing.expectEqual(0, smooth(.init(3, -7, 12), 1));
     try testing.expect(smooth(.splat(0.4), 1) != smooth(.splat(0.4), 2));
     // The same on every machine.
-    try testing.expectApproxEqAbs(smooth(.init(0.5, 0.25, 0.75), 7), smooth(.init(0.5, 0.25, 0.75), 7), 0);
+    try testing.expectApproxEqAbs(0.5679631, smooth(.init(0.5, 0.25, 0.75), 7), 1e-6);
+    try testing.expectApproxEqAbs(0.28496912, smooth(.init(-10.3, 4.9, 77.1), 8), 1e-5);
 }
 
 test "layers stay in range" {

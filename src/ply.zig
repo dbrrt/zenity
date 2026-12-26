@@ -6,10 +6,11 @@ const Vec3 = @import("math.zig").Vec3;
 const scene = @import("scene.zig");
 const Mesh = scene.Mesh;
 const Vertex = scene.Vertex;
+const triangulate = @import("triangulate.zig");
 const mesh_tools = @import("mesh_tools.zig");
 const Model = @import("Model.zig");
 
-/// The caller owns the result. Polygons must be convex. Without faces the mesh has no triangles.
+/// The caller owns the result. Without faces the mesh has no triangles.
 pub fn read(gpa: Allocator, bytes: []const u8) Model.ReadError!Mesh {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -32,6 +33,20 @@ pub fn read(gpa: Allocator, bytes: []const u8) Model.ReadError!Mesh {
     }
     if (vertices.items.len > std.math.maxInt(u32)) return error.InvalidModel;
     for (triangles.items) |t| for (t) |i| if (i >= vertices.items.len) return error.InvalidModel;
+    for (r.fans.items) |fan| {
+        const fanned = triangles.items[fan[0]..fan[1]];
+        // The corners of the polygon, from its triangles.
+        const corners = try gpa.alloc(u32, fanned.len + 2);
+        defer gpa.free(corners);
+        corners[0..2].* = fanned[0][0..2].*;
+        for (corners[2..], fanned) |*c, t| c.* = t[2];
+        const places = try gpa.alloc(Vec3, corners.len);
+        defer gpa.free(places);
+        for (places, corners) |*p, c| p.* = vertices.items[c].position;
+        const cut = try triangulate.unlessConvex(gpa, places) orelse continue;
+        defer gpa.free(cut);
+        for (fanned, cut) |*to, t| to.* = .{ corners[t[0]], corners[t[1]], corners[t[2]] };
+    }
     if (!has_normals) mesh_tools.computeNormals(vertices.items, triangles.items);
 
     const mesh_vertices = try vertices.toOwnedSlice(gpa);
@@ -89,6 +104,8 @@ const Reader = struct {
     temp: Allocator,
     bytes: []const u8,
     position: usize = 0,
+    /// Where the triangles of each polygon with more than three corners start and end.
+    fans: std.ArrayList([2]usize) = .empty,
     /// Null for text.
     byte_order: ?std.builtin.Endian = null,
 
@@ -245,12 +262,14 @@ const Reader = struct {
             }
             var first: u32 = 0;
             var last: u32 = 0;
+            const start = out.items.len;
             for (0..try r.readCount(p.length.?, 1 << 30)) |i| {
                 const corner = try r.readCount(p.type, std.math.maxInt(u32));
                 if (i == 0) first = corner;
                 if (i >= 2) try out.append(gpa, .{ first, last, corner });
                 last = corner;
             }
+            if (out.items.len > start + 1) try r.fans.append(r.temp, .{ start, out.items.len });
         }
     }
 };
@@ -332,5 +351,32 @@ test "damaged files are refused" {
         const text = try std.mem.replaceOwned(u8, gpa, text_file, change[0], change[1]);
         defer gpa.free(text);
         try testing.expectError(error.InvalidModel, read(gpa, text));
+    }
+}
+
+test "faces that are not convex" {
+    const file =
+        \\ply
+        \\format ascii 1.0
+        \\element vertex 4
+        \\property float x
+        \\property float y
+        \\property float z
+        \\element face 1
+        \\property list uchar int vertex_indices
+        \\end_header
+        \\0 0 0
+        \\2 1 0
+        \\0 2 0
+        \\0.5 1 0
+        \\4 0 1 2 3
+        \\
+    ;
+    const mesh = try read(testing.allocator, file);
+    defer mesh.deinit(testing.allocator);
+    try testing.expectEqual(2, mesh.triangles.len);
+    for (mesh.triangles) |t| {
+        const a = mesh.vertices[t[0]].position;
+        try testing.expect(mesh.vertices[t[1]].position.sub(a).cross(mesh.vertices[t[2]].position.sub(a)).z > 0);
     }
 }
