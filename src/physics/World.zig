@@ -19,6 +19,7 @@ const Contact = solver.Contact;
 const Mover = solver.Mover;
 const joint_mod = @import("joint.zig");
 const Joint = joint_mod.Joint;
+const query = @import("query.zig");
 
 const World = @This();
 
@@ -42,14 +43,46 @@ joints: std.ArrayList(JointSlot) = .empty,
 first_free_joint: u32 = none,
 /// Pairs that a joint keeps from touching.
 joined: std.AutoHashMapUnmanaged(Pair, void) = .empty,
+/// What began and stopped touching in the last step.
+events: std.ArrayList(Event) = .empty,
+touching: std.AutoHashMapUnmanaged(Pair, Touching) = .empty,
+sensed: std.ArrayList(Sensed) = .empty,
+steps: u32 = 0,
+/// For queries, which see the bodies as they are now.
+query_boxes: std.ArrayList(Aabb) = .empty,
+query_tree: Bvh = .{ .nodes = &.{}, .items = &.{} },
+is_current: bool = false,
 /// Counts groups that fell asleep.
 naps: u32 = 0,
 /// Seconds for which bodies must be at rest to fall asleep. Null to keep them awake.
 sleep_after: ?f32 = 0.5,
 
+pub const castRay = query.castRay;
+pub const castShape = query.castShape;
+pub const overlap = query.overlap;
+
 const none = std.math.maxInt(u32);
 
 const Slot = struct { body: ?Body, generation: u32 = 0, next_free: u32 = none };
+
+pub const Event = struct {
+    kind: enum { began, ended },
+    /// Either may be gone if the contact ended.
+    a: Id,
+    b: Id,
+    /// The rest is only for contacts that began, and not for sensors.
+    position: Vec3 = .zero,
+    /// From the first to the second.
+    normal: Vec3 = .zero,
+    /// How fast they came together, in metres per second.
+    speed: f32 = 0,
+};
+
+const Touching = struct { a: Id, b: Id, step: u32 };
+const Sensed = struct { pair: Pair, position: Vec3 };
+
+/// For slots without a body. Far from everything, since a tree cannot do without a box.
+pub const nowhere: Aabb = .fromCenter(.splat(std.math.floatMax(f32) / 4), .zero);
 
 const JointSlot = struct { joint: ?Joint, generation: u32 = 0, next_free: u32 = none };
 
@@ -103,6 +136,8 @@ pub const Body = struct {
     layers: u32 = 1,
     /// Which groups it touches. Both bodies must agree.
     touches: u32 = std.math.maxInt(u32),
+    /// Notices what touches it, and nothing more.
+    sensor: bool = false,
     /// For the program's own use.
     tag: u64 = 0,
 
@@ -170,6 +205,11 @@ pub fn deinit(w: *World) void {
     w.groups.deinit(w.gpa);
     w.joints.deinit(w.gpa);
     w.joined.deinit(w.gpa);
+    w.events.deinit(w.gpa);
+    w.touching.deinit(w.gpa);
+    w.sensed.deinit(w.gpa);
+    w.query_boxes.deinit(w.gpa);
+    w.query_tree.deinit(w.gpa);
     w.* = undefined;
 }
 
@@ -196,6 +236,7 @@ pub fn add(w: *World, body: Body, options: Options) AddError!Id {
         b.inverse_mass = 1 / mass;
         b.inverse_inertia = unit.inertia.scale(mass / unit.mass).inverse() orelse return error.InvalidBody;
     }
+    w.is_current = false;
     if (w.first_free != none) {
         const index = w.first_free;
         const slot = &w.slots.items[index];
@@ -211,6 +252,7 @@ pub fn add(w: *World, body: Body, options: Options) AddError!Id {
 /// Does nothing if the body is gone already.
 pub fn remove(w: *World, id: Id) void {
     if (w.get(id) == null) return;
+    w.is_current = false;
     // What rests on it has to fall.
     if (id.index < w.boxes.items.len) for (w.boxes.items, 0..) |box, i| {
         if (i < w.slots.items.len and box.overlaps(w.boxes.items[id.index])) w.wakeSlot(@intCast(i));
@@ -305,6 +347,11 @@ pub fn travel(w: *World, id: JointId) ?f32 {
     return j.travel(w.slots.items[j.a].body.?.pose(), w.slots.items[j.b].body.?.pose());
 }
 
+/// Tells queries that bodies were moved by hand.
+pub fn changed(w: *World) void {
+    w.is_current = false;
+}
+
 /// Wakes a body and all that fell asleep with it.
 pub fn wake(w: *World, id: Id) void {
     if (w.get(id) != null) w.wakeSlot(id.index);
@@ -340,7 +387,12 @@ pub fn step(w: *World, seconds: f32) Allocator.Error!void {
         w.wakeJoined();
     }
     try w.groups.resize(w.gpa, w.slots.items.len);
+    const touches: u32 = @intCast(w.contacts.items.len + w.sensed.items.len);
+    try w.touching.ensureUnusedCapacity(w.gpa, touches);
+    w.events.clearRetainingCapacity();
+    try w.events.ensureTotalCapacity(w.gpa, w.touching.count() + 2 * touches);
     // Everything that needs memory is done.
+    w.is_current = false;
     std.mem.swap(std.ArrayList(Contact), &w.contacts, &w.last_contacts);
     const contacts = w.last_contacts.items;
 
@@ -366,7 +418,45 @@ pub fn step(w: *World, seconds: f32) Allocator.Error!void {
         b.force = .zero;
         b.torque = .zero;
     };
+    w.findEvents(contacts);
     w.fallAsleep(contacts, seconds);
+}
+
+fn findEvents(w: *World, contacts: []Contact) void {
+    w.steps +%= 1;
+    for (contacts) |*c| for (c.points()) |p| {
+        // Fast bodies may have bounced within the step.
+        if (p.separation > 0 and p.most_impulse == 0) continue;
+        const at = w.slots.items[c.a].body.?.pose().apply(p.local[0]);
+        w.noteTouch(.{ .a = c.a, .b = c.b }, at, c.normal, @max(0, -p.approach));
+        break;
+    };
+    for (w.sensed.items) |s| w.noteTouch(s.pair, s.position, .zero, 0);
+    const first_ended = w.events.items.len;
+    var it = w.touching.iterator();
+    while (it.next()) |entry| {
+        const t = entry.value_ptr.*;
+        if (t.step == w.steps) continue;
+        if (w.get(t.a)) |a| if (w.get(t.b)) |b| {
+            // Nobody has looked at bodies that rest.
+            if (!looks(a.*) and !looks(b.*)) continue;
+        };
+        w.events.appendAssumeCapacity(.{ .kind = .ended, .a = t.a, .b = t.b });
+    }
+    for (w.events.items[first_ended..]) |e| _ = w.touching.remove(.{ .a = e.a.index, .b = e.b.index });
+}
+
+fn noteTouch(w: *World, pair: Pair, position: Vec3, normal: Vec3, speed: f32) void {
+    const now: Touching = .{ .a = w.idOf(pair.a), .b = w.idOf(pair.b), .step = w.steps };
+    const entry = w.touching.getOrPutAssumeCapacity(pair);
+    defer entry.value_ptr.* = now;
+    if (entry.found_existing) {
+        const old = entry.value_ptr.*;
+        if (std.meta.eql(old.a, now.a) and std.meta.eql(old.b, now.b)) return;
+        // A new body has taken the place of one that is gone.
+        w.events.appendAssumeCapacity(.{ .kind = .ended, .a = old.a, .b = old.b });
+    }
+    w.events.appendAssumeCapacity(.{ .kind = .began, .a = now.a, .b = now.b, .position = position, .normal = normal, .speed = speed });
 }
 
 /// Bodies that are joined to one that moves cannot sleep.
@@ -401,6 +491,7 @@ fn mover(w: *World, index: u32) Mover {
 fn findContacts(w: *World, seconds: f32) Allocator.Error!bool {
     w.contacts.clearRetainingCapacity();
     w.known.clearRetainingCapacity();
+    w.sensed.clearRetainingCapacity();
     for (w.last_contacts.items, 0..) |*c, i| {
         for (c.points()) |*p| p.used = false;
         const entry = try w.known.getOrPut(w.gpa, .{ .a = c.a, .b = c.b });
@@ -409,6 +500,10 @@ fn findContacts(w: *World, seconds: f32) Allocator.Error!bool {
     var woke = false;
     for (w.pairs.items) |pair| {
         const a, const b = .{ w.mover(pair.a), w.mover(pair.b) };
+        if (a.body.sensor or b.body.sensor) {
+            if (senses(a.body.*, b.body.*)) |position| try w.sensed.append(w.gpa, .{ .pair = pair, .position = position });
+            continue;
+        }
         // Looking ahead as far as they move keeps fast bodies from passing through thin ones.
         const way = b.body.velocity.sub(a.body.velocity).length() * seconds;
         const margin = nearness + way;
@@ -437,6 +532,18 @@ fn findContacts(w: *World, seconds: f32) Allocator.Error!bool {
         };
     }
     return woke;
+}
+
+/// A place where two bodies touch, without looking ahead.
+fn senses(a: Body, b: Body) ?Vec3 {
+    if (a.shape == .surface or b.shape == .surface) {
+        const ground, const other = if (a.shape == .surface) .{ a, b } else .{ b, a };
+        if (other.shape == .surface) return null;
+        const found = collide_mod.collideSurface(ground.shape.surface, ground.pose(), other.shape, other.pose(), 0);
+        return if (found.len > 0) found.get(0).buffer[0].position else null;
+    }
+    const m = collide_mod.collide(a.shape, a.pose(), b.shape, b.pose(), 0);
+    return if (m.len > 0) m.buffer[0].position else null;
 }
 
 /// Puts groups to sleep in which nothing has moved for a while.
@@ -530,8 +637,7 @@ fn findPairs(w: *World, seconds: f32) Allocator.Error!void {
     try w.boxes.resize(w.gpa, slots.len);
     for (w.boxes.items, slots) |*box, slot| {
         const b = slot.body orelse {
-            // Far from everything, since the tree cannot do without it.
-            box.* = .fromCenter(.splat(std.math.floatMax(f32) / 4), .zero);
+            box.* = nowhere;
             continue;
         };
         const now = b.shape.bounds(b.pose()).expand(nearness / 2.0);
@@ -550,7 +656,7 @@ fn findPairs(w: *World, seconds: f32) Allocator.Error!void {
             if (j == i or !w.boxes.items[j].overlaps(box)) continue;
             const other = slots[j].body orelse continue;
             if (looks(other) and j < i) continue;
-            if (b.kind != .free and other.kind != .free) continue;
+            if (b.kind != .free and other.kind != .free and !b.sensor and !other.sensor) continue;
             if (b.layers & other.touches == 0 or other.layers & b.touches == 0) continue;
             const pair: Pair = .{ .a = @intCast(@min(i, j)), .b = @intCast(@max(i, j)) };
             if (w.joined.contains(pair)) continue;
@@ -1016,4 +1122,61 @@ test "a chain hangs together, and a welded cantilever stays stiff" {
     try run(&w, 1);
     try testing.expect(w.get(ids[1][7]).?.velocity.y < -8);
     try testing.expectError(error.InvalidJoint, w.join(ids[0][0], ids[1][0], .{ .kind = .ball, .at = .zero }));
+}
+
+fn countEvents(w: *const World, kind: @FieldType(Event, "kind"), a: Id, b: Id) usize {
+    var n: usize = 0;
+    for (w.events.items) |e| {
+        const same = (std.meta.eql(e.a, a) and std.meta.eql(e.b, b)) or (std.meta.eql(e.a, b) and std.meta.eql(e.b, a));
+        if (e.kind == kind and same) n += 1;
+    }
+    return n;
+}
+
+test "contacts begin once and end once, also through sleep and removal" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    const ground = try w.add(floor, .{});
+    const id = try w.add(.{ .shape = .{ .box = .splat(0.5) }, .position = .init(0, 2, 0) }, .{});
+    var began: usize = 0;
+    var ended: usize = 0;
+    for (0..180) |_| {
+        try w.step(1.0 / 60.0);
+        began += countEvents(&w, .began, ground, id);
+        ended += countEvents(&w, .ended, ground, id);
+        if (began == 1 and w.events.items.len > 0) {
+            // Falling by 1.5 m.
+            try testing.expectApproxEqAbs(@sqrt(2 * 9.81 * 1.5), w.events.items[0].speed, 0.2);
+            try testing.expectApproxEqAbs(0, w.events.items[0].position.y, 0.1);
+        }
+    }
+    try testing.expect(w.get(id).?.asleep);
+    try testing.expectEqual(1, began);
+    try testing.expectEqual(0, ended);
+    w.remove(id);
+    // Takes the slot of the old one at the same place.
+    const new = try w.add(.{ .shape = .{ .box = .splat(0.5) }, .position = .init(0, 0.495, 0) }, .{});
+    try testing.expectEqual(id.index, new.index);
+    try w.step(1.0 / 60.0);
+    try testing.expectEqual(1, countEvents(&w, .ended, ground, id));
+    try testing.expectEqual(1, countEvents(&w, .began, ground, new));
+}
+
+test "sensors notice bodies and let them through" {
+    var w: World = .init(testing.allocator);
+    defer w.deinit();
+    const gate = try w.add(.{ .shape = .{ .box = .init(1, 0.5, 1) }, .kind = .fixed, .sensor = true }, .{});
+    const falling = try w.add(.{ .shape = ball, .position = .init(0, 3, 0) }, .{});
+    const cart = try w.add(.{ .shape = ball, .kind = .guided, .position = .init(-3, 0, 1.2), .velocity = .init(3, 0, 0), .layers = 2 }, .{});
+    const other = try w.add(.{ .shape = ball, .position = .init(0.5, 3, 0), .layers = 4, .touches = 4 }, .{});
+    var counts: [3][2]usize = @splat(@splat(0));
+    for (0..120) |_| {
+        try w.step(1.0 / 60.0);
+        for (&counts, [_]Id{ falling, cart, other }) |*c, id| {
+            c[0] += countEvents(&w, .began, gate, id);
+            c[1] += countEvents(&w, .ended, gate, id);
+        }
+    }
+    try testing.expectEqual([3][2]usize{ .{ 1, 1 }, .{ 1, 1 }, .{ 0, 0 } }, counts);
+    try testing.expectApproxEqAbs(3 - 9.81 * 2, w.get(falling).?.position.y, 0.4);
 }

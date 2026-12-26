@@ -91,8 +91,8 @@ A wave may change the API of an earlier one until version 1.0.
 | 074 | Stable stacks and sleeping bodies | yes |
 | 075 | Convex hull shapes | yes |
 | 076 | Joints | yes |
-| 077 | Ray casts and overlap queries | |
-| 078 | Triggers, layers and contact events | |
+| 077 | Ray casts and overlap queries | yes |
+| 078 | Triggers, layers and contact events | yes |
 | 079 | Character controller | |
 | **Generated content** | | |
 | 080 | Noise | |

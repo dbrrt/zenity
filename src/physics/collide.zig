@@ -67,7 +67,8 @@ const Round = struct {
     }
 };
 
-fn polytope(shape: Shape, buffer: *Polytope.Buffer) Polytope {
+/// Not for round shapes and surfaces.
+pub fn polytope(shape: Shape, buffer: *Polytope.Buffer) Polytope {
     return switch (shape) {
         .box => |half| .fromBox(half, buffer),
         .hull => |h| h.polytope,
@@ -404,7 +405,7 @@ pub const Triangle = struct {
 
     /// Whether the surface can be touched here by something in this direction. Elsewhere the
     /// triangle next to this one is in the way.
-    fn allows(t: Triangle, direction: Vec3) bool {
+    pub fn allows(t: Triangle, direction: Vec3) bool {
         const up = t.normal.dot(direction);
         if (up > 0.999999) return true;
         if (up < -0.01) return false;
