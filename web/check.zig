@@ -62,6 +62,8 @@ const cut_glass: zenity.Material = .{ .color_texture = &cut_texture, .alpha = .b
 
 /// Bent by `App.init` after the renderer has a straight copy.
 var bent: zenity.Mesh = undefined;
+/// Filled in by `App.init`.
+var spray: zenity.Spray = undefined;
 /// Placed by `App.init`. The last two are out of view.
 var acting: [4]Instance = undefined;
 var actor: zenity.Actor = undefined;
@@ -316,6 +318,10 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .mesh = &bent, .color = .init(0.4, 0.8, 0.5), .transform = .{ .translation = .init(0, -0.5, 0) } },
     } } },
     .{ .name = "bent on the GPU", .batch = false, .drawn = 2, .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &acting } },
+    .{ .name = "spray", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .fog = .{ .color = background, .density = 0.05 }, .instances = &.{
+        .{ .mesh = &spray.mesh, .material = &.{ .shading = .unlit, .alpha = .add, .color_texture = &linear_texture } },
+        .{ .mesh = &cube },
+    } } },
     .{ .name = "overlay", .scene = .{ .camera = camera, .finish = .{}, .antialias = true, .background = .splat(0.2), .instances = &.{.{ .mesh = &cube }}, .overlay = &overlay } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
@@ -453,6 +459,13 @@ const App = struct {
         acting[1].transform.translation = .init(1.6, 0, 0);
         acting[2].transform.translation = .init(0, 40, 0);
         acting[3].transform.translation = .init(0, -40, 0);
+        spray = try .init(gpa, 400, 5, .{ .life = .{ 1, 2 }, .velocity = .init(1, 3, 0), .spread = 1.5, .pull = .init(0, -4, 0), .drag = 0.5, .radius = 0.3, .size = .{ 0.4, 0.1 }, .color = .{ .init(1, 0.8, 0.3), .init(0.8, 0.1, 0) }, .spin = 2 });
+        try renderer.addSpray(&spray);
+        renderer.removeSpray(&spray);
+        try renderer.addSpray(&spray);
+        try renderer.updateSpray(&spray, 7.3, camera);
+        // For the CPU to compare with.
+        spray.update(7.3, camera);
         var colors: [64 * 32]zenity.Vec3 = undefined;
         for (&colors, 0..) |*c, i| {
             const x: f32 = @floatFromInt(i % 64);

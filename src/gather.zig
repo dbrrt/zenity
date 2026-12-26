@@ -157,7 +157,7 @@ pub const Gatherer = struct {
             if (instance.material != material) {
                 try known.material(instance.material);
                 material = instance.material;
-                blend = if (material) |m| m.alpha == .blend else false;
+                blend = if (material) |m| m.alpha.mixes() else false;
             }
 
             const t = &instance.transform;

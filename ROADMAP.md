@@ -131,7 +131,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 107 | Only changed instances are uploaded | yes |
 | 108 | Skinning and morphing on the GPU | yes |
 | 109 | Culling on the GPU | yes |
-| 110 | Particles on the GPU | |
+| 110 | Particles on the GPU | yes |
 | 111 | A benchmark of large meshes, textures and shadows against three.js | |
 | **Lights and shadows** | | |
 | 112 | Shadows from point lights in every direction | |

@@ -147,7 +147,7 @@ pub const MaterialUniforms = extern struct {
             .bands = if (material.shading == .toon) @floatFromInt(material.bands) else 0,
             .alpha_cutoff = switch (material.alpha) {
                 .solid => -1,
-                .blend => 0,
+                .blend, .add => 0,
                 .cutout => |limit| limit,
             },
         };
@@ -231,6 +231,7 @@ pub const Traits = struct {
     TEXTURES: u32 = 0,
     SHADING: Material.Shading = .matt,
     CUTOUT: bool = false,
+    ADDS: bool = false,
     /// Of the scene.
     FOG: bool = true,
     SKY_LIGHTS: bool = false,
@@ -258,8 +259,9 @@ pub const Traits = struct {
         out.TEXTURES = uniforms.textures;
         out.SHADING = material.shading;
         out.CUTOUT = material.alpha == .cutout;
+        out.ADDS = material.alpha == .add;
         // Without light, the rest makes no difference.
-        if (material.shading == .unlit) out = .{ .TEXTURES = out.TEXTURES, .SHADING = .unlit, .CUTOUT = out.CUTOUT, .FOG = t.FOG };
+        if (material.shading == .unlit) out = .{ .TEXTURES = out.TEXTURES, .SHADING = .unlit, .CUTOUT = out.CUTOUT, .ADDS = out.ADDS, .FOG = t.FOG };
         return out;
     }
 
@@ -361,7 +363,7 @@ test "shader variants depend on what matters, and name constants that exist" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try std.json.Stringify.value(leaf, .{}, &out.writer);
-    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1}", out.written());
+    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1}", out.written());
     const shader = @embedFile("web/shader.wgsl");
     inline for (@typeInfo(Traits).@"struct".fields) |field| {
         try testing.expect(std.mem.indexOf(u8, shader, "\noverride " ++ field.name ++ " = ") != null);

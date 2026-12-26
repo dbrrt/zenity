@@ -607,11 +607,13 @@ fn fillTriangle(target: Target, paint: Paint, corners: [3]ClipVertex) void {
             const color = shading.shade(paint.lighting.?, paint.material, paint.tint, surface, footprint, front) orelse continue :columns;
             for (visible[0..target.samples.len], depths[0..target.samples.len], first..) |seen, depth, i| {
                 if (!seen) continue;
-                if (paint.material.alpha == .blend) {
-                    colors.set(i, colors.get(i).lerp(colors.limit(color.xyz()), color.w));
-                } else {
-                    target.depth[i] = depth;
-                    colors.set(i, color.xyz());
+                switch (paint.material.alpha) {
+                    .blend => colors.set(i, colors.get(i).lerp(colors.limit(color.xyz()), color.w)),
+                    .add => colors.set(i, colors.limit(colors.get(i).add(colors.limit(color.xyz()).scale(color.w)))),
+                    else => {
+                        target.depth[i] = depth;
+                        colors.set(i, color.xyz());
+                    },
                 }
             }
         }
@@ -1054,6 +1056,29 @@ test "blended surfaces mix with what is behind, in any order" {
         for (fb.pixel(4, 4), expected) |a, e| try testing.expect(@max(a, e) - @min(a, e) <= 1);
         try expectPixel(fb, 0, 0, blue);
     }
+}
+
+test "added light brightens what is behind, up to white, in any order, and fades in fog" {
+    const spark: scene_mod.Material = .{ .shading = .unlit, .alpha = .add, .opacity = 0.5 };
+    const wall: Instance = .{ .mesh = &square, .color = .init(0, 0.4, 0), .material = &.{ .shading = .unlit }, .transform = .{ .translation = .init(0, 0, -1), .scale = .splat(9) } };
+    const near: Instance = .{ .mesh = &square, .color = .init(0.4, 0.4, 0), .material = &spark, .transform = .{ .scale = .splat(9) } };
+    var far = near;
+    far.color = .init(0, 0, 1);
+    far.transform.translation = .init(0, 0, -0.5);
+    var white = near;
+    white.color = .init(1, 1, 1);
+    for ([_][]const Instance{ &.{ wall, near, far }, &.{ near, far, wall } }) |instances| {
+        var fb = try renderTest(3, .{ .camera = front_camera, .instances = instances });
+        defer fb.deinit(testing.allocator);
+        // Adding to stored bytes rounds each time.
+        for (Framebuffer.encode(.init(0.2, 0.6, 0.5)), fb.pixel(1, 1)) |a, b| try testing.expect(@max(a, b) - @min(a, b) <= 1);
+    }
+    var full = try renderTest(3, .{ .camera = front_camera, .instances = &.{ wall, white, white, white } });
+    defer full.deinit(testing.allocator);
+    try expectPixel(full, 1, 1, .one);
+    var foggy = try renderTest(3, .{ .camera = front_camera, .background = .init(0.1, 0.1, 0.1), .instances = &.{near}, .fog = .{ .color = .one, .density = 100 } });
+    defer foggy.deinit(testing.allocator);
+    try expectPixel(foggy, 1, 1, .init(0.1, 0.1, 0.1));
 }
 
 test "normal maps bend light in image directions, also when mirrored" {

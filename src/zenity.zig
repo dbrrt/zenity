@@ -72,6 +72,7 @@ pub const physics = @import("physics.zig");
 pub const noise = @import("noise.zig");
 pub const Terrain = @import("Terrain.zig");
 pub const Particles = @import("Particles.zig");
+pub const Spray = @import("Spray.zig");
 pub const curves = @import("curves.zig");
 pub const triangulate = @import("triangulate.zig");
 pub const sdf = @import("sdf.zig");
@@ -117,6 +118,9 @@ comptime {
         _ = &web.Renderer.addActor;
         _ = &web.Renderer.removeActor;
         _ = &web.Renderer.poseActor;
+        _ = &web.Renderer.addSpray;
+        _ = &web.Renderer.removeSpray;
+        _ = &web.Renderer.updateSpray;
         _ = &web.capturePointer;
         _ = &web.Renderer.addEnvironment;
         _ = &web.Renderer.removeEnvironment;
@@ -159,6 +163,7 @@ test {
     _ = noise;
     _ = Terrain;
     _ = Particles;
+    _ = Spray;
     _ = physics;
     _ = Ui;
     _ = truetype;

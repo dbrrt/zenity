@@ -15,6 +15,7 @@ const View = @import("arrange.zig").View;
 const shadows = @import("shadows.zig");
 const skinning = @import("skinning.zig");
 const Actor = @import("Actor.zig");
+const Spray = @import("Spray.zig");
 const Mat4 = @import("math.zig").Mat4;
 const finish_mod = @import("finish.zig");
 const Finish = finish_mod.Finish;
@@ -79,6 +80,9 @@ pub const Renderer = struct {
     meshes: std.AutoHashMapUnmanaged(*const Mesh, GpuMesh) = .empty,
     /// For meshes of actors.
     bendings: std.AutoHashMapUnmanaged(*const Mesh, Bending) = .empty,
+    sprays: std.AutoHashMapUnmanaged(*const Mesh, struct { uniforms: Handle, group: Handle }) = .empty,
+    spray_layout: Handle = .none,
+    spray_pipeline: Handle = .none,
     /// For large batches.
     cull_layout: Handle = .none,
     cull_pipeline: Handle = .none,
@@ -172,7 +176,7 @@ pub const Renderer = struct {
     const PipelineKey = struct {
         mirrored: bool = false,
         double_sided: bool = false,
-        blend: bool = false,
+        blend: enum { none, over, add } = .none,
         pass: enum { main, shadow, shadow_cutout, sky, line } = .main,
         /// Per pixel.
         samples: u32 = 1,
@@ -516,6 +520,47 @@ pub const Renderer = struct {
         }
     }
 
+    /// Adds the mesh of a spray, for `updateSpray`. The spray must not move in memory until `removeSpray`.
+    pub fn addSpray(r: *Renderer, spray: *const Spray) (error{ InvalidMesh, MeshAlreadyAdded } || Allocator.Error)!void {
+        if (r.spray_pipeline == .none) {
+            r.spray_layout = try r.computeLayout(&.{ "uniform", "storage" });
+            r.spray_pipeline = try r.computePipeline(r.spray_layout, @embedFile("web/spray.wgsl"), "update");
+        }
+        try r.addMesh(&spray.mesh);
+        errdefer r.removeMesh(&spray.mesh);
+        try r.sprays.ensureUnusedCapacity(r.gpa, 1);
+        const uniforms = try js.create(r.gpa, "createBuffer", .{ .size = @sizeOf(Spray.Uniforms), .usage = js.buffer_usage.uniform | js.buffer_usage.copy_dst });
+        errdefer js.release(uniforms);
+        const entries = [_]BufferEntry{
+            .{ .binding = 0, .resource = .{ .buffer = uniforms } },
+            .{ .binding = 1, .resource = .{ .buffer = r.meshes.getPtr(&spray.mesh).?.vertices } },
+        };
+        const group = try js.create(r.gpa, "createBindGroup", .{ .layout = r.spray_layout, .entries = entries });
+        r.sprays.putAssumeCapacity(&spray.mesh, .{ .uniforms = uniforms, .group = group });
+    }
+
+    /// Releases what `addSpray` added.
+    pub fn removeSpray(r: *Renderer, spray: *const Spray) void {
+        if (r.sprays.fetchRemove(&spray.mesh)) |s| {
+            js.release(s.value.group);
+            js.release(s.value.uniforms);
+        }
+        r.removeMesh(&spray.mesh);
+    }
+
+    /// Does what `Spray.update` does, on the GPU.
+    pub fn updateSpray(r: *Renderer, spray: *const Spray, time: f32, camera: scene_mod.Camera) error{UnknownMesh}!void {
+        const known = r.sprays.get(&spray.mesh) orelse return error.UnknownMesh;
+        r.meshes.getPtr(&spray.mesh).?.bounds = spray.bounds();
+        const uniforms: Spray.Uniforms = .init(spray.*, time, camera);
+        js.writeBuffer(known.uniforms, 0, std.mem.asBytes(&uniforms));
+        js.beginComputePass();
+        js.setPipeline(r.spray_pipeline);
+        js.setBindGroup(0, known.group);
+        js.dispatch(std.math.divCeil(u32, uniforms.count, 64) catch unreachable);
+        js.endPass();
+    }
+
     fn initDeform(r: *Renderer) Allocator.Error!void {
         r.deform_layout = try r.computeLayout(&.{ "uniform", "read-only-storage", "read-only-storage", "read-only-storage", "read-only-storage", "storage" });
         r.deform_pipeline = try r.computePipeline(r.deform_layout, @embedFile("web/deform.wgsl"), "deform");
@@ -666,7 +711,11 @@ pub const Renderer = struct {
     }
 
     fn pipelineKey(r: Renderer, mirrored: bool, material: Material) PipelineKey {
-        return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = material.alpha == .blend, .samples = r.depth.samples, .linear = r.light.texture != .none, .traits = r.traits.with(material) };
+        return .{ .mirrored = mirrored, .double_sided = material.double_sided, .blend = switch (material.alpha) {
+            .blend => .over,
+            .add => .add,
+            else => .none,
+        }, .samples = r.depth.samples, .linear = r.light.texture != .none, .traits = r.traits.with(material) };
     }
 
     /// For drawing something that is not an instance.
@@ -679,6 +728,11 @@ pub const Renderer = struct {
     const over: Blend = .{
         .color = .{ .srcFactor = "src-alpha", .dstFactor = "one-minus-src-alpha" },
         .alpha = .{ .srcFactor = "one", .dstFactor = "one-minus-src-alpha" },
+    };
+
+    const adding: Blend = .{
+        .color = .{ .srcFactor = "src-alpha", .dstFactor = "one" },
+        .alpha = .{ .srcFactor = "zero", .dstFactor = "one" },
     };
 
     const light_format = "rgba16float";
@@ -733,14 +787,18 @@ pub const Renderer = struct {
             .vertex = .{ .module = r.shader, .entryPoint = "vertex", .buffers = gpu.vertex_buffers },
             .fragment = .{ .module = r.shader, .entryPoint = "fragment", .constants = key.traits, .targets = .{.{
                 .format = if (key.linear) light_format else colorFormat(),
-                .blend = if (key.blend) @as(?Blend, over) else null,
+                .blend = @as(?Blend, switch (key.blend) {
+                    .none => null,
+                    .over => over,
+                    .add => adding,
+                }),
             }} },
             .primitive = .{
                 .topology = "triangle-list",
                 .cullMode = if (key.double_sided) "none" else "back",
                 .frontFace = if (key.mirrored) "cw" else "ccw",
             },
-            .depthStencil = .{ .format = depth_format, .depthWriteEnabled = !key.blend, .depthCompare = "less" },
+            .depthStencil = .{ .format = depth_format, .depthWriteEnabled = key.blend == .none, .depthCompare = "less" },
             .multisample = .{ .count = key.samples },
         });
     }
@@ -750,7 +808,7 @@ pub const Renderer = struct {
         const source = run.material;
         const value: Material = if (source) |m| m.* else .{};
         try r.preparePipeline(r.pipelineKey(run.mirrored, value));
-        if (value.alpha != .blend) try r.preparePipeline(shadowPipelineKey(value));
+        if (!value.alpha.mixes()) try r.preparePipeline(shadowPipelineKey(value));
         if (r.materials.getPtr(source)) |known| {
             known.last_used = r.frame;
             if (std.meta.eql(known.value, value)) return;
@@ -865,7 +923,7 @@ pub const Renderer = struct {
 
     /// The order of blended instances matters, and culling does not keep it.
     fn isCulled(run: gpu.Run) bool {
-        const blends = if (run.material) |m| m.alpha == .blend else false;
+        const blends = if (run.material) |m| m.alpha.mixes() else false;
         return !blends and run.count >= Batch.large;
     }
 
@@ -1018,7 +1076,7 @@ pub const Renderer = struct {
                 js.setVertexBuffer(1, batch.instances);
                 for (batch.runs) |b| {
                     const material: Material = if (b.run.material) |m| m.* else .{};
-                    if (material.alpha == .blend or !shadow_views[i].frustum.overlapsBox(b.bounds)) continue;
+                    if (material.alpha.mixes() or !shadow_views[i].frustum.overlapsBox(b.bounds)) continue;
                     r.draw(b.run, shadowPipelineKey(material));
                 }
             }
@@ -1066,7 +1124,7 @@ pub const Renderer = struct {
             for (batches) |batch| {
                 js.setVertexBuffer(1, batch.instances);
                 for (batch.runs) |b| {
-                    const run_blends = if (b.run.material) |m| m.alpha == .blend else false;
+                    const run_blends = if (b.run.material) |m| m.alpha.mixes() else false;
                     if (run_blends != blend or !view.frustum.overlapsBox(b.bounds)) continue;
                     if (b.partly) {
                         r.bindForDraw(b.run, r.pipelineKey(b.run.mirrored, if (b.run.material) |m| m.* else .{}));

@@ -69,6 +69,13 @@ pub const Material = struct {
         /// Mixes with what is behind. Objects are drawn from far to near for this, but the parts of
         /// one object are not sorted, so concave ones may show some of their own back.
         blend,
+        /// Adds its light to what is behind, like fire. The order does not matter.
+        add,
+
+        /// Whether it lets through what is behind it, casts no shadow, and is drawn after the rest.
+        pub fn mixes(a: Alpha) bool {
+            return a == .blend or a == .add;
+        }
     };
 
     pub const Shading = enum(u32) {

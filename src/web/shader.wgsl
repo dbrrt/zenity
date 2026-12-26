@@ -85,6 +85,7 @@ const PHYSICAL = 2u;
 override TEXTURES = 31u;
 override SHADING = 0u;
 override CUTOUT = true;
+override ADDS = false;
 override FOG = true;
 override SKY_LIGHTS = true;
 override SUN_SHADOW = true;
@@ -230,7 +231,7 @@ fn finish(color: vec3f, alpha: f32, world: vec3f) -> vec4f {
     var out = color;
     if (FOG) {
         let x = distance(world, frame.position) * frame.fog_density;
-        out = mix(frame.fog_color.rgb, color, exp(-x * x));
+        out = mix(select(frame.fog_color.rgb, vec3f(0.0), ADDS), color, exp(-x * x));
     }
     return vec4f(min(out, vec3f(MAX_LIGHT)), alpha);
 }

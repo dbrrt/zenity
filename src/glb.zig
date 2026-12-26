@@ -278,7 +278,8 @@ const Writer = struct {
             .alphaMode = switch (m.alpha) {
                 .solid => "OPAQUE",
                 .cutout => "MASK",
-                .blend => "BLEND",
+                // The format has no name for adding.
+                .blend, .add => "BLEND",
             },
             .alphaCutoff = if (m.alpha == .cutout) m.alpha.cutout else null,
             .doubleSided = m.double_sided,

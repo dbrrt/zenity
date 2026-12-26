@@ -134,7 +134,7 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
     const alpha = alphaAt(material, s, footprint) orelse return null;
     var emissive = material.emissive;
     if (material.emissive_texture) |t| emissive = emissive.mul(sample(t.*, s, footprint).xyz());
-    if (material.shading == .unlit) return finish(lighting, s, color.add(emissive), alpha);
+    if (material.shading == .unlit) return finish(lighting, material, s, color.add(emissive), alpha);
     var metallic = material.metallic;
     var roughness = material.roughness;
     if (material.metallic_roughness_texture) |t| {
@@ -159,7 +159,7 @@ pub fn shade(lighting: Lighting, material: Material, tint: Vec3, s: Surface, foo
         const visible = if (shadow) |i| lighting.shadows[i].visibility(s.position, normal) else 1;
         light = light.add(brdf.reflect(to_light).mul(l.color).scale(falloff(l, offset.length()) * cone * visible));
     }
-    return finish(lighting, s, light.add(emissive), alpha);
+    return finish(lighting, material, s, light.add(emissive), alpha);
 }
 
 fn falloff(l: scene_mod.PointLight, distance: f32) f32 {
@@ -251,8 +251,9 @@ fn banded(light: f32, bands: f32) f32 {
     return (@floor(x) + @min(1, (x - @floor(x)) * 20)) / bands;
 }
 
-fn finish(lighting: Lighting, s: Surface, color: Vec3, alpha: f32) math.Vec4 {
-    const c = if (lighting.fog) |fog| fog.color.lerp(color, fog.clarity(s.position.distance(lighting.position))) else color;
+fn finish(lighting: Lighting, material: Material, s: Surface, color: Vec3, alpha: f32) math.Vec4 {
+    // The fog in front of added light is already there.
+    const c = if (lighting.fog) |fog| (if (material.alpha == .add) Vec3.zero else fog.color).lerp(color, fog.clarity(s.position.distance(lighting.position))) else color;
     return .init(c.x, c.y, c.z, alpha);
 }
 

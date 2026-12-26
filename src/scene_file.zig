@@ -105,7 +105,7 @@ pub const SceneFile = struct {
         occlusion_texture: ?[]const u8 = null,
         occlusion_strength: f32 = 1,
         double_sided: bool = false,
-        alpha: union(enum) { solid, cutout: f32, blend } = .solid,
+        alpha: union(enum) { solid, cutout: f32, blend, add } = .solid,
         opacity: f32 = 1,
     };
 
@@ -270,6 +270,7 @@ const Loader = struct {
                 .alpha = switch (m.alpha) {
                     .solid => .solid,
                     .blend => .blend,
+                    .add => .add,
                     .cutout => |v| .{ .cutout = v },
                 },
                 .opacity = m.opacity,

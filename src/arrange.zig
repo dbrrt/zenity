@@ -56,7 +56,7 @@ pub const Arranger = struct {
             }
             if (instance.material != material) {
                 material = instance.material;
-                blend = if (material) |m| m.alpha == .blend else false;
+                blend = if (material) |m| m.alpha.mixes() else false;
             }
             const placed = instance.transform.applySphere(sphere);
             const visible = view.frustum.overlapsSphere(placed);
