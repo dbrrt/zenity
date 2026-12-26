@@ -143,6 +143,8 @@ pub const Contact = struct {
             var mass_scale: f32 = 1;
             var impulse_scale: f32 = 0;
             if (s > 0) {
+                // The bodies have moved already. One of them may stop before the gap closes.
+                if (soft == null and p.impulse == 0) continue;
                 // May come together, but no further.
                 bias = s / h;
             } else if (soft) |k| {

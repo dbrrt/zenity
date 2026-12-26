@@ -93,7 +93,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 076 | Joints | yes |
 | 077 | Ray casts and overlap queries | yes |
 | 078 | Triggers, layers and contact events | yes |
-| 079 | Character controller | |
+| 079 | Character controller | yes |
 | **Generated content** | | |
 | 080 | Noise | |
 | 081 | Terrain from heights | |
