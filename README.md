@@ -11,9 +11,12 @@ A 3D engine in pure Zig, with no third-party dependencies. Requires Zig 0.16.
 | ![Two rows of spheres, gold above and red plastic below, from smooth to rough](docs/images/materials.png) | ![Glowing shapes and cubes at night, lit by spot lights that cast shadows](docs/images/lights.png) |
 | Metal and plastic from smooth to rough, lit by a panoramic sky | Spot lights with shadows, and bloom around things that glow |
 
-*Both drawn by the CPU renderer.*
+![A steel ball knocks the upper half off a tower of wooden blocks](docs/images/physics.png)
 
-**Status:** early, and the API still changes. It draws in the browser with WebGPU, and on the CPU to
+*A ball hits a tower: [docs/examples/tower.zig](docs/examples/tower.zig). This and the two above are
+drawn by the CPU renderer.*
+
+**Status:** version 0.1.0. It is young, and the API still changes. It draws in the browser with WebGPU, and on the CPU to
 an image or a window on Linux; a check compares the two. Sound plays in the browser only, and the GPU
 is not used outside of it yet.
 
@@ -35,19 +38,23 @@ It has:
 - windows on Linux, with keyboard and mouse, for the CPU renderer
 - text, also from TrueType fonts, and widgets such as buttons and sliders
 
-With 10,000 or more moving objects it is about twice as fast as three.js's `InstancedMesh`, and far
-faster than one `Mesh` per object. See [the benchmark](docs/benchmark.md) for conditions and limits.
+In browsers it is far faster than three.js with one `Mesh` per object, and about level with its
+`InstancedMesh`, while taking less of the page's time when many objects move. See
+[the benchmark](docs/benchmark.md) for conditions and limits.
 
-What comes next is in the [roadmap](ROADMAP.md).
+The [guide](docs/guide.md) shows how the parts fit together and what is missing, and the
+[roadmap](ROADMAP.md) what was done when.
 
 ## Try it
 
 ```sh
 zig build serve -Doptimize=ReleaseFast           # browser demo on http://localhost:8080
 zig build demo -Doptimize=ReleaseFast -- out.png # CPU renderer, to a file
+zig build tower -Doptimize=ReleaseFast -- t.png  # physics, to a file
 zig build window -Doptimize=ReleaseFast          # CPU renderer, in a window on Linux
 zig build test                                   # needs no display, GPU, or network
 zig build web-check                              # compares browser and CPU output in Chrome
+zig build fuzz -Doptimize=ReleaseSafe            # feeds damaged files to every decoder
 ```
 
 `serve` takes another port with `-Dport=<number>`. `web-check` and `web-bench` use `google-chrome`; pass `-Dbrowser=<command>` for another Chrome.

@@ -4,30 +4,35 @@ Turning cubes, each with its own position, rotation and colour, drawn by zenity 
 
 ## Results
 
-Measured 2026-12-25 with three.js r188 in headless Chrome 150 on Linux, Intel Arc (Meteor Lake)
-integrated graphics, 1280x720, no antialiasing. Median milliseconds per frame; lower is better.
-*Page thread* is time the page cannot do anything else. *Total* also includes waiting for the GPU.
+Measured 2026-12-26 at version 0.1.0 with three.js r188 in headless Chrome 150 on Linux, Intel Arc
+(Meteor Lake) integrated graphics, 1280x720, no antialiasing. Median milliseconds per frame; lower is
+better. *Page thread* is time the page cannot do anything else. *Total* also includes waiting for the
+GPU.
 
 | Scene | | zenity | three.js WebGL InstancedMesh | three.js WebGPU InstancedMesh | three.js WebGL Mesh | three.js WebGPU Mesh |
 |---|---|---|---|---|---|---|
-| 1,000 moving | page thread | **0.07** | 0.12 | 0.28 | 1.83 | 4.29 |
-| | total | 0.65 | **0.63** | 1.11 | 1.93 | 20.4 |
-| 10,000 moving | page thread | **0.42** | 1.05 | 1.08 | 14.8 | 46.3 |
-| | total | **1.35** | 2.45 | 2.52 | 15.4 | 410 |
-| 100,000 moving | page thread | **4.6** | 8.7 | 9.1 | 112 | 508 |
-| | total | **7.5** | 15.1 | 13.4 | 114 | 2354 |
-| 100,000 still | page thread | 0.014 (batch) | **0.009** | 0.069 | 93 | 217 |
-| | total | **1.95** (batch) | 3.15 | 4.84 | 94 | 300 |
+| 1,000 moving | page thread | **0.12** | 0.14 | 0.24 | 1.81 | 5.40 |
+| | total | 1.16 | **0.70** | 1.82 | 1.94 | 26.8 |
+| 10,000 moving | page thread | **0.65** | 1.02 | 1.10 | 14.7 | 49.6 |
+| | total | **2.29** | 2.46 | 2.64 | 14.8 | 449 |
+| 100,000 moving | page thread | **9.2** | 11.4 | 12.5 | 149 | 587 |
+| | total | **12.3** | 18.3 | 14.0 | 150 | 2969 |
+| 100,000 still | page thread | **0.08** (batch) | 0.12 | 0.12 | 111 | 249 |
+| | total | 8.0 (batch) | 8.8 | **7.2** | 112 | 381 |
 
-Without a batch, zenity uploads still objects every frame: 3.2 ms page thread, 3.5 ms total.
+Without a batch, zenity uploads still objects every frame: 6.3 ms page thread, 10.1 ms total.
 
 ## Reading them
 
 - Against one `Mesh` per object, the usual way to write three.js, zenity is far faster.
-- Against `InstancedMesh`, its fast path, zenity is about twice as fast with 10,000 or more moving
-  objects, and level at 1,000 and for page-thread time when nothing moves.
-- The machine was busy with other work, and single samples varied by up to several times. Treat
-  small differences as ties and rerun on a quiet machine before quoting numbers.
+- Against `InstancedMesh`, its fast path, zenity needs less of the page's time when 10,000 or more
+  objects move: about a fifth to a third less here. In total time the two are about level, and
+  with 1,000 objects three.js with WebGL is ahead.
+- An earlier version of this page had zenity twice as fast in total. That was measured at the start,
+  when it could draw nothing but plain cubes. Shaders have become heavier with every feature since.
+- The machine was busy with other work, and the GPU changes its speed by itself: the same scene
+  varied by up to several times between runs. Treat small differences as ties, compare only numbers
+  from one run, and rerun on a quiet machine before quoting any.
 - This covers one GPU, one mesh, and simple lighting. three.js supports far more than zenity does. A
   scene limited by the GPU, such as one large mesh, should show little difference; it was not measured.
 
