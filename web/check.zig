@@ -297,6 +297,7 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
     .{ .name = "skinned", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .instances = &.{
         .{ .mesh = &bent, .color = .init(0.4, 0.8, 0.5), .transform = .{ .translation = .init(0, -0.5, 0) } },
     } } },
+    .{ .name = "overlay", .scene = .{ .camera = camera, .finish = .{}, .antialias = true, .background = .splat(0.2), .instances = &.{.{ .mesh = &cube }}, .overlay = &overlay } },
     .{ .name = "mipmaps", .tolerance = 8, .scene = .{
         .camera = .{ .position = .init(0, 1, 5), .target = .init(0, 0.5, 0) },
         .background = background,
@@ -343,6 +344,15 @@ const many = blk: {
     }
     break :blk out;
 };
+
+/// `App.init` adds text at the end.
+var overlay = [_]zenity.Rect{
+    .{ .min = .{ 10, 10 }, .max = .{ 90, 60 }, .color = .{ 0.8, 0.1, 0.1, 0.5 }, .radius = 12 },
+    .{ .min = .{ 100.3, 20.6 }, .max = .{ 140.5, 40.2 }, .color = .{ 0, 4, 0.3, 1 } },
+    .{ .min = .{ 60, 40 }, .max = .{ 200, 120 }, .texture = &nearest_texture, .clip = .{ 80, 50, 190, 400 } },
+    .{ .min = .{ -20, 180 }, .max = .{ 60, 400 }, .texture = &linear_texture, .radius = 30 },
+    .{ .min = .{ 50, 50 }, .max = .{ 50, 80 } },
+} ++ @as([32]zenity.Rect, @splat(.{ .min = .{ 0, 0 }, .max = .{ 0, 0 } }));
 
 /// Scenes the renderer must refuse.
 const refused = [_]struct { err: anyerror, scene: zenity.Scene }{
@@ -408,6 +418,11 @@ const App = struct {
         for (&large, 0..) |*p, i| p.* = pattern_pixels[(i / 128 / 8) * 16 + i % 128 / 8];
         small_texture = try (zenity.Texture{ .width = 128, .height = 64, .pixels = &large }).withMipmaps(gpa);
         for ([_]*const zenity.Texture{ &small_texture, &cut_texture, &roughness_texture, &bumpy_texture, &linear_texture, &nearest_texture, &wrapped_texture }) |t| try renderer.addTexture(t);
+        try renderer.addTexture(zenity.Font.built_in.texture);
+        var placed: std.ArrayList(zenity.Rect) = .empty;
+        defer placed.deinit(gpa);
+        try zenity.text.draw(gpa, &placed, "Hello, {world}!\nWaves & text", .{ 150, 150 }, .{ 1, 0.8, 0.2, 0.9 }, zenity.Rect.everywhere, .{ .size = 20 });
+        @memcpy(overlay[5..][0..placed.items.len], placed.items);
         if (renderer.addMesh(&cube)) |_| return error.DuplicateAccepted else |err| {
             if (err != error.MeshAlreadyAdded) return err;
         }

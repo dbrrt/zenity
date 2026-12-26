@@ -20,8 +20,11 @@ const Material = scene_mod.Material;
 const Texture = @import("Texture.zig");
 const Environment = @import("Environment.zig");
 const Scene = scene_mod.Scene;
+const Rect = scene_mod.Rect;
 
 pub const RenderError = error{
+    /// A rectangle has a value that is not finite, or a negative colour or radius.
+    InvalidOverlay,
     InvalidCamera,
     InvalidLight,
     InvalidLine,
@@ -96,6 +99,12 @@ pub const Renderer = struct {
     bloom: Bloom = .{},
     instances: GrowingBuffer = .{},
     lines: GrowingBuffer = .{},
+    rects: GrowingBuffer = .{},
+    /// A sampler and a texture, for `Scene.overlay`.
+    rect_layout: Handle,
+    rect_pipeline: Handle = .none,
+    /// One for each texture that rectangles have used. Null is for those without.
+    rect_groups: std.AutoHashMapUnmanaged(?*const Texture, Handle) = .empty,
     arranger: Arranger = .{},
     /// Finds what casts each shadow.
     casters: [shadows.max_shadows]Arranger = @splat(.{}),
@@ -271,12 +280,22 @@ pub const Renderer = struct {
                 .size = @sizeOf(gpu.FinishUniforms),
                 .usage = js.buffer_usage.uniform | js.buffer_usage.copy_dst,
             }),
+            .rect_layout = try js.create(gpa, "createBindGroupLayout", .{ .entries = .{
+                .{ .binding = 1, .visibility = js.stage.fragment, .sampler = .{ .type = "filtering" } },
+                .{ .binding = 2, .visibility = js.stage.fragment, .texture = .{ .sampleType = "float" } },
+            } }),
             .shadow_layout = shadow_layout,
             .shadow_pipeline_layout = try js.create(gpa, "createPipelineLayout", .{
                 .bindGroupLayouts = .{ shadow_layout, material_layout },
             }),
         };
         try r.resizeShadowMaps(1, 1);
+        r.rect_pipeline = try js.create(gpa, "createRenderPipeline", .{
+            .layout = try js.create(gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{ group_layout, r.rect_layout } }),
+            .vertex = .{ .module = module, .entryPoint = "rect_vertex", .buffers = gpu.rect_buffers },
+            .fragment = .{ .module = module, .entryPoint = "rect_fragment", .targets = .{.{ .format = colorFormat(), .blend = over }} },
+            .primitive = .{ .topology = "triangle-list" },
+        });
         const finish_pipeline_layout = try js.create(gpa, "createPipelineLayout", .{ .bindGroupLayouts = .{r.finish_layout} });
         for (
             [_]*Handle{ &r.finish_pipeline, &r.shrink_pipeline, &r.grow_pipeline },
@@ -403,6 +422,7 @@ pub const Renderer = struct {
                 break;
             }
         };
+        if (r.rect_groups.fetchRemove(texture)) |group| js.release(group.value);
         js.release(entry.value.view);
         js.release(entry.value.texture);
     }
@@ -495,6 +515,13 @@ pub const Renderer = struct {
         return .{ .pass = pass, .samples = r.depth.samples, .linear = r.light.texture != .none };
     }
 
+    const Factors = struct { operation: []const u8 = "add", srcFactor: []const u8, dstFactor: []const u8 };
+    const Blend = struct { color: Factors, alpha: Factors };
+    const over: Blend = .{
+        .color = .{ .srcFactor = "src-alpha", .dstFactor = "one-minus-src-alpha" },
+        .alpha = .{ .srcFactor = "one", .dstFactor = "one-minus-src-alpha" },
+    };
+
     const light_format = "rgba16float";
 
     fn colorFormat() []const u8 {
@@ -542,12 +569,6 @@ pub const Renderer = struct {
             });
             return;
         }
-        const Factors = struct { operation: []const u8 = "add", srcFactor: []const u8, dstFactor: []const u8 };
-        const Blend = struct { color: Factors, alpha: Factors };
-        const over: Blend = .{
-            .color = .{ .srcFactor = "src-alpha", .dstFactor = "one-minus-src-alpha" },
-            .alpha = .{ .srcFactor = "one", .dstFactor = "one-minus-src-alpha" },
-        };
         entry.value_ptr.* = try js.create(r.gpa, "createRenderPipeline", .{
             .layout = r.pipeline_layout,
             .vertex = .{ .module = r.shader, .entryPoint = "vertex", .buffers = gpu.vertex_buffers },
@@ -670,6 +691,10 @@ pub const Renderer = struct {
         var uniforms: gpu.Uniforms = try .init(scene, aspect, list);
         uniforms.viewport = .{ @floatFromInt(frame.width), @floatFromInt(frame.height) };
         try r.validateInstances(scene.instances);
+        for (scene.overlay) |rect| {
+            try rect.validate();
+            if (rect.texture) |t| if (!r.textures.contains(t)) return error.UnknownTexture;
+        }
         if (scene.surroundings) |s| if (!r.environments.contains(s.map)) return error.UnknownEnvironment;
         for (batches) |batch| {
             for (batch.runs) |b| {
@@ -705,6 +730,12 @@ pub const Renderer = struct {
             try r.preparePipeline(r.specialPipelineKey(.line));
             try r.lines.reserve(r.gpa, scene.lines.len * @sizeOf(scene_mod.Line));
             js.writeBuffer(r.lines.handle, 0, std.mem.sliceAsBytes(scene.lines));
+        }
+
+        if (scene.overlay.len > 0) {
+            for (scene.overlay) |rect| try r.prepareRectGroup(rect.texture);
+            try r.rects.reserve(r.gpa, scene.overlay.len * @sizeOf(Rect));
+            js.writeBuffer(r.rects.handle, 0, std.mem.sliceAsBytes(scene.overlay));
         }
 
         r.frame += 1;
@@ -802,7 +833,36 @@ pub const Renderer = struct {
         }
         js.endPass();
         if (scene.finish) |f| try r.finish(f, canvas);
+        if (scene.overlay.len > 0) try r.drawOverlay(scene.overlay, canvas);
         js.submit();
+    }
+
+    fn prepareRectGroup(r: *Renderer, texture: ?*const Texture) Allocator.Error!void {
+        const entry = try r.rect_groups.getOrPut(r.gpa, texture);
+        if (entry.found_existing) return;
+        errdefer r.rect_groups.removeByPtr(entry.key_ptr);
+        const key: SamplerKey = if (texture) |t| .{ .filter = t.filter, .wrap_u = t.wrap_u, .wrap_v = t.wrap_v } else .{};
+        entry.value_ptr.* = try js.create(r.gpa, "createBindGroup", .{ .layout = r.rect_layout, .entries = .{
+            .{ .binding = 1, .resource = try r.sampler(key) },
+            .{ .binding = 2, .resource = if (texture) |t| r.textures.getPtr(t).?.view else r.blank.view },
+        } });
+    }
+
+    fn drawOverlay(r: *Renderer, rects: []const Rect, canvas: Handle) Allocator.Error!void {
+        try js.beginPass(r.gpa, .{ .colorAttachments = .{.{ .view = canvas, .loadOp = "load", .storeOp = "store" }} });
+        js.setPipeline(r.rect_pipeline);
+        js.setBindGroup(0, r.bind_group);
+        js.setVertexBuffer(0, r.rects.handle);
+        // Neighbours with the same texture share a draw call.
+        var start: usize = 0;
+        for (rects, 1..) |rect, end| {
+            if (end < rects.len and rects[end].texture == rect.texture) continue;
+            js.setBindGroup(1, r.rect_groups.get(rect.texture).?);
+            js.draw(6, @intCast(end - start), @intCast(start));
+            r.stats.draw_calls += 1;
+            start = end;
+        }
+        js.endPass();
     }
 
     /// Draws the picture from `light`.

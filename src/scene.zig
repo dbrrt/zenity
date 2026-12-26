@@ -178,6 +178,31 @@ pub const Transform = extern struct {
 };
 
 /// Has a fixed layout so that an instance slice can be uploaded to a GPU as it is.
+/// A rectangle over the picture, in pixels from the top left. `text.zig` makes them for texts.
+pub const Rect = extern struct {
+    min: [2]f32,
+    max: [2]f32,
+    /// Which part of the texture to show.
+    uv_min: [2]f32 = .{ 0, 0 },
+    uv_max: [2]f32 = .{ 1, 1 },
+    /// Linear, with opacity.
+    color: [4]f32 = @splat(1),
+    /// Left, top, right and bottom of the area outside which nothing shows.
+    clip: [4]f32 = everywhere,
+    /// Of the corners.
+    radius: f32 = 0,
+    /// Multiplies the colour.
+    texture: ?*const Texture = null,
+
+    pub const everywhere: [4]f32 = .{ -1e6, -1e6, 1e6, 1e6 };
+
+    pub fn validate(r: Rect) error{InvalidOverlay}!void {
+        for (r.min ++ r.max ++ r.uv_min ++ r.uv_max ++ r.color ++ r.clip) |v| if (!std.math.isFinite(v)) return error.InvalidOverlay;
+        for (r.color) |c| if (c < 0) return error.InvalidOverlay;
+        if (!(r.radius >= 0)) return error.InvalidOverlay;
+    }
+};
+
 pub const Instance = extern struct {
     mesh: *const Mesh,
     transform: Transform = .{},
@@ -425,6 +450,8 @@ pub const Scene = struct {
     shadow_softness: f32 = 1,
     instances: []const Instance = &.{},
     lines: []const Line = &.{},
+    /// Drawn over everything, in order. Not affected by light, fog or the finish.
+    overlay: []const Rect = &.{},
 
     /// Checks everything except the camera and the instances.
     pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidEnvironment, InvalidFinish, InvalidFog, InvalidLight, InvalidLine, InvalidShadow, TooManyLights }!void {

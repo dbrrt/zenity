@@ -318,6 +318,51 @@ struct LineOut {
     @location(1) world: vec3f,
 }
 
+struct RectIn {
+    @location(0) low: vec2f,
+    @location(1) high: vec2f,
+    @location(2) uv_low: vec2f,
+    @location(3) uv_high: vec2f,
+    @location(4) color: vec4f,
+    @location(5) clip: vec4f,
+    @location(6) radius: f32,
+}
+
+struct RectOut {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(flat, either) area: vec4f,
+    @location(1) @interpolate(flat, either) uv: vec4f,
+    @location(2) @interpolate(flat, either) color: vec4f,
+    @location(3) @interpolate(flat, either) clip: vec4f,
+    @location(4) @interpolate(flat, either) radius: f32,
+}
+
+// A rectangle over the picture. See overlay.zig.
+@vertex
+fn rect_vertex(in: RectIn, @builtin(vertex_index) index: u32) -> RectOut {
+    var corners = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
+    // One pixel larger, for edges that cover pixels in part.
+    let place = mix(in.low - 1.0, in.high + 1.0, corners[index]) / frame.viewport * 2.0 - 1.0;
+    let empty = any(in.high <= in.low);
+    return RectOut(vec4f(place.x, -place.y, 0.0, select(1.0, 0.0, empty)), vec4f(in.low, in.high), vec4f(in.uv_low, in.uv_high), in.color, in.clip, in.radius);
+}
+
+@fragment
+fn rect_fragment(in: RectOut) -> @location(0) vec4f {
+    let p = in.position.xy;
+    if (any(p < in.clip.xy) || any(p >= in.clip.zw)) {
+        discard;
+    }
+    let size = in.area.zw - in.area.xy;
+    let half = size / 2.0;
+    let radius = min(in.radius, min(half.x, half.y));
+    let q = abs(p - in.area.xy - half) - half + radius;
+    let coverage = clamp(0.5 - (length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - radius), 0.0, 1.0);
+    let uv = mix(in.uv.xy, in.uv.zw, clamp((p - in.area.xy) / size, vec2f(0.0), vec2f(1.0)));
+    let color = in.color * textureSampleLevel(color_texture, color_sampler, uv, 0.0);
+    return vec4f(min(color.rgb, vec3f(1.0)), min(color.a * coverage, 1.0));
+}
+
 // See drawLine in raster.zig.
 @vertex
 fn line_vertex(in: LineIn, @builtin(vertex_index) index: u32) -> LineOut {

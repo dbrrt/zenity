@@ -212,6 +212,17 @@ pub const line_buffers = [_]VertexBuffer{.{ .arrayStride = @sizeOf(Line), .stepM
     .{ .shaderLocation = 2, .format = "float32x3", .offset = @offsetOf(Line, "color") },
     .{ .shaderLocation = 3, .format = "float32", .offset = @offsetOf(Line, "width") },
 } }};
+const Rect = scene_mod.Rect;
+/// See `rect_vertex` in shader.wgsl.
+pub const rect_buffers = [_]VertexBuffer{.{ .arrayStride = @sizeOf(Rect), .stepMode = "instance", .attributes = &.{
+    .{ .shaderLocation = 0, .format = "float32x2", .offset = @offsetOf(Rect, "min") },
+    .{ .shaderLocation = 1, .format = "float32x2", .offset = @offsetOf(Rect, "max") },
+    .{ .shaderLocation = 2, .format = "float32x2", .offset = @offsetOf(Rect, "uv_min") },
+    .{ .shaderLocation = 3, .format = "float32x2", .offset = @offsetOf(Rect, "uv_max") },
+    .{ .shaderLocation = 4, .format = "float32x4", .offset = @offsetOf(Rect, "color") },
+    .{ .shaderLocation = 5, .format = "float32x4", .offset = @offsetOf(Rect, "clip") },
+    .{ .shaderLocation = 6, .format = "float32", .offset = @offsetOf(Rect, "radius") },
+} }};
 const Line = scene_mod.Line;
 const Transform = scene_mod.Transform;
 const transform_offset = @offsetOf(Instance, "transform");

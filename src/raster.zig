@@ -14,6 +14,7 @@ const Framebuffer = @import("Framebuffer.zig");
 const shading = @import("shading.zig");
 const shadows = @import("shadows.zig");
 const finish = @import("finish.zig");
+const overlay = @import("overlay.zig");
 const Surface = shading.Surface;
 
 pub const RenderError = error{
@@ -27,6 +28,8 @@ pub const RenderError = error{
     InvalidFog,
     /// A line has an end that is not finite, or an unusable width.
     InvalidLine,
+    /// A rectangle has a value that is not finite, or a negative colour or radius.
+    InvalidOverlay,
     /// The area or the map has an unusable size.
     InvalidShadow,
     /// More than `Scene.max_point_lights`, or more than `Scene.max_spot_shadows` with shadows.
@@ -110,6 +113,7 @@ pub fn render(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene) RenderErro
         }
         try finish.apply(gpa, f, fb.width, fb.height, light[0..fb.pixels.len], fb.pixels);
     }
+    overlay.draw(fb, scene.overlay);
 }
 
 /// Averages the samples of each pixel.
@@ -209,6 +213,10 @@ const MeshBounds = struct {
 const max_clip_coordinate = 1e18;
 
 fn validate(scene: Scene, view_proj: Mat4) RenderError!void {
+    for (scene.overlay) |r| {
+        try r.validate();
+        if (r.texture) |t| try t.validate();
+    }
     try scene.validateLighting();
     for (scene.lines) |l| for ([_]Vec3{ l.from, l.to }) |p| {
         if (p.maxAbs() > 1e6) return error.OutOfRange;
