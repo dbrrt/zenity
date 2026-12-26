@@ -14,8 +14,7 @@ A 3D engine in pure Zig, with no third-party dependencies. Requires Zig 0.16.
 *Both drawn by the CPU renderer.*
 
 **Status:** early, and the API still changes. It draws in the browser with WebGPU, and on the CPU to
-an image; a check compares the two. There are no native windows or sound yet, and physics has only
-just begun: bodies fall and spin, but do not collide.
+an image; a check compares the two. There are no native windows or sound yet.
 
 It has:
 
@@ -25,6 +24,8 @@ It has:
 - models from glTF, OBJ, STL and PLY files, and images from PNG, JPEG and Radiance HDR files
 - animation with skins, morph targets, blending and inverse kinematics
 - keyboard, mouse, touch and gamepad input, orbit and fly cameras, and picking
+- physics with stacks, joints, meshes, sensors, queries and a walking character
+- noise, terrain and particles
 - text, also from TrueType fonts, and widgets such as buttons and sliders
 
 With 10,000 or more moving objects it is about twice as fast as three.js's `InstancedMesh`, and far

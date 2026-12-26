@@ -95,9 +95,9 @@ A wave may change the API of an earlier one until version 1.0.
 | 078 | Triggers, layers and contact events | yes |
 | 079 | Character controller | yes |
 | **Generated content** | | |
-| 080 | Noise | |
-| 081 | Terrain from heights | |
-| 082 | Particles | |
+| 080 | Noise | yes |
+| 081 | Terrain from heights | yes |
+| 082 | Particles | yes |
 | 083 | Curves | |
 | 084 | Tubes, extrusions and lathes | |
 | 085 | Polygon triangulation | |
