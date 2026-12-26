@@ -24,6 +24,7 @@ const Bvh = @import("Bvh.zig");
 const MeshTree = @import("MeshTree.zig");
 const picking = @import("picking.zig");
 const shading = @import("shading.zig");
+const fogs = @import("fog.zig");
 const raster = @import("raster.zig");
 const finish = @import("finish.zig");
 const overlay = @import("overlay.zig");
@@ -381,6 +382,8 @@ fn mirroredByGlass(cos: f32, ratio: f32) f32 {
 
 const World = struct {
     scene: Scene,
+    /// Those that glow in fog.
+    lamps: Scene.Glowing,
     options: Options,
     placed: []Placed,
     top: Bvh,
@@ -439,6 +442,8 @@ const World = struct {
         };
         return .{
             .scene = scene,
+            // Checked before.
+            .lamps = scene.glowingLights() catch unreachable,
             .options = options,
             .placed = placed.items,
             .top = try .init(a, boxes.items),
@@ -516,6 +521,7 @@ const World = struct {
                 var c = w.beyond(ray.direction, direct);
                 if (!noted) shown.color = shown.color.add(share.min(.one));
                 if (w.sky) |s| c = c.scale(weigh(density, s.density(ray.direction)));
+                if (!fogged) c = c.add(w.scattered(ray.direction, fogs.far_away));
                 return sum.add(w.limited(share.mul(c), bounces));
             };
             const material = p.placed.material;
@@ -537,8 +543,8 @@ const World = struct {
                 continue;
             }
             if (w.scene.fog) |fog| if (!fogged) {
-                const clarity = fog.clarity(p.surface.position.distance(w.scene.camera.position));
-                sum = sum.add(share.mul(fog.color).scale(1 - clarity));
+                const clarity = fogs.clarity(fog, w.scene.camera.position, p.surface.position);
+                sum = sum.add(share.mul(fog.color.scale(1 - clarity).add(w.scattered(ray.direction, before + p.distance))));
                 share = share.scale(clarity);
             };
             fogged = true;
@@ -675,6 +681,13 @@ const World = struct {
             const share = l.size[0] * l.size[1] * cos * @as(f32, @floatFromInt(areas.len)) / (std.math.pi * @max(1e-6, distance * distance));
             if (cos > 0) sum = sum.add(w.arriving(p, b, d, distance, true, l.color.scale(share)));
         }
+        return sum;
+    }
+
+    /// The light that fog scatters towards the camera.
+    fn scattered(w: *const World, d: Vec3, distance: f32) Vec3 {
+        var sum: Vec3 = .zero;
+        for (w.lamps.slice()) |i| sum = sum.add(fogs.glow(w.scene.fog.?, w.scene.point_lights[i], w.scene.camera.position, d, distance));
         return sum;
     }
 

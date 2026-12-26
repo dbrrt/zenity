@@ -31,7 +31,7 @@ pub const Uniforms = extern struct {
     light_shadows: u32,
     sky_lights: u32,
     area_light_count: u32,
-    padding: u32 = 0,
+    glow_count: u32,
     /// In pixels.
     viewport: [2]f32 = .{ 1, 1 },
     /// Of `LightGrid`.
@@ -39,6 +39,12 @@ pub const Uniforms = extern struct {
     grid_offset: f32 = 0,
     /// `Environment.harmonics`.
     harmonics: [9]math.Vec4,
+    /// `Fog.falloff` and `Fog.height`.
+    fog_shape: math.Vec4,
+    /// Without surroundings.
+    background: math.Vec4,
+    /// `Scene.glowingLights`.
+    glowing: [Scene.max_glowing_lights]u32,
     shadows: [shadows.max_shadows]shadows.Projection,
     area_lights: [Scene.max_area_lights]AreaLight,
 
@@ -55,7 +61,9 @@ pub const Uniforms = extern struct {
         shadow: i32,
         /// Index in `Scene.lightPictures`, or -1 without a picture.
         picture: i32 = -1,
-        padding: [2]u32 = @splat(0),
+        /// `radius` and `glow`.
+        radius: f32,
+        glow: f32,
         /// `Cone.pictureAxes`.
         picture_right: math.Vec4,
         picture_up: math.Vec4,
@@ -78,6 +86,8 @@ pub const Uniforms = extern struct {
                 .cone_direction = if (from.cone) |c| c.direction.normalize() else .zero,
                 .cone_offset = cone[1],
                 .shadow = if (list.of_point_light[i]) |s| s else -1,
+                .radius = from.radius,
+                .glow = from.glow,
                 .picture_right = pad(.zero),
                 .picture_up = pad(.zero),
             };
@@ -92,7 +102,8 @@ pub const Uniforms = extern struct {
     }
 
     /// `scene` must have passed `validateLighting`.
-    pub fn init(scene: Scene, aspect: f32, list: *const shadows.List) error{InvalidCamera}!Uniforms {
+    pub fn init(scene: Scene, aspect: f32, list: *const shadows.List) error{ InvalidCamera, TooManyLights }!Uniforms {
+        const glowing = try scene.glowingLights();
         const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
         var area_lights = std.mem.zeroes([Scene.max_area_lights]AreaLight);
         for (area_lights[0..scene.area_lights.len], scene.area_lights) |*to, from| {
@@ -113,6 +124,10 @@ pub const Uniforms = extern struct {
             .position = scene.camera.position,
             .fog_density = if (scene.fog) |f| f.density else 0,
             .fog_color = if (scene.fog) |f| pad(f.color) else pad(.zero),
+            .fog_shape = if (scene.fog) |f| .init(f.falloff, f.height, 0, 0) else pad(.zero),
+            .background = if (scene.surroundings == null) pad(scene.background) else pad(.zero),
+            .glowing = glowing.items,
+            .glow_count = @intCast(glowing.len),
             .ray_right = rays[0],
             .sky_intensity = sky_intensity,
             .ray_up = rays[1],
@@ -271,11 +286,13 @@ pub const Traits = struct {
     WIDE_LIGHTS: bool = false,
     AREA_LIGHTS: bool = false,
     LIGHT_PICTURES: bool = false,
+    GLOW: bool = false,
 
     /// Only what the scene decides.
     pub fn ofScene(scene: Scene) Traits {
         var t: Traits = .{
             .FOG = scene.fog != null,
+            .GLOW = if (scene.glowingLights()) |g| g.len > 0 else |_| false,
             .SKY_LIGHTS = if (scene.surroundings) |s| s.lights else false,
             .SUN_SHADOW = if (scene.light) |l| l.shadow != null else false,
             .POINT_LIGHTS = scene.point_lights.len > 0,
@@ -299,7 +316,7 @@ pub const Traits = struct {
         out.CUTOUT = material.alpha == .cutout;
         out.ADDS = material.alpha == .add;
         // Without light, the rest makes no difference.
-        if (material.shading == .unlit) out = .{ .TEXTURES = out.TEXTURES, .SHADING = .unlit, .CUTOUT = out.CUTOUT, .ADDS = out.ADDS, .FOG = t.FOG };
+        if (material.shading == .unlit) out = .{ .TEXTURES = out.TEXTURES, .SHADING = .unlit, .CUTOUT = out.CUTOUT, .ADDS = out.ADDS, .FOG = t.FOG, .GLOW = t.GLOW, .LIGHT_PICTURES = t.GLOW and t.LIGHT_PICTURES };
         return out;
     }
 
@@ -404,7 +421,7 @@ test "shader variants depend on what matters, and name constants that exist" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try std.json.Stringify.value(leaf, .{}, &out.writer);
-    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1,\"WIDE_LIGHTS\":0,\"AREA_LIGHTS\":0,\"LIGHT_PICTURES\":0}", out.written());
+    try testing.expectEqualStrings("{\"TEXTURES\":8,\"SHADING\":0,\"CUTOUT\":1,\"ADDS\":0,\"FOG\":0,\"SKY_LIGHTS\":0,\"SUN_SHADOW\":1,\"POINT_LIGHTS\":1,\"POINT_SHADOWS\":1,\"WIDE_LIGHTS\":0,\"AREA_LIGHTS\":0,\"LIGHT_PICTURES\":0,\"GLOW\":0}", out.written());
     const shader = @embedFile("web/shader.wgsl");
     inline for (@typeInfo(Traits).@"struct".fields) |field| {
         try testing.expect(std.mem.indexOf(u8, shader, "\noverride " ++ field.name ++ " = ") != null);

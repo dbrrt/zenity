@@ -37,7 +37,7 @@ pub const SceneFile = struct {
     ambient_ground: ?Triple = null,
     background: Triple = .{ 0, 0, 0 },
     surroundings: ?Surroundings = null,
-    fog: ?struct { color: Triple, density: f32 } = null,
+    fog: ?struct { color: Triple, density: f32, falloff: f32 = 0, height: f32 = 0 } = null,
     finish: ?FinishValues = null,
     antialias: bool = true,
     shadow_map_size: u32 = 1024,
@@ -71,6 +71,7 @@ pub const SceneFile = struct {
         color: Triple = .{ 1, 1, 1 },
         range: ?f32 = null,
         radius: f32 = 0,
+        glow: f32 = 0,
         casts_shadow: bool = false,
         cone: ?struct { direction: Triple, inner_angle: f32 = 0, outer_angle: f32 = 45, casts_shadow: bool = false, picture: ?[]const u8 = null, picture_up: Triple = .{ 0, 1, 0 } } = null,
     };
@@ -213,7 +214,7 @@ const Loader = struct {
             .ambient = vec(f.ambient),
             .ambient_ground = if (f.ambient_ground) |v| vec(v) else null,
             .background = vec(f.background),
-            .fog = if (f.fog) |v| .{ .color = vec(v.color), .density = v.density } else null,
+            .fog = if (f.fog) |v| .{ .color = vec(v.color), .density = v.density, .falloff = v.falloff, .height = v.height } else null,
             .antialias = f.antialias,
             .shadow_map_size = f.shadow_map_size,
             .shadow_softness = f.shadow_softness,
@@ -239,6 +240,7 @@ const Loader = struct {
             .color = vec(v.color),
             .range = v.range orelse std.math.inf(f32),
             .radius = v.radius,
+            .glow = v.glow,
             .casts_shadow = v.casts_shadow,
             .cone = if (v.cone) |k| .{
                 .direction = vec(k.direction),

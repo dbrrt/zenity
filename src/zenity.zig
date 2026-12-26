@@ -170,6 +170,7 @@ test {
     _ = sky;
     _ = trace;
     _ = @import("area.zig");
+    _ = @import("fog.zig");
     _ = @import("LightGrid.zig");
     _ = @import("denoise.zig");
     _ = Spray;

@@ -763,7 +763,7 @@ pub const Renderer = struct {
 
     /// For drawing something that is not an instance.
     fn specialPipelineKey(r: Renderer, pass: @FieldType(PipelineKey, "pass")) PipelineKey {
-        return .{ .pass = pass, .samples = r.depth.samples, .linear = r.light.texture != .none };
+        return .{ .pass = pass, .samples = r.depth.samples, .linear = r.light.texture != .none, .traits = .{ .GLOW = r.traits.GLOW, .LIGHT_PICTURES = r.traits.GLOW and r.traits.LIGHT_PICTURES } };
     }
 
     const Factors = struct { operation: []const u8 = "add", srcFactor: []const u8, dstFactor: []const u8 };
@@ -1093,8 +1093,10 @@ pub const Renderer = struct {
                 r.bound_environment = s.map;
                 try r.bindFrame();
             }
-            try r.preparePipeline(r.specialPipelineKey(.sky));
         }
+        r.traits = .ofScene(scene);
+        const draws_sky = scene.surroundings != null or uniforms.glow_count > 0;
+        if (draws_sky) try r.preparePipeline(r.specialPipelineKey(.sky));
 
         if (scene.lines.len > 0) {
             try r.preparePipeline(r.specialPipelineKey(.line));
@@ -1109,14 +1111,13 @@ pub const Renderer = struct {
         }
 
         r.frame += 1;
-        r.traits = .ofScene(scene);
         for (batches) |batch| {
             for (batch.runs) |b| try r.prepare(b.run);
         }
         for (seen.runs.items) |run| try r.prepare(run);
         for (casters) |c| for (c.list.runs.items) |run| try r.prepare(run);
         // The sky and lines borrow the default material's bindings.
-        if (scene.surroundings != null or scene.lines.len > 0) try r.prepare(.{ .mesh = undefined, .material = null, .mirrored = false, .first = 0, .count = 0 });
+        if (draws_sky or scene.lines.len > 0) try r.prepare(.{ .mesh = undefined, .material = null, .mirrored = false, .first = 0, .count = 0 });
         r.dropUnusedMaterials();
 
         r.stats = .{};
@@ -1176,7 +1177,7 @@ pub const Renderer = struct {
                 js.setVertexBuffer(0, r.lines.handle);
                 js.draw(6, @intCast(scene.lines.len), 0);
             }
-            if (blend and scene.surroundings != null) {
+            if (blend and draws_sky) {
                 js.setPipeline(r.pipelines.get(r.specialPipelineKey(.sky)).?);
                 // Unused, but every binding of the layout must be set.
                 js.setBindGroup(1, r.materials.getPtr(null).?.group);

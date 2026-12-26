@@ -376,6 +376,9 @@ pub const PointLight = struct {
     color: Vec3 = .one,
     /// Where the light has faded to nothing.
     range: f32 = std.math.inf(f32),
+    /// How much of the light `Scene.fog` scatters, for a glow around the lamp or a beam. 1 is a good start. Things
+    /// do not cast shadows into it. Needs a camera with perspective; see `Scene.max_glowing_lights`.
+    glow: f32 = 0,
     /// The size of the lamp. Has the same effect on shadows as `DirectionalLight.angle`.
     radius: f32 = 0,
     /// Makes this a spot light.
@@ -437,6 +440,7 @@ pub const PointLight = struct {
     pub fn validate(l: PointLight) error{ InvalidColor, InvalidLight, InvalidTexture }!void {
         if (!l.position.isFinite() or !(l.range > 0)) return error.InvalidLight;
         if (!(l.radius >= 0 and std.math.isFinite(l.radius))) return error.InvalidLight;
+        if (!(l.glow >= 0 and std.math.isFinite(l.glow))) return error.InvalidLight;
         if (l.cone) |c| {
             if (!c.direction.isFinite() or c.direction.maxAbs() == 0) return error.InvalidLight;
             const angles_ok = c.inner_angle >= 0 and c.inner_angle <= c.outer_angle and c.outer_angle <= std.math.pi / 2.0;
@@ -488,12 +492,10 @@ pub const Fog = struct {
     color: Vec3,
     /// At a distance of 1 / density, about two thirds of an object's colour is lost.
     density: f32,
-
-    /// The share of light that still arrives from `distance`.
-    pub fn clarity(f: Fog, distance: f32) f32 {
-        const x = distance * f.density;
-        return @exp(-x * x);
-    }
+    /// More than 0 makes fog thinner higher up: by about two thirds for each 1 / falloff.
+    falloff: f32 = 0,
+    /// Where the fog has its `density`, if it has a `falloff`.
+    height: f32 = 0,
 };
 
 /// A straight line that looks equally wide from everywhere. It ignores light but not fog. If both
@@ -531,6 +533,7 @@ pub const Scene = struct {
     pub const max_point_lights = 1024;
     pub const max_area_lights = 8;
     pub const max_light_pictures = 4;
+    pub const max_glowing_lights = 16;
     pub const max_spot_shadows = 4;
     /// Of lights without a cone.
     pub const max_round_shadows = 2;
@@ -578,6 +581,27 @@ pub const Scene = struct {
         return out;
     }
 
+    /// The point lights whose glow can be seen, by index.
+    pub const Glowing = struct {
+        items: [max_glowing_lights]u32 = @splat(0),
+        len: usize = 0,
+
+        pub fn slice(g: *const Glowing) []const u32 {
+            return g.items[0..g.len];
+        }
+    };
+
+    pub fn glowingLights(scene: Scene) error{TooManyLights}!Glowing {
+        var out: Glowing = .{};
+        if (scene.fog == null or scene.camera.orthographic_height != null) return out;
+        for (scene.point_lights, 0..) |l, i| if (l.glow > 0) {
+            if (out.len == max_glowing_lights) return error.TooManyLights;
+            out.items[out.len] = @intCast(i);
+            out.len += 1;
+        };
+        return out;
+    }
+
     /// Checks everything except the camera and the instances.
     pub fn validateLighting(scene: Scene) error{ InvalidColor, InvalidEnvironment, InvalidFinish, InvalidFog, InvalidLight, InvalidLine, InvalidShadow, InvalidTexture, TooManyLights }!void {
         if (scene.finish) |f| try f.validate();
@@ -594,6 +618,7 @@ pub const Scene = struct {
             if (l.cone) |c| spot_shadows += @intFromBool(c.casts_shadow) else round_shadows += @intFromBool(l.casts_shadow);
         }
         _ = try scene.lightPictures();
+        _ = try scene.glowingLights();
         if (spot_shadows > max_spot_shadows or round_shadows > max_round_shadows) return error.TooManyLights;
         try validateColor(scene.ambient);
         if (scene.ambient_ground) |c| try validateColor(c);
@@ -601,6 +626,7 @@ pub const Scene = struct {
         if (scene.fog) |f| {
             try validateColor(f.color);
             if (!(f.density >= 0 and std.math.isFinite(f.density))) return error.InvalidFog;
+            if (!(f.falloff >= 0 and std.math.isFinite(f.falloff) and std.math.isFinite(f.height))) return error.InvalidFog;
         }
         if (scene.shadow_map_size == 0 or scene.shadow_map_size > max_shadow_map_size) return error.InvalidShadow;
         if (!(scene.shadow_softness >= 0 and scene.shadow_softness <= 4)) return error.InvalidShadow;

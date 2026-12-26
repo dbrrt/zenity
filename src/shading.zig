@@ -9,6 +9,7 @@ const Material = scene_mod.Material;
 const Texture = @import("Texture.zig");
 const shadows = @import("shadows.zig");
 const area = @import("area.zig");
+const fogs = @import("fog.zig");
 const LightGrid = @import("LightGrid.zig");
 
 /// A point on a surface, interpolated from the corners of its triangle.
@@ -80,6 +81,7 @@ pub const Lighting = struct {
     grid: *const LightGrid,
     position: Vec3,
     fog: ?scene_mod.Fog,
+    glowing: scene_mod.Scene.Glowing,
 
     pub fn init(scene: scene_mod.Scene, list: *const shadows.List, maps: []const shadows.Map, grid: *const LightGrid) Lighting {
         const light: scene_mod.DirectionalLight = scene.light orelse .{ .direction = .zero, .color = .zero };
@@ -98,6 +100,8 @@ pub const Lighting = struct {
             .grid = grid,
             .position = scene.camera.position,
             .fog = scene.fog,
+            // Checked before.
+            .glowing = scene.glowingLights() catch unreachable,
         };
     }
 };
@@ -278,8 +282,21 @@ fn banded(light: f32, bands: f32) f32 {
 
 fn finish(lighting: Lighting, material: Material, s: Surface, color: Vec3, alpha: f32) math.Vec4 {
     // The fog in front of added light is already there.
-    const c = if (lighting.fog) |fog| (if (material.alpha == .add) Vec3.zero else fog.color).lerp(color, fog.clarity(s.position.distance(lighting.position))) else color;
+    var c = color;
+    if (lighting.fog) |fog| {
+        const adds = material.alpha == .add;
+        c = (if (adds) Vec3.zero else fog.color).lerp(color, fogs.clarity(fog, lighting.position, s.position));
+        const way = s.position.sub(lighting.position);
+        if (!adds) c = c.add(glow(lighting, way.normalize(), way.length()));
+    }
     return .init(c.x, c.y, c.z, alpha);
+}
+
+/// The light that fog scatters towards the camera, up to `distance` along `d`.
+pub fn glow(lighting: Lighting, d: Vec3, distance: f32) Vec3 {
+    var sum: Vec3 = .zero;
+    for (lighting.glowing.slice()) |i| sum = sum.add(fogs.glow(lighting.fog.?, lighting.point_lights[i], lighting.position, d, distance));
+    return sum;
 }
 
 fn sample(t: Texture, s: Surface, footprint: Footprint) math.Vec4 {

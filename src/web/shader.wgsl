@@ -21,10 +21,14 @@ struct Frame {
     light_shadows: u32,
     sky_lights: u32,
     area_light_count: u32,
+    glow_count: u32,
     viewport: vec2f,
     grid_scale: f32,
     grid_offset: f32,
     harmonics: array<vec4f, 9>,
+    fog_shape: vec4f,
+    background: vec4f,
+    glowing: array<vec4u, 4>,
     shadows: array<Shadow, 20>,
     area_lights: array<AreaLight, 8>,
 }
@@ -56,6 +60,8 @@ struct PointLight {
     shadow: i32,
     // Negative without a picture.
     picture: i32,
+    radius: f32,
+    glow: f32,
     picture_right: vec3f,
     picture_up: vec3f,
 }
@@ -119,6 +125,7 @@ override POINT_SHADOWS = true;
 override WIDE_LIGHTS = true;
 override AREA_LIGHTS = true;
 override LIGHT_PICTURES = true;
+override GLOW = true;
 
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var color_sampler: sampler;
@@ -362,11 +369,100 @@ fn bend_normal(normal: vec3f, world: vec3f, uv: vec2f) -> vec3f {
     return bent / max(length(bent), 1e-6);
 }
 
+// See fog.zig for these.
+fn thickness(y: f32) -> f32 {
+    return exp(min(20.0, frame.fog_shape.x * (frame.fog_shape.y - y)));
+}
+
+fn clarity(point: vec3f) -> f32 {
+    let t = frame.fog_shape.x * (point.y - frame.position.y);
+    var mean = thickness(0.5 * (point.y + frame.position.y));
+    if (abs(t) >= 0.01) {
+        mean = (thickness(frame.position.y) - thickness(point.y)) / t;
+    }
+    let x = distance(point, frame.position) * frame.fog_density * max(0.0, mean);
+    return exp(-x * x);
+}
+
+fn within_cone(axis: vec3f, cos: f32, o: vec3f, d: vec3f, start: f32, end: f32) -> vec2f {
+    let da = dot(d, axis);
+    let oa = dot(o, axis);
+    let a = da * da - cos * cos;
+    let b = da * oa - dot(d, o) * cos * cos;
+    let c = oa * oa - dot(o, o) * cos * cos;
+    let root = sqrt(max(0.0, b * b - a * c));
+    let divisor = select(a, select(1e-6, -1e-6, a < 0.0), abs(a) < 1e-6);
+    let x = clamp((-b - root) / divisor, start, end);
+    let y = clamp((-b + root) / divisor, start, end);
+    var cuts = array<f32, 4>(start, min(x, y), max(x, y), end);
+    var out = vec2f(end, start);
+    for (var i = 0u; i < 3u; i++) {
+        let v = o + d * (0.5 * (cuts[i] + cuts[i + 1u]));
+        if (cuts[i] < cuts[i + 1u] && dot(v, axis) > cos * length(v)) {
+            out = vec2f(min(out.x, cuts[i]), max(out.y, cuts[i + 1u]));
+        }
+    }
+    return out;
+}
+
+fn glow_of(l: PointLight, d: vec3f, distance: f32) -> vec3f {
+    let o = frame.position - l.position;
+    let middle = -dot(o, d);
+    let h = max(max(0.01, l.radius), sqrt(max(0.0, dot(o, o) - middle * middle)));
+    if (h * l.inverse_range >= 1.0) {
+        return vec3f(0.0);
+    }
+    var part = vec2f(0.0, distance);
+    let fade = l.inverse_range * l.inverse_range;
+    if (fade > 0.0) {
+        let half = sqrt(1.0 / fade - h * h);
+        part = vec2f(max(0.0, middle - half), min(distance, middle + half));
+    }
+    let has_cone = l.cone_scale != 0.0;
+    if (has_cone) {
+        part = within_cone(l.cone_direction, -l.cone_offset / l.cone_scale, o, d, part.x, part.y);
+    }
+    if (!(part.x < part.y)) {
+        return vec3f(0.0);
+    }
+    let first = atan((part.x - middle) / h);
+    let last = atan((part.y - middle) / h);
+    var sum = vec3f((last - first) / h - (part.y - part.x) * fade);
+    if (has_cone) {
+        sum = vec3f(0.0);
+        let step = (last - first) / 16.0;
+        for (var i = 0u; i < 16u; i++) {
+            let v = o + d * (middle + h * tan(first + step * (f32(i) + 0.5)));
+            let towards = v / max(length(v), 1e-30);
+            let cone = saturate(dot(l.cone_direction, towards) * l.cone_scale + l.cone_offset);
+            var color = vec3f(cone * cone);
+            if (LIGHT_PICTURES) {
+                color *= light_picture(l, towards);
+            }
+            sum += color * max(0.0, 1.0 - dot(v, v) * fade);
+        }
+        sum *= step / h;
+    }
+    let place = frame.position + d * clamp(middle, part.x, part.y);
+    return sum * l.color * max(0.0, l.glow * frame.fog_density * thickness(l.position.y) * clarity(place));
+}
+
+fn glow(d: vec3f, distance: f32) -> vec3f {
+    var sum = vec3f(0.0);
+    for (var i = 0u; i < frame.glow_count; i++) {
+        sum += glow_of(point_lights[frame.glowing[i / 4u][i % 4u]], d, distance);
+    }
+    return sum;
+}
+
 fn finish(color: vec3f, alpha: f32, world: vec3f) -> vec4f {
     var out = color;
     if (FOG) {
-        let x = distance(world, frame.position) * frame.fog_density;
-        out = mix(select(frame.fog_color.rgb, vec3f(0.0), ADDS), color, exp(-x * x));
+        out = mix(select(frame.fog_color.rgb, vec3f(0.0), ADDS), color, clarity(world));
+        if (GLOW && !ADDS) {
+            let way = world - frame.position;
+            out += glow(way / max(length(way), 1e-30), length(way));
+        }
     }
     return vec4f(min(out, vec3f(MAX_LIGHT)), alpha);
 }
@@ -567,7 +663,10 @@ fn sky_vertex(@builtin(vertex_index) i: u32) -> SkyOut {
 @fragment
 fn sky_fragment(in: SkyOut) -> @location(0) vec4f {
     let uv = environment_uv(normalize(in.direction));
-    let color = textureSampleLevel(environment, environment_sampler, uv, 0.0).rgb * frame.sky_intensity;
+    var color = textureSampleLevel(environment, environment_sampler, uv, 0.0).rgb * frame.sky_intensity + frame.background.rgb;
+    if (GLOW) {
+        color += glow(normalize(in.direction), 1e6);
+    }
     return vec4f(min(color, vec3f(MAX_LIGHT)), 1.0);
 }
 

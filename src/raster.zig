@@ -124,7 +124,7 @@ pub fn renderOn(gpa: std.mem.Allocator, fb: *Framebuffer, scene: Scene, threads:
             const solid = c.arranged.solid_count;
             for (c.arranged.instances[0..solid]) |instance| drawInstance(t, c.lighting.*, c.view_proj, instance);
             for (c.scene.lines) |line| drawLine(t, c.lighting.*, c.view_proj, line);
-            if (c.scene.surroundings) |s| drawSky(t, s, c.scene.camera.rays(c.aspect));
+            if (c.scene.surroundings != null or c.lighting.glowing.len > 0) drawSky(t, c.lighting, c.scene.background, c.scene.camera.rays(c.aspect));
             for (c.arranged.instances[solid..]) |instance| drawInstance(t, c.lighting.*, c.view_proj, instance);
             const n = t.samples.len;
             if (n == 1) return;
@@ -183,7 +183,7 @@ fn resolve(pixels: []Framebuffer.Pixel, samples: []const Framebuffer.Pixel) void
 }
 
 /// Fills what no solid object covers.
-fn drawSky(target: Target, surroundings: scene_mod.Surroundings, rays: [3]Vec3) void {
+fn drawSky(target: Target, lighting: *const shading.Lighting, background: Vec3, rays: [3]Vec3) void {
     const n = target.samples.len;
     for (0..target.height) |y| if (target.rows.has(y)) for (0..target.width) |x| {
         const first = (y * target.width + x) * n;
@@ -192,7 +192,8 @@ fn drawSky(target: Target, surroundings: scene_mod.Surroundings, rays: [3]Vec3) 
         const sx = (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(target.width)) * 2 - 1;
         const sy = 1 - (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(target.height)) * 2;
         const d = rays[0].scale(sx).add(rays[1].scale(sy)).add(rays[2]);
-        const color = shading.sky(surroundings, d);
+        const behind = if (lighting.surroundings) |s| shading.sky(s, d) else background;
+        const color = behind.add(shading.glow(lighting.*, d.normalize(), @import("fog.zig").far_away));
         for (depth, first..) |z, i| {
             if (z == std.math.inf(f32)) target.colors.?.set(i, color);
         }
@@ -1189,6 +1190,27 @@ test "many lights make the same picture as adding each" {
     }
 }
 
+test "fog glows around lamps, in front of things and of the background" {
+    for ([_]?Vec3{ null, .init(0, 0, 0) }) |wall| {
+        var scene: Scene = .{
+            .camera = front_camera,
+            .background = .splat(0.1),
+            .ambient = .splat(0.1),
+            .fog = .{ .color = .splat(0.1), .density = 0.02 },
+            .point_lights = &.{.{ .position = .init(0, 0, 0.6), .color = .splat(0.3), .range = 0.3, .glow = 5 }},
+            .instances = if (wall) |p| &.{.{ .mesh = &square, .transform = .{ .translation = p, .scale = .splat(4) } }} else &.{},
+        };
+        var fb = try renderTest(33, scene);
+        defer fb.deinit(testing.allocator);
+        scene.point_lights = &.{};
+        var without = try renderTest(33, scene);
+        defer without.deinit(testing.allocator);
+        try testing.expect(fb.pixel(16, 16)[0] > without.pixel(16, 16)[0] + 40);
+        try testing.expect(fb.pixel(16, 16)[0] > fb.pixel(20, 16)[0]);
+        try testing.expectEqual(without.pixel(0, 0), fb.pixel(0, 0));
+    }
+}
+
 test "added light brightens what is behind, up to white, in any order, and fades in fog" {
     const spark: scene_mod.Material = .{ .shading = .unlit, .alpha = .add, .opacity = 0.5 };
     const wall: Instance = .{ .mesh = &square, .color = .init(0, 0.4, 0), .material = &.{ .shading = .unlit }, .transform = .{ .translation = .init(0, 0, -1), .scale = .splat(9) } };
@@ -1622,7 +1644,7 @@ test "invalid scenes are refused and leave the image unchanged" {
     const inf = std.math.inf(f32);
     const ok: Scene = .{ .camera = front_camera, .background = red };
 
-    var cases: [28]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
+    var cases: [29]struct { Scene, RenderError } = @splat(.{ ok, error.InvalidCamera });
     cases[0][0].camera.target = ok.camera.position;
     cases[1][0].camera.up = .init(0, 0, 2);
     cases[2][0].camera.near = 0;
@@ -1674,6 +1696,9 @@ test "invalid scenes are refused and leave the image unchanged" {
     cases[25] = .{ ok, error.InvalidLight };
     cases[25][0].light = .{ .direction = .one, .angle = 1.6 };
     cases[26] = .{ ok, error.InvalidLight };
+    cases[28] = .{ ok, error.TooManyLights };
+    cases[28][0].fog = .{ .color = .one, .density = 1 };
+    cases[28][0].point_lights = &@as([Scene.max_glowing_lights + 1]scene_mod.PointLight, @splat(.{ .position = .zero, .glow = 1 }));
     cases[27] = .{ ok, error.InvalidLight };
     cases[27][0].area_lights = &.{.{ .position = .zero, .size = .{ 1, 0 } }};
     cases[26][0].point_lights = &.{.{ .position = .zero, .radius = -1 }};

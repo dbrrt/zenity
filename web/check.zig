@@ -232,6 +232,12 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .position = .init(1.8, 2, 1.5), .color = .init(6, 6, 6), .cone = .{ .direction = .init(-1, -1.2, -1), .picture = &nearest_texture, .picture_up = .init(1, 1, 0) } },
         .{ .position = .init(0, 1, 3), .color = .init(3, 3, 3), .cone = .{ .direction = .init(0, -0.2, -1), .outer_angle = 0.3, .picture = &small_texture } },
     } } },
+    .{ .name = "low fog", .scene = .{ .camera = camera, .light = light, .ambient = ambient, .background = background, .fog = .{ .color = background, .density = 0.4, .falloff = 1.5, .height = -0.5 }, .instances = &room } },
+    .{ .name = "glowing fog", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .background = background, .fog = .{ .color = background, .density = 0.05 }, .instances = &room, .point_lights = &.{
+        .{ .position = .init(-1, 2, 1), .color = .init(6, 4, 2), .glow = 2, .cone = .{ .direction = .init(0.1, -1, -0.2), .inner_angle = 0.2, .outer_angle = 0.4 } },
+        .{ .position = .init(1.8, 1, 0.5), .color = .init(1, 3, 6), .range = 3, .glow = 1 },
+        .{ .position = .init(0, 1.5, 2), .color = .init(3, 3, 3), .glow = 1, .range = 5, .cone = .{ .direction = .init(0, -0.4, -1), .outer_angle = 0.4, .picture = &small_texture } },
+    } } },
     .{ .name = "many lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &many_lights } },
     .{ .name = "many lights, orthographic", .scene = .{ .camera = .{ .position = .init(3, 4, 5), .orthographic_height = 6 }, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &many_lights } },
     .{ .name = "area lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .area_lights = &area_lights } },

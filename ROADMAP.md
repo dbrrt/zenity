@@ -141,7 +141,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 116 | Pictures projected by spot lights | yes |
 | 117 | Hundreds of lights, sorted into parts of the view | yes |
 | 118 | Procedural sky with sun and time of day | yes |
-| 119 | Fog that thins with height and glows around lights | |
+| 119 | Fog that thins with height and glows around lights | yes |
 | 120 | Ambient light from probes placed in the scene | |
 | **Materials** | | |
 | 121 | Clear coat | |
