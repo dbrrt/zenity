@@ -1089,6 +1089,34 @@ test "normal maps bend light in image directions, also when mirrored" {
     }
 }
 
+test "occlusion textures darken ambient light only" {
+    const grey: Texture = .{ .width = 1, .height = 1, .pixels = &.{.{ 51, 255, 255, 255 }}, .encoding = .linear };
+    const shadings = [_]scene_mod.Material.Shading{ .matt, .physical };
+    for (shadings) |kind| {
+        const at = struct {
+            fn center(material: scene_mod.Material, ambient: Vec3, light: Vec3) !f32 {
+                var fb: Framebuffer = try .init(testing.allocator, 3, 3);
+                defer fb.deinit(testing.allocator);
+                try render(testing.allocator, &fb, .{
+                    .camera = .{ .position = .init(0, 0, 3) },
+                    .ambient = ambient,
+                    .light = .{ .direction = .init(0, 0, -1), .color = light },
+                    .instances = &.{.{ .mesh = &scene_mod.meshes.cube, .material = &material }},
+                });
+                return @as(f32, @floatFromInt(fb.pixels[4][0]));
+            }
+        }.center;
+        const ambient: Vec3 = .splat(0.5);
+        const full = try at(.{ .shading = kind }, ambient, .zero);
+        const half = try at(.{ .shading = kind, .occlusion_texture = &grey, .occlusion_strength = 0.5 }, ambient, .zero);
+        const most = try at(.{ .shading = kind, .occlusion_texture = &grey }, ambient, .zero);
+        // Pixels are sRGB, about a power of 2.2.
+        try testing.expectApproxEqAbs(0.6, std.math.pow(f32, half / full, 2.2), 0.05);
+        try testing.expectApproxEqAbs(0.2, std.math.pow(f32, most / full, 2.2), 0.03);
+        try testing.expectEqual(at(.{ .shading = kind }, .zero, ambient), at(.{ .shading = kind, .occlusion_texture = &grey }, .zero, ambient));
+    }
+}
+
 test "point lights fade with distance and end at their range" {
     const cases = [_]struct { f32, f32, f32 }{
         .{ 1, std.math.inf(f32), 1 },

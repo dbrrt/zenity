@@ -67,17 +67,19 @@ struct Material {
     normal_scale: f32,
     // Zero for smooth light.
     bands: f32,
+    occlusion_strength: f32,
 }
 const COLOR_TEXTURE = 1u;
 const EMISSIVE_TEXTURE = 2u;
 const METALLIC_ROUGHNESS_TEXTURE = 4u;
 const NORMAL_TEXTURE = 8u;
+const OCCLUSION_TEXTURE = 16u;
 const UNLIT = 1u;
 const PHYSICAL = 2u;
 
 // What a pipeline has to deal with, so that simple scenes do not pay for the rest. Matches Traits in
 // gpu.zig. Above all, GPUs can skip hidden pixels early only in shaders without 'discard'.
-override TEXTURES = 15u;
+override TEXTURES = 31u;
 override SHADING = 0u;
 override CUTOUT = true;
 override FOG = true;
@@ -95,6 +97,8 @@ override POINT_SHADOWS = true;
 @group(1) @binding(6) var metallic_roughness_texture: texture_2d<f32>;
 @group(1) @binding(7) var normal_sampler: sampler;
 @group(1) @binding(8) var normal_texture: texture_2d<f32>;
+@group(1) @binding(9) var occlusion_sampler: sampler;
+@group(1) @binding(10) var occlusion_texture: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) position: vec3f,
@@ -482,6 +486,10 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     if ((TEXTURES & NORMAL_TEXTURE) != 0u) {
         normal = bend_normal(normal, in.world, in.uv);
     }
+    var open = 1.0;
+    if ((TEXTURES & OCCLUSION_TEXTURE) != 0u) {
+        open = mix(1.0, textureSample(occlusion_texture, occlusion_sampler, in.uv).r, material.occlusion_strength);
+    }
     // After every texture has been read, because that needs all neighbouring pixels.
     if (CUTOUT) {
         if (alpha < material.alpha_cutoff) {
@@ -501,6 +509,7 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     if (SHADING == PHYSICAL) {
         light += ambient_specular(brdf) * mirrored(brdf);
     }
+    light *= open;
     var lit = 1.0;
     if (SUN_SHADOW) {
         lit = shadow_visibility(0u, in.world, normal);

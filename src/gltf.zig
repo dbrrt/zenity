@@ -130,6 +130,7 @@ const Document = struct {
             metallicRoughnessTexture: ?TextureInfo = null,
         } = .{},
         normalTexture: ?TextureInfo = null,
+        occlusionTexture: ?TextureInfo = null,
         emissiveFactor: [3]f32 = .{ 0, 0, 0 },
         emissiveTexture: ?TextureInfo = null,
         alphaMode: enum { OPAQUE, MASK, BLEND } = .OPAQUE,
@@ -145,6 +146,8 @@ const Document = struct {
         texCoord: u32 = 0,
         /// Only for normal textures.
         scale: f32 = 1,
+        /// Only for occlusion textures.
+        strength: f32 = 1,
         extensions: struct { KHR_texture_transform: UvTransform = .{} } = .{},
     };
     const UvTransform = struct {
@@ -310,10 +313,9 @@ const Reader = struct {
             },
         }, .color = .fromArray(pbr.baseColorFactor[0..3].*) };
         if (!out.color.isFinite() or @min(out.color.x, out.color.y, out.color.z) < 0) return error.InvalidModel;
-        const infos = [_]?Document.TextureInfo{ pbr.baseColorTexture, m.emissiveTexture, pbr.metallicRoughnessTexture, m.normalTexture };
-        const encodings = [_]Texture.Encoding{ .srgb, .srgb, .linear, .linear };
+        const infos = [_]?Document.TextureInfo{ pbr.baseColorTexture, m.emissiveTexture, pbr.metallicRoughnessTexture, m.normalTexture, m.occlusionTexture };
         var first = true;
-        inline for (scene_mod.Material.texture_fields, infos, encodings) |field, maybe_info, encoding| if (maybe_info) |info| {
+        inline for (scene_mod.Material.texture_fields, infos, scene_mod.Material.texture_encodings) |field, maybe_info, encoding| if (maybe_info) |info| {
             @field(out.material, field) = try r.readTexture(textures, info.index, encoding);
             if (first) {
                 out.uv_transform = info.extensions.KHR_texture_transform;
@@ -322,6 +324,7 @@ const Reader = struct {
             }
         };
         if (m.normalTexture) |info| out.material.normal_scale = info.scale;
+        if (m.occlusionTexture) |info| out.material.occlusion_strength = info.strength;
         out.material.validate() catch return error.InvalidModel;
         return out;
     }
@@ -935,7 +938,7 @@ const material_json =
     \\  "materials": [
     \\    {"pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.25, 1, 0.75], "metallicFactor": 0, "roughnessFactor": 0.5,
     \\        "baseColorTexture": {"index": 0, "texCoord": 1, "extensions": {"KHR_texture_transform": {"offset": [0.5, 0], "scale": [2, 2]}}}},
-    \\      "normalTexture": {"index": 0, "texCoord": 1, "scale": 0.5}, "alphaMode": "BLEND", "doubleSided": true},
+    \\      "normalTexture": {"index": 0, "texCoord": 1, "scale": 0.5}, "occlusionTexture": {"index": 0, "texCoord": 1, "strength": 0.5}, "alphaMode": "BLEND", "doubleSided": true},
     \\    {"emissiveFactor": [1, 0.5, 0], "alphaMode": "MASK", "alphaCutoff": 0.25, "emissiveTexture": {"index": 1},
     \\      "extensions": {"KHR_materials_unlit": {}, "KHR_materials_emissive_strength": {"emissiveStrength": 4}}}],
     \\  "textures": [{"source": 0, "sampler": 0}, {"source": 1}],
@@ -964,6 +967,7 @@ fn readMaterials(gpa: Allocator) !void {
     const t = first.color_texture.?;
     try testing.expect(t.filter == .nearest and t.wrap_u == .clamp and t.wrap_v == .mirror and t.encoding == .srgb);
     try testing.expectEqual(.linear, first.normal_texture.?.encoding);
+    try testing.expect(first.occlusion_texture == first.normal_texture and first.occlusion_strength == 0.5);
     // The second set starts at the third number of the buffer: (0, 1), (0, 0), (0, 1).
     try testing.expectEqual([2]f32{ 0.5, 2 }, m.parts[0].mesh.vertices[0].uv);
 

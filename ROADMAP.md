@@ -121,7 +121,7 @@ A wave may change the API of an earlier one until version 1.0.
 | 099 | Fuzzing of every decoder | yes |
 | 100 | New benchmark run, documentation, version 0.1.0 | yes |
 | **Loose ends** | | |
-| 101 | Occlusion textures, also from glTF | |
+| 101 | Occlusion textures, also from glTF | yes |
 | 102 | JPEG orientation tags | |
 | 103 | Sparse accessors in glTF | |
 | 104 | TGA, BMP and QOI images | |

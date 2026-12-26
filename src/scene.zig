@@ -44,6 +44,10 @@ pub const Material = struct {
     normal_texture: ?*const Texture = null,
     /// How strongly `normal_texture` bends the surface.
     normal_scale: f32 = 1,
+    /// Its red channel says how much ambient light reaches each place: none for 0. Must be `linear`.
+    occlusion_texture: ?*const Texture = null,
+    /// How strongly `occlusion_texture` darkens, from 0 to 1.
+    occlusion_strength: f32 = 1,
     /// Shows the back of triangles too, lit from their own side.
     double_sided: bool = false,
     alpha: Alpha = .solid,
@@ -72,11 +76,13 @@ pub const Material = struct {
     };
 
     /// The names of the fields that hold textures.
-    pub const texture_fields = [_][]const u8{ "color_texture", "emissive_texture", "metallic_roughness_texture", "normal_texture" };
+    pub const texture_fields = [_][]const u8{ "color_texture", "emissive_texture", "metallic_roughness_texture", "normal_texture", "occlusion_texture" };
+    /// How each of them should be read from a file.
+    pub const texture_encodings = [_]Texture.Encoding{ .srgb, .srgb, .linear, .linear, .linear };
 
     pub fn validate(m: Material) error{ InvalidMaterial, InvalidTexture }!void {
         validateColor(m.emissive) catch return error.InvalidMaterial;
-        for ([_]f32{ m.opacity, m.metallic, m.roughness }) |v| if (!(v >= 0 and v <= 1)) return error.InvalidMaterial;
+        for ([_]f32{ m.opacity, m.metallic, m.roughness, m.occlusion_strength }) |v| if (!(v >= 0 and v <= 1)) return error.InvalidMaterial;
         if (!std.math.isFinite(m.normal_scale)) return error.InvalidMaterial;
         if (m.bands == 0 or m.bands > 1000) return error.InvalidMaterial;
         if (m.alpha == .cutout and !std.math.isFinite(m.alpha.cutout)) return error.InvalidMaterial;

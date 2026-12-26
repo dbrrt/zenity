@@ -189,6 +189,10 @@ const scenes = [_]struct { name: []const u8, scene: zenity.Scene, drawn: ?usize 
         .{ .mesh = &plane, .material = &bumpy_material, .transform = .{ .scale = .init(4, 1, 4) } },
         .{ .mesh = &plane, .material = &bumpy_material, .transform = .{ .translation = .init(1.8, 0.6, 0.5), .rotation = .fromAxisAngle(.init(1, 0, 0), 2.5) } },
     } } },
+    .{ .name = "occlusion", .scene = .{ .camera = camera, .light = light, .ambient = .splat(0.6), .instances = &.{
+        .{ .mesh = &cube, .material = &.{ .occlusion_texture = &roughness_texture, .shading = .physical }, .transform = .{ .translation = .init(-1.2, 0.8, 0), .rotation = tilt } },
+        .{ .mesh = &cube, .material = &.{ .occlusion_texture = &roughness_texture, .occlusion_strength = 0.4, .color_texture = &linear_texture }, .transform = .{ .translation = .init(0.8, 0.8, 0), .rotation = tilt } },
+    } } },
     .{ .name = "point lights", .scene = .{ .camera = camera, .ambient = .init(0.02, 0.02, 0.02), .instances = &room, .point_lights = &.{
         .{ .position = .init(-0.6, 0.8, 1), .color = .init(1, 0.2, 0.1) },
         .{ .position = .init(1.8, 1.5, 0.5), .color = .init(0.2, 0.5, 2), .range = 2.5 },

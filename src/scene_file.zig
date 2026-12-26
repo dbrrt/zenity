@@ -99,6 +99,8 @@ pub const SceneFile = struct {
         metallic_roughness_texture: ?[]const u8 = null,
         normal_texture: ?[]const u8 = null,
         normal_scale: f32 = 1,
+        occlusion_texture: ?[]const u8 = null,
+        occlusion_strength: f32 = 1,
         double_sided: bool = false,
         alpha: union(enum) { solid, cutout: f32, blend } = .solid,
         opacity: f32 = 1,
@@ -257,6 +259,7 @@ const Loader = struct {
                 .roughness = m.roughness,
                 .bands = m.bands,
                 .normal_scale = m.normal_scale,
+                .occlusion_strength = m.occlusion_strength,
                 .double_sided = m.double_sided,
                 .alpha = switch (m.alpha) {
                     .solid => .solid,
@@ -265,7 +268,7 @@ const Loader = struct {
                 },
                 .opacity = m.opacity,
             };
-            inline for (scene_mod.Material.texture_fields, .{ .srgb, .srgb, .linear, .linear }) |field, encoding| {
+            inline for (scene_mod.Material.texture_fields, scene_mod.Material.texture_encodings) |field, encoding| {
                 if (@field(m, field)) |name| @field(to, field) = try cache.file(name, .{ .encoding = encoding });
             }
         }

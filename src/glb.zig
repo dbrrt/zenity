@@ -46,7 +46,7 @@ const Accessor = struct {
 };
 const Attributes = struct { POSITION: usize, NORMAL: usize, TEXCOORD_0: usize, COLOR_0: ?usize };
 const Primitive = struct { attributes: Attributes, indices: usize, material: ?usize };
-const TextureInfo = struct { index: usize, scale: ?f32 = null };
+const TextureInfo = struct { index: usize, scale: ?f32 = null, strength: ?f32 = null };
 const Empty = struct {};
 const Material = struct {
     pbrMetallicRoughness: struct {
@@ -57,6 +57,7 @@ const Material = struct {
         metallicRoughnessTexture: ?TextureInfo,
     },
     normalTexture: ?TextureInfo,
+    occlusionTexture: ?TextureInfo,
     emissiveTexture: ?TextureInfo,
     emissiveFactor: [3]f32,
     alphaMode: []const u8,
@@ -258,6 +259,7 @@ const Writer = struct {
             info.* = .{ .index = (try w.textures.getOrPut(w.a, t)).index };
         };
         if (infos[3]) |*normal| normal.scale = m.normal_scale;
+        if (infos[4]) |*occlusion| occlusion.strength = m.occlusion_strength;
         const physical = m.shading == .physical;
         entry.value_ptr.* = .{
             .pbrMetallicRoughness = .{
@@ -268,6 +270,7 @@ const Writer = struct {
                 .metallicRoughnessTexture = infos[2],
             },
             .normalTexture = infos[3],
+            .occlusionTexture = infos[4],
             .emissiveTexture = infos[1],
             .emissiveFactor = emissive,
             .alphaMode = switch (m.alpha) {
@@ -364,7 +367,7 @@ fn roundTrip(gpa: Allocator) !void {
     const sphere = try shapes.sphere(gpa, .{ .segments = 8, .rings = 4 });
     defer sphere.deinit(gpa);
     const texture: Texture = .{ .width = 2, .height = 2, .pixels = &.{ .{ 1, 2, 3, 4 }, .{ 5, 6, 7, 8 }, .{ 9, 10, 11, 12 }, .{ 13, 14, 15, 16 } }, .filter = .nearest, .wrap_u = .clamp };
-    const shiny: scene.Material = .{ .shading = .physical, .metallic = 0.5, .roughness = 0.25, .color_texture = &texture, .emissive = .init(0, 6, 3), .double_sided = true };
+    const shiny: scene.Material = .{ .shading = .physical, .metallic = 0.5, .roughness = 0.25, .color_texture = &texture, .occlusion_texture = &texture, .occlusion_strength = 0.5, .emissive = .init(0, 6, 3), .double_sided = true };
     const see_through: scene.Material = .{ .shading = .unlit, .alpha = .blend, .opacity = 0.5 };
     const tilt: math.Quat = .fromAxisAngle(.init(1, 2, 3), 1);
     var built = try Model.fromInstances(gpa, &.{
@@ -407,6 +410,7 @@ fn roundTrip(gpa: Allocator) !void {
     const t = first.color_texture.?;
     try testing.expectEqualSlices([4]u8, texture.pixels, t.pixels[0..4]);
     try testing.expect(t.filter == .nearest and t.wrap_u == .clamp and t.wrap_v == .repeat);
+    try testing.expect(first.occlusion_strength == 0.5 and first.occlusion_texture.?.encoding == .linear);
     const second = after.instances[1].material.?;
     try testing.expect(second.shading == .unlit and second.alpha == .blend and second.opacity == 0.5);
     try testing.expectEqual(0.75, after.cameras[0].fov_y);
