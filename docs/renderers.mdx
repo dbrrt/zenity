@@ -1,0 +1,143 @@
+---
+title: Renderers
+description: Render the same Scene on the CPU, in a browser with WebGPU, or with the path tracer.
+icon: monitor
+---
+
+Every renderer accepts a `zenity.Scene`. You can prototype on the CPU, ship interactive scenes in the browser, and trace stills from the same scene setup.
+
+## CPU rasterizer
+
+`zenity.render` draws a scene into a `Framebuffer` on one thread; `zenity.renderOn` splits the work across multiple threads:
+
+```zig
+var fb: zenity.Framebuffer = try .init(gpa, 1280, 720);
+defer fb.deinit(gpa);
+
+const threads = std.Thread.getCpuCount() catch 1;
+try zenity.renderOn(gpa, &fb, scene, threads);
+try zenity.png.save(gpa, init.io, .cwd(), "out.png", fb);
+```
+
+### Linux X11 window
+
+On Linux systems with an X server, `zenity.x11.Window` opens a window, polls keyboard and mouse input into an `Input`, and presents a `Framebuffer`:
+
+```zig
+const window = try zenity.x11.Window.open(gpa, io, init.environ_map, .{
+    .title = "zenity",
+    .width = 960,
+    .height = 540,
+});
+defer window.close();
+
+while (!window.closed and !window.input.keys.contains(.Escape)) {
+    try window.poll();
+    try zenity.renderOn(gpa, &fb, scene, threads);
+    try window.present(fb);
+}
+```
+
+See `src/window.zig` for a full interactive window example (`zig build window -Doptimize=ReleaseFast`).
+
+## Browser WebGPU
+
+When compiling for `wasm32-freestanding`, `zenity.web` renders through WebGPU using `src/web/zenity.js` as its bridge.
+
+Export an `App` struct with `init` and `frame` methods using `zenity.web.exportApp`:
+
+```zig app.zig
+const std = @import("std");
+const zenity = @import("zenity");
+
+comptime {
+    zenity.web.exportApp(App);
+}
+
+const App = struct {
+    cube: zenity.Mesh,
+    instances: [1]zenity.Instance,
+
+    pub fn init(app: *App, gpa: std.mem.Allocator, renderer: *zenity.web.Renderer) !void {
+        _ = gpa;
+        app.cube = zenity.meshes.cube;
+        try renderer.addMesh(&app.cube);
+        app.instances[0] = .{ .mesh = &app.cube, .color = .init(0.8, 0.3, 0.1) };
+    }
+
+    pub fn frame(app: *App, renderer: *zenity.web.Renderer, f: zenity.web.Frame) !void {
+        const t: f32 = @floatCast(f.time);
+        app.instances[0].transform.rotation = .fromAxisAngle(.init(0, 1, 0), t);
+        try renderer.render(.{
+            .camera = .{ .position = .init(2, 2, 4) },
+            .light = .{ .direction = .init(-1, -2, -1) },
+            .ambient = .init(0.15, 0.18, 0.22),
+            .instances = &app.instances,
+        }, f);
+    }
+};
+```
+
+### Registering GPU resources
+
+Unlike the CPU renderer, `web.Renderer` needs resources uploaded once before a `Scene` references their pointers:
+
+- `addMesh` / `updateMesh` / `removeMesh`
+- `addTexture` / `removeTexture`
+- `addEnvironment` / `removeEnvironment`
+- `addProbes` / `removeProbes`
+- `addActor` / `poseActor` / `removeActor` (deforms skinned and morphed actors on the GPU)
+- `addSpray` / `updateSpray` / `removeSpray` (updates GPU particle sprays)
+
+### Static batches
+
+For thousands of objects that do not move, upload them once with `renderer.createBatch(instances)` and pass the batches to `renderer.renderWithBatches(scene, &batches, frame)`. Large batches are frustum-culled on the GPU. Call `renderer.destroyBatch(&batch)` when done.
+
+### Compiling to WebAssembly
+
+Compile with `wasm32-freestanding`, `simd128`, `bulk_memory`, `exe.entry = .disabled`, and `exe.rdynamic = true`. Serve the resulting `.wasm` alongside `src/web/zenity.js`. See `addWeb` in `build.zig` and the pages under `web/demos/` for the complete setup.
+
+## Path tracer
+
+`zenity.trace.render` traces light paths from the camera bounce by bounce on the CPU. It takes seconds to minutes depending on resolution and sample count, and captures global illumination, soft area shadows, mirror reflections, refraction through glass, and depth of field.
+
+![A room with sunlight falling through a window onto a table, a rug and a plant](/images/sunlight.jpg)
+
+*Sun and sky enter through the window; everything else is indirect light bouncing off the floor and walls.*
+
+```zig
+try zenity.trace.render(gpa, &fb, scene, .{
+    .samples = 256,
+    .bounces = 8,
+    .threads = std.Thread.getCpuCount() catch 1,
+    .lens_radius = 0.04,
+    .focus = 3.2,
+    .denoise = true,
+});
+```
+
+### `trace.Options`
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `samples` | `64` | Paths per pixel; powers of two work best with the Sobol sampler |
+| `bounces` | `8` | Maximum light bounces per path |
+| `threads` | `1` | Worker threads |
+| `seed` | `0` | Noise seed |
+| `light_angle` | `0.00465` | Fallback angular radius for directional lights with `angle = 0` |
+| `light_radius` | `0` | Fallback radius for point lights with `radius = 0` |
+| `lens_radius`, `focus` | `0`, `null` | Depth-of-field aperture radius and focus distance (defaults to `Camera.target`) |
+| `most_light` | `20` | Clamps bounced radiance per path to suppress fireflies |
+| `denoise` | `false` | Runs the built-in denoiser for clean output at low sample counts |
+
+### Differences from the real-time renderers
+
+- Emissive and `unlit` surfaces actively illuminate nearby objects.
+- Shadows are always enabled with no shadow-map configuration.
+- `Scene.ambient` acts as a uniform sky that can be occluded by geometry.
+- `Material.transmission` refracts and tints light through closed shapes.
+- `occlusion_texture` and `Scene.lines` are ignored, and `.toon` renders as `.matt`.
+
+![Neon tubes on a brick wall at night, mirrored in a wet street and in balls of chrome and glass](/images/neon.jpg)
+
+*Only the emissive neon tubes light this scene (`docs/examples/gallery.zig`).*

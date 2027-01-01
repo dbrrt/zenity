@@ -18,6 +18,7 @@ WebGPU in the browser, a CPU renderer, and a path tracer. No third-party depende
 
 <p align="center">
   <a href="https://dbrrt.github.io/zenity/"><b>Try the demos</b></a> ·
+  <a href="https://dbrrt.github.io/zenity/docs/"><b>Docs</b></a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="docs/guide.md">Guide</a> ·
   <a href="#benchmarks">Benchmarks</a>

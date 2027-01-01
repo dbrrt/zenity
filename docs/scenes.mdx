@@ -1,0 +1,101 @@
+---
+title: Scenes and materials
+description: Conventions, Scene layout, cameras, materials, built-in shapes, and scene graphs.
+icon: layers
+---
+
+## Conventions
+
+Every module in zenity follows the same coordinate and memory rules:
+
+- **Coordinate system:** right-handed, `+Y` up, cameras look along `-Z`, depth runs from `0` (near) to `1` (far).
+- **Matrices and winding:** column-major `Mat4` multiplying column vectors; front faces are counter-clockwise.
+- **Colours:** linear RGB (`Vec3`, values may exceed `1` for bright lights) until encoded into a framebuffer.
+- **Memory:** functions that allocate take an allocator first, and what they return has a `deinit`.
+
+## Scene and instances
+
+A `Scene` borrows everything and owns nothing. Build one each frame from your own slices of instances, lights, lines, and overlay rectangles:
+
+```zig
+const scene: zenity.Scene = .{
+    .camera = .{ .position = .init(4, 3, 6), .target = .init(0, 1, 0) },
+    .light = .{ .direction = .init(-0.5, -1, -0.4), .color = .splat(1.4) },
+    .ambient = .init(0.2, 0.24, 0.3),
+    .background = .init(0.45, 0.6, 0.78),
+    .antialias = true,
+    .instances = &instances,
+};
+```
+
+Each `Instance` pairs a `*const Mesh` with a `Transform` (applied as scale, then rotation, then translation), a linear RGB `color`, and an optional `*const Material`:
+
+```zig
+const instance: zenity.Instance = .{
+    .mesh = &zenity.meshes.cube,
+    .material = &brass,
+    .color = .init(0.95, 0.78, 0.35),
+    .transform = .{
+        .translation = .init(0, 0.5, 0),
+        .rotation = .fromAxisAngle(.init(0, 1, 0), 0.4),
+        .scale = .init(1, 1, 1),
+    },
+};
+```
+
+## Camera
+
+`Camera` supports both perspective and orthographic projection:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `position` | required | Eye position in world space |
+| `target` | `.zero` | Point the camera looks at |
+| `up` | `.init(0, 1, 0)` | Up direction |
+| `fov_y` | 60° (in radians) | Vertical field of view for perspective cameras |
+| `orthographic_height` | `null` | When set, switches off perspective and sets view height in scene units |
+| `near`, `far` | `0.1`, `100` | Clipping range |
+
+Helper methods include `Camera.ray(x, y, width, height)` for picking, `Camera.facing()` for camera-aligned billboards, and `Camera.facingUpright(position)` for Y-axis billboards such as trees.
+
+## Materials
+
+A `Material` selects a shading model and optional textures:
+
+| `shading` | Behaviour |
+| --- | --- |
+| `.matt` | Diffuse Lambertian shading (the default when `Instance.material` is `null`) |
+| `.physical` | Physically based metallic-roughness shading with reflections and Fresnel |
+| `.toon` | Stepped shading in `bands` even tones on the lit side |
+| `.unlit` | Ignores lights and shows its colour directly |
+
+![Two rows of spheres, gold above and red plastic below, from smooth to rough](/images/materials.png)
+
+*Gold (`metallic = 1`) and red plastic (`metallic = 0`), from smooth (`roughness = 0`) to rough (`roughness = 1`), lit by a sky environment.*
+
+Key fields on `Material`:
+
+- **`metallic` and `roughness`:** require `.shading = .physical`. `metallic` is `1` for metals and `0` for dielectrics; `roughness` runs from `0` (mirror) to `1` (chalk).
+- **`ior`, `specular`, `specular_color`:** control dielectric reflectance (`ior = 1.5` for glass/plastic, `1.33` for water, `2.4` for diamond).
+- **`transmission`:** share of light passing through a closed dielectric, refracted by `ior` and tinted by `color`. Supported by the [path tracer](/renderers#path-tracer); real-time renderers draw transmissive objects solid.
+- **`emissive`:** self-illumination colour. In the path tracer, emissive surfaces light surrounding geometry.
+- **`alpha` and `opacity`:** `.solid` (default), `.{ .cutout = 0.5 }` (alpha test), `.blend` (sorted back-to-front translucency), or `.add` (additive blending for fire and glows).
+- **`double_sided`:** draws and lights back faces as well as front faces.
+- **Textures:** `color_texture` and `emissive_texture` use `.srgb` encoding; `metallic_roughness_texture` (roughness in green, metallic in blue), `normal_texture` (glTF tangent space), and `occlusion_texture` (red channel) must use `.linear` encoding.
+
+## Meshes and procedural geometry
+
+Built-in static meshes live in `zenity.meshes`: `cube` (unit sides), `plane` (unit XZ square facing `+Y`), and `quad` (unit XY square facing `+Z`).
+
+For generated geometry, zenity provides:
+
+- **`shapes`:** `sphere`, `capsule`, `cylinder`, `cone`, `torus`, `grid`, `lathe`, `extrude`, and `tube`.
+- **`curves` and `triangulate`:** 2D/3D splines and polygon triangulation for profiles and flat shapes.
+- **`sdf`:** signed distance fields meshed into triangles.
+- **`noise` and `Terrain`:** procedural noise and heightfield terrain.
+- **`Particles` and `Spray`:** CPU particle systems and GPU-updated sprays for large particle counts.
+- **`LineList` and `Scene.lines`:** screen-space constant-width debug and wireframe lines.
+
+## Scene graph
+
+Use `Graph` when objects need parent-child transforms. Add nodes with local transforms, call `update` to propagate world transforms, and collect `Instance`s for rendering. Loaded models can be inserted directly with `Model.addTo`.

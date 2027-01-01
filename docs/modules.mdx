@@ -1,0 +1,64 @@
+---
+title: Module map
+description: Where to find every public module and type exported by zenity.
+icon: compass
+---
+
+Every public declaration in `src/zenity.zig` carries doc comments in the source. Use this table to find the right module for a task.
+
+## Core and geometry
+
+| To | Use |
+| --- | --- |
+| Do 3D math | `math`, `Vec3`, `Vec4`, `Mat4`, `Quat` |
+| Work with bounds and rays | `geometry`, `Aabb`, `Sphere`, `Plane`, `Ray`, `Frustum` |
+| Describe a frame | `Scene`, `Camera`, `Instance`, `Transform`, `Material`, `Mesh`, `Vertex` |
+| Build a transform hierarchy | `Graph` |
+| Run parallel CPU loops | `parallel` |
+
+## Meshes, shapes, and worlds
+
+| To | Use |
+| --- | --- |
+| Use built-in primitives | `meshes.cube`, `meshes.plane`, `meshes.quad` |
+| Generate meshes | `shapes`, `curves`, `triangulate`, `sdf`, `noise`, `Terrain` |
+| Edit, simplify, or optimize meshes | `mesh_tools`, `simplify`, `lod` |
+| Draw particles and lines | `Particles`, `Spray`, `Line`, `LineList` |
+
+## Renderers and images
+
+| To | Use |
+| --- | --- |
+| Render on the CPU | `render`, `renderOn`, `Framebuffer` |
+| Show a window on Linux | `x11` |
+| Render in a browser with WebGPU | `web` (`exportApp`, `Renderer`, `Batch`, `Frame`, `capturePointer`) |
+| Path trace or bake probes | `trace`, `Probes` |
+| Decode or save images | `Image`, `Texture`, `png`, `jpeg`, `tga`, `bmp`, `qoi`, `hdr` |
+
+## Lighting and finish
+
+| To | Use |
+| --- | --- |
+| Add lights | `DirectionalLight`, `PointLight`, `AreaLight` |
+| Light with a panorama or sky | `Environment`, `Surroundings`, `sky`, `hdr` |
+| Add fog or post-processing | `Fog`, `Finish` |
+
+## Models and animation
+
+| To | Use |
+| --- | --- |
+| Read models | `load`, `Files`, `Model`, `gltf`, `obj`, `stl`, `ply` |
+| Write models | `glb`, `stl` |
+| Parse or load `.zon` scenes | `scene_file` |
+| Animate characters and rigs | `Actor`, `animation`, `skinning`, `morphing`, `ik`, `easing` |
+
+## Physics, input, UI, and audio
+
+| To | Use |
+| --- | --- |
+| Simulate solid bodies | `physics.World`, `physics.Body`, `physics.Shape`, `physics.Hull`, `physics.Surface`, `physics.Joint`, `physics.Filter`, `physics.Character` |
+| Read input and move cameras | `Input`, `controls` (`Orbit`, `Fly`) |
+| Pick objects under the pointer | `picking`, `Picker`, `Bvh`, `MeshTree` |
+| Find paths | `path`, `NavMesh` |
+| Render text and widgets | `Font`, `truetype`, `text`, `Ui`, `Rect` |
+| Load and mix audio | `Sound`, `wav`, `Mixer` |

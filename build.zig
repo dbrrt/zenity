@@ -86,6 +86,20 @@ pub fn build(b: *std.Build) void {
     run_gallery.addPassthruArgs();
     b.step("gallery", "Draw a scene with the path tracer: zig build gallery -Doptimize=ReleaseFast -- room out.png").dependOn(&run_gallery.step);
 
+    const chef_arms = b.addExecutable(.{
+        .name = "zenity-chef-arms",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/chef_arms.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zenity", .module = mod }},
+        }),
+    });
+    const run_chef_arms = b.addRunArtifact(chef_arms);
+    run_chef_arms.addPassthruArgs();
+    b.step("chef-arms", "Pose chef arms at a cutting board, and draw them: zig build chef-arms -- chef_arms.png").dependOn(&run_chef_arms.step);
+    unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = chef_arms.root_module })).step);
+
     const fuzz_module = b.createModule(.{
         .root_source_file = b.path("tools/fuzz.zig"),
         .target = target,
@@ -110,6 +124,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&demo.step);
     test_step.dependOn(&tower.step);
     test_step.dependOn(&gallery.step);
+    test_step.dependOn(&chef_arms.step);
     test_step.dependOn(&command.step);
     // Only systems with X servers have what it needs.
     if (target.result.os.tag == .linux) test_step.dependOn(&window.step);

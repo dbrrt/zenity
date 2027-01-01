@@ -163,7 +163,8 @@ fn serveConnection(server: *Server, stream: Io.net.Stream) Io.Cancelable!void {
 fn respond(server: *Server, request: *std.http.Server.Request) !void {
     const gpa = server.gpa;
     const query = std.mem.indexOfScalar(u8, request.head.target, '?') orelse request.head.target.len;
-    var path = std.mem.trimStart(u8, request.head.target[0..query], "/");
+    const raw_path = std.mem.trimStart(u8, request.head.target[0..query], "/");
+    var path = raw_path;
 
     if (request.head.method == .POST and std.mem.eql(u8, path, "report")) {
         var buffer: [1024]u8 = undefined;
@@ -185,12 +186,28 @@ fn respond(server: *Server, request: *std.http.Server.Request) !void {
     var parts = std.mem.tokenizeAny(u8, path, "/\\");
     while (parts.next()) |part| if (std.mem.eql(u8, part, "..")) return request.respond("", .{ .status = .not_found });
 
-    const data = dir.readFileAlloc(server.io, path, gpa, .limited(64 << 20)) catch
-        return request.respond("not found\n", .{ .status = .not_found });
+    const index_path = if (std.mem.endsWith(u8, path, "/"))
+        try std.fmt.allocPrint(gpa, "{s}index.html", .{path})
+    else
+        null;
+    defer if (index_path) |p| gpa.free(p);
+    const file_path = index_path orelse path;
+
+    const data = dir.readFileAlloc(server.io, file_path, gpa, .limited(64 << 20)) catch |err| switch (err) {
+        error.IsDir => if (index_path == null) {
+            const location = try std.fmt.allocPrint(gpa, "/{s}/", .{raw_path});
+            defer gpa.free(location);
+            return request.respond("", .{
+                .status = .moved_permanently,
+                .extra_headers = &.{.{ .name = "location", .value = location }},
+            });
+        } else return request.respond("not found\n", .{ .status = .not_found }),
+        else => return request.respond("not found\n", .{ .status = .not_found }),
+    };
     defer gpa.free(data);
     try request.respond(data, .{
         .extra_headers = &.{
-            .{ .name = "content-type", .value = contentType(path) },
+            .{ .name = "content-type", .value = contentType(file_path) },
             .{ .name = "cache-control", .value = "no-store" },
             // Isolation gives pages precise timers.
             .{ .name = "cross-origin-opener-policy", .value = "same-origin" },
@@ -207,6 +224,13 @@ fn contentType(path: []const u8) []const u8 {
         .{ ".wasm", "application/wasm" },
         .{ ".jpg", "image/jpeg" },
         .{ ".png", "image/png" },
+        .{ ".svg", "image/svg+xml" },
+        .{ ".json", "application/json; charset=utf-8" },
+        .{ ".xml", "application/xml; charset=utf-8" },
+        .{ ".txt", "text/plain; charset=utf-8" },
+        .{ ".md", "text/markdown; charset=utf-8" },
+        .{ ".webp", "image/webp" },
+        .{ ".woff2", "font/woff2" },
     };
     for (types) |t| if (std.mem.endsWith(u8, path, t[0])) return t[1];
     return "application/octet-stream";

@@ -1,0 +1,100 @@
+---
+title: Physics
+description: Rigid bodies, shapes, stacks, joints, sensors, spatial queries, and walking characters.
+icon: blocks
+---
+
+`zenity.physics` simulates solid 3D bodies in metres, kilograms, and seconds (with default gravity `0, -9.81, 0`).
+
+![A steel ball knocks the upper half off a tower of wooden blocks](/images/physics.png)
+
+*A steel ball hitting a stack of wooden blocks (`docs/examples/tower.zig`).*
+
+## World and bodies
+
+Create a `physics.World`, add bodies, and step with a fixed timestep such as `1.0 / 60.0`:
+
+```zig
+var world: zenity.physics.World = .init(gpa);
+defer world.deinit();
+
+// Fixed ground plane
+_ = try world.add(.{
+    .kind = .fixed,
+    .shape = .{ .box = .init(20, 0.5, 20) },
+    .position = .init(0, -0.5, 0),
+}, .{});
+
+// Dynamic falling sphere
+const ball = try world.add(.{
+    .shape = .{ .sphere = .{ .radius = 0.4 } },
+    .position = .init(-6, 2, 0.3),
+    .velocity = .init(14, 2, 0),
+}, .{ .density = 3000 });
+
+try world.step(1.0 / 60.0);
+
+const transform = world.get(ball).?.transform();
+```
+
+### Body kinds
+
+| Kind | Behaviour |
+| --- | --- |
+| `.fixed` | Never moves (floors, walls, terrain) |
+| `.guided` | Kinematic: moves with its given velocity regardless of collisions |
+| `.free` | Dynamic: responds to gravity, forces, torques, joints, and contacts |
+
+### Shapes
+
+Every `physics.Shape` is centred on its origin:
+
+- `.sphere = .{ .radius = r }`
+- `.box = Vec3` — **half-extents** along each axis (a unit cube is `.init(0.5, 0.5, 0.5)`)
+- `.capsule = .{ .radius = r, .half_height = h }` — cylinder along Y with hemispherical caps
+- `.hull = *const physics.Hull` — convex hull, borrowable by many bodies
+- `.surface = *const physics.Surface` — triangle mesh for static/guided geometry (not for `.free` bodies)
+
+### Stability and sleeping
+
+- `world.substeps` (default `4`) subdivides each `step` for stiffer stacks and joints.
+- `world.sleep_after` (default `0.5` seconds; set to `null` to disable) puts resting islands to sleep until disturbed.
+
+## Joints
+
+Connect two bodies with `world.join(a, b, .{ .kind = ..., .at = ... })` (and remove with `world.removeJoint`):
+
+- **`.ball`:** keeps a point on each body together while allowing free rotation.
+- **`.hinge`:** rotates around one axis, with optional angular `limits` and a `motor`.
+- **`.slider`:** slides along one axis, with optional linear `limits` and a `motor`.
+- **`.weld`:** locks two bodies rigidly together.
+- **`.rod`:** constrains distance between `min` and `max` (equal values make a rigid rod; `min = 0` makes a rope).
+- **`.spring`:** pulls two points toward `length` with a mass-independent `frequency` and `damping`.
+
+## Sensors and contact events
+
+Mark a body with `.sensor = true` to detect overlaps without pushing bodies apart. After each `world.step`, inspect `world.events` for `.began` and `.ended` contact events (including contact `position`, `normal`, and impact `speed` for solid collisions).
+
+## Spatial queries
+
+Query the current state of the world with:
+
+- `world.castRay(ray, max_distance, filter)`
+- `world.castShape(shape, pose, motion, filter)`
+- `world.overlap(gpa, shape, pose, filter)` (caller frees the returned slice)
+
+Pass a `physics.Filter` to restrict matches by `layers` bitmask, include `sensors`, or `ignore` a specific body ID. If you move a body by hand outside `step`, call `world.changed()` before querying.
+
+## Walking characters
+
+`physics.Character` wraps a capsule collider with ground detection, slope handling, and step climbing. Call `update` before each `world.step` with the same timestep:
+
+```zig
+var player: zenity.physics.Character = try .init(&world, .{
+    .feet = .init(0, 0, 0),
+});
+defer player.deinit(&world);
+
+try player.update(&world, walk_velocity, dt);
+try world.step(dt);
+```

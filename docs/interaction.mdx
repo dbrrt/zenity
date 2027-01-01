@@ -1,0 +1,74 @@
+---
+title: Input, UI and sound
+description: Keyboard, mouse, touch, gamepads, camera controls, picking, pathfinding, widgets, and audio mixing.
+icon: gamepad-2
+---
+
+## Input
+
+`zenity.Input` collects keyboard, mouse, touch, and gamepad state each frame. Both `zenity.web.Frame.input` (in the browser) and `zenity.x11.Window.input` (on Linux) populate the same struct.
+
+- **Keyboard:** `input.keys` (held), `keys_pressed`, `keys_released`, `keys_typed`, and typed Unicode code points via `input.text()`.
+- **Mouse:** `input.pointer`, `input.movement`, `input.buttons`, and `input.wheel`. In the browser, call `zenity.web.capturePointer` for pointer lock (`input.pointer_captured`).
+- **Touch and gamepads:** `input.touches()`, `input.pinch()`, and gamepad axes/buttons (browser only).
+
+## Camera controls
+
+`zenity.controls` provides two ready-made cameras driven directly by `Input`:
+
+- **`controls.Orbit`:** left-drag or one finger orbits around a target; right/middle-drag or two fingers pans; wheel or pinch zooms; `half_life` smooths motion.
+- **`controls.Fly`:** free-flying first-person camera with keyboard movement and mouse look.
+
+```zig
+var orbit: zenity.controls.Orbit = .{
+    .goal = .{ .distance = 10, .pitch = 0.4 },
+    .min_distance = 3,
+    .max_distance = 40,
+};
+
+const lens: zenity.Camera = .{ .position = .zero, .fov_y = 0.8 };
+orbit.update(frame.input, lens, frame.height, dt);
+const camera = orbit.camera(lens);
+```
+
+## Picking
+
+Turn a pointer coordinate into a world-space ray with `camera.ray(x, y, width, height)` and intersect scene geometry:
+
+- **`picking`:** ray-triangle and ray-mesh intersection.
+- **`Bvh` and `MeshTree`:** bounding volume hierarchies for fast queries on large scenes or dense meshes.
+- **`Picker`:** picks against a set of instances.
+
+## Pathfinding and navigation
+
+- **`path`:** A* and shortest-path search over grids and weighted graphs.
+- **`NavMesh`:** builds and queries navigation meshes over walkable 3D ground geometry.
+
+## Text and UI overlays
+
+`zenity.Ui` draws immediate-mode panels, labels, buttons, checkboxes, sliders, and text fields directly onto `Scene.overlay` (unaffected by lighting, fog, or `Finish`). It includes a built-in bitmap font (`Font.built_in`) and also loads TrueType (`.ttf`) fonts via `truetype` and `Font`.
+
+```zig
+ui.style = (zenity.Ui.Style{}).scaled(frame.scale);
+ui.begin(frame.input);
+try ui.beginPanel("Settings", .{ 12 * frame.scale, 12 * frame.scale }, 220 * frame.scale);
+_ = try ui.slider("Speed", &speed, 0, 3);
+_ = try ui.checkbox("Shadows", &shadows);
+try ui.endPanel();
+ui.end();
+
+// Pass ui.rects.items to Scene.overlay.
+// Skip camera input while ui.busy() is true.
+```
+
+<Info>
+  In the browser, register the font texture once with `try renderer.addTexture(ui.style.font.texture)` so WebGPU can draw text overlays.
+</Info>
+
+## Sound
+
+Load PCM audio with `zenity.wav` into a `Sound` and play up to 64 simultaneous voices through `zenity.Mixer`:
+
+- Supports `volume`, `pan`, `speed` (pitch), `loop`, and 3D positional audio (`Mixer.Source` and `Mixer.Listener`) with distance attenuation and Doppler shift.
+- In the browser, play directly on `frame.audio` (a `*Mixer`). Browsers keep audio muted until the first user click or keypress.
+- Outside the browser, `Mixer.mix` renders stereo `f32` frames into your buffer; zenity does not open a native audio device itself.

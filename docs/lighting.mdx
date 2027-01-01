@@ -1,0 +1,147 @@
+---
+title: Lighting and finish
+description: Directional, point, spot and area lights, shadows, physical sky, environments, probes, fog, and tone mapping.
+icon: sun
+---
+
+## Directional light and shadows
+
+Set `Scene.light` to a `DirectionalLight` for sun or moon lighting. Add a `Shadow` to enable shadow mapping:
+
+```zig
+.light = .{
+    .direction = .init(-0.4, -1, -0.5),
+    .color = .init(1.7, 1.55, 1.35),
+    .angle = 0.00465, // softens shadows further from the caster
+    .shadow = .{ .center = .zero, .size = 24, .cascades = 3 },
+},
+.shadow_map_size = 2048,
+.shadow_softness = 1.5,
+```
+
+- `Shadow.cascades` (1 to 4) places sharper cascades in front of the camera for large outdoor scenes.
+- `DirectionalLight.angle` (in radians; `0.00465` for the sun) widens penumbras further from the shadow caster.
+- Blended (`.blend`, `.add`) objects never cast shadows.
+
+## Point and spot lights
+
+`Scene.point_lights` accepts up to `Scene.max_point_lights` (1,024) lights. Give each light a finite `range` so the light grid only shades pixels near it.
+
+Add `.cone` to turn a point light into a spot light:
+
+```zig
+const spot: zenity.PointLight = .{
+    .position = .init(0, 6, 0),
+    .color = .init(25, 22, 18),
+    .range = 18,
+    .glow = 1.0,
+    .cone = .{
+        .direction = .init(0, -1, 0),
+        .inner_angle = 0.25,
+        .outer_angle = 0.45,
+        .casts_shadow = true,
+        .picture = &gobo_texture, // optional projected texture
+    },
+};
+```
+
+![Three spot lights casting shadows and beams through mist over a field of small lights at night](/images/lights.png)
+
+Limits per scene:
+
+| Feature | Limit |
+| --- | --- |
+| Point and spot lights | 1,024 (`Scene.max_point_lights`) |
+| Shadow-casting spot lights | 4 (`Scene.max_spot_shadows`) |
+| Shadow-casting omnidirectional point lights | 2 (`Scene.max_round_shadows`, each costs 6 shadow faces) |
+| Distinct spot light textures (`Cone.picture`) | 4 (`Scene.max_light_pictures`) |
+| Glowing lights in fog (`PointLight.glow > 0`) | 16 (`Scene.max_glowing_lights`, requires perspective camera and `Scene.fog`) |
+| Area lights | 8 (`Scene.max_area_lights`) |
+
+## Area lights
+
+`Scene.area_lights` takes rectangular `AreaLight` emitters for windows and softboxes. They illuminate surfaces in real time without shadows, and cast soft shadows in the [path tracer](/renderers#path-tracer).
+
+An `AreaLight` is invisible by itself in real-time renderers. To show the fixture, add a `meshes.quad` with an `.unlit` material at the same transform (skip the extra quad in the path tracer so it does not double-light the scene).
+
+## Sky and HDR environments
+
+### Physical sky
+
+`zenity.sky` computes atmospheric scattering for any time of day, day of year, and latitude, producing both an `Environment` panorama and matching `DirectionalLight`:
+
+```zig
+const o: zenity.sky.Options = .{
+    .to_sun = zenity.sky.sunDirection(18.25, 195, 51),
+    .haze = 1.2,
+};
+const map = try zenity.sky.environment(gpa, o);
+defer map.deinit(gpa);
+
+scene.surroundings = .{ .map = &map };
+scene.light = zenity.sky.sunlight(o);
+```
+
+![A circle of standing stones on grass in low evening sun](/images/stones.jpg)
+
+*Evening sunlight and sky colours calculated from hour, day of year, and latitude.*
+
+### Panoramic HDR images
+
+Load equirectangular Radiance HDR panoramas with `zenity.hdr` and build a prefiltered `Environment` for image-based reflections and ambient lighting. Assign it to `Scene.surroundings` (`intensity`, `rotation`, and `lights`). In the browser, upload the environment once with `renderer.addEnvironment(&map)`.
+
+## Indirect lighting probes
+
+For real-time bounce lighting without waiting on the path tracer every frame, bake a 3D grid of irradiance probes with `zenity.trace.probes`:
+
+```zig
+const probes = try zenity.trace.probes(
+    gpa,
+    scene,
+    .{ .min = .init(-4, 0.2, -4), .max = .init(4, 3, 4) },
+    .{ 6, 4, 6 },
+    .{ .samples = 256, .threads = threads },
+);
+defer probes.deinit(gpa);
+
+scene.probes = &probes;
+```
+
+`Scene.probes` replaces uniform ambient lighting and dims environment reflections in shadowed areas. In the browser, register them with `renderer.addProbes(&probes)`.
+
+![A closed room with an orange and a teal wall, a mirror block and a glass ball](/images/room.jpg)
+
+*Indirect light carries colour from the orange and teal walls onto everything around them.*
+
+## Fog
+
+`Scene.fog` blends distant surfaces toward `Fog.color` based on `density`:
+
+```zig
+.fog = .{
+    .color = .init(0.45, 0.6, 0.78),
+    .density = 0.03,
+    .falloff = 0.4, // thinner higher up
+    .height = 0.5,  // altitude where full density applies
+},
+```
+
+Set `PointLight.glow` above `0` to scatter volumetric halos and spot beams through the fog.
+
+## Finish and post-processing
+
+Without `Scene.finish`, linear light is clamped at white and gamma-encoded directly. Setting `.finish = .{}` enables tone mapping and optional colour grading:
+
+```zig
+.finish = .{
+    .exposure = 1.1,
+    .tone_mapping = .neutral, // .none, .neutral, or .filmic
+    .bloom = 0.15,
+    .tint = .one,
+    .saturation = 1.0,
+    .contrast = 1.0,
+    .vignette = 0.2,
+},
+```
+
+`.neutral` uses the Khronos neutral curve that preserves hues in bright areas; `.filmic` adds contrast and desaturates highlights toward white.

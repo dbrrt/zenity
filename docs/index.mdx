@@ -1,0 +1,53 @@
+---
+title: zenity
+sidebarTitle: Introduction
+description: A 3D engine in pure Zig with WebGPU in the browser, a CPU renderer, and a path tracer.
+icon: box
+---
+
+zenity is a 3D engine written in pure Zig with no third-party dependencies. It draws the same `Scene` three ways: in the browser with WebGPU, on the CPU to a framebuffer or Linux window, and with a path tracer that follows light from bounce to bounce.
+
+![Three oranges, a turquoise vase with cotton twigs, a glass, and a brass candlestick on two books, on a wooden table by a window](/images/still_life.jpg)
+
+*Drawn by the path tracer: window light, glass, brass, glazed clay, and a lens that blurs what is out of focus.*
+
+<Columns cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Add zenity to a Zig project and draw a first scene.
+  </Card>
+  <Card title="Renderers" icon="monitor" href="/renderers">
+    Draw on the CPU, in a browser with WebGPU, or with the path tracer.
+  </Card>
+  <Card title="Lighting and finish" icon="sun" href="/lighting">
+    Shadows, area lights, physical sky, fog, probes, and tone mapping.
+  </Card>
+  <Card title="Physics" icon="blocks" href="/physics">
+    Rigid bodies, stacks, joints, queries, and a walking character.
+  </Card>
+</Columns>
+
+## One scene, three renderers
+
+A `Scene` is plain data: a camera, lights, and a slice of `Instance`s. It borrows everything and owns no memory. Build one each frame and pass it to whichever renderer fits:
+
+| Renderer | Entry point | Best for |
+| --- | --- | --- |
+| CPU rasterizer | `zenity.render`, `zenity.renderOn` | Headless images, tests, Linux X11 windows |
+| Browser WebGPU | `zenity.web.Renderer.render` | Interactive apps in a browser via WebAssembly |
+| Path tracer | `zenity.trace.render` | Photorealistic stills, baked irradiance probes |
+
+![The browser demo showing a field of coloured cubes that turn and cast shadows, with a small settings panel](/images/demo.png)
+
+Try the live WebGPU demos on the [zenity homepage](https://dbrrt.github.io/zenity/).
+
+## What is included
+
+- **Materials and light:** physically based, matt, toon, and unlit shading; directional, point, spot, and area lights; soft cascaded shadows, fog, bloom, HDR environments, and an atmospheric sky for any hour.
+- **Models and images:** reads glTF, GLB, OBJ, STL, and PLY; writes GLB and STL; decodes PNG, JPEG, TGA, BMP, QOI, and Radiance HDR.
+- **Animation:** skeletal skinning, morph targets, clip blending, easing, and inverse kinematics.
+- **Shapes and worlds:** primitive meshes, lathes, extrusions, tubes, signed distance fields, noise, terrain, particles, and GPU sprays.
+- **Physics and play:** rigid bodies, joints, sensors, ray and shape casts, walking characters, input, orbit and fly cameras, picking, pathfinding, navigation meshes, TrueType text, UI widgets, and 3D audio mixing.
+
+<Note>
+  zenity is at version 0.1.0 and requires Zig 0.17.1. The API still changes until 1.0. See [Limits](/limits) for what is missing.
+</Note>

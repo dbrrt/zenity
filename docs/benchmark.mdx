@@ -1,0 +1,66 @@
+---
+title: Benchmarks
+description: Comparing zenity against three.js on turning cubes in headless Chrome.
+icon: gauge
+---
+
+Turning cubes, each with its own position, rotation, and colour, drawn by zenity and by three.js.
+
+## Results
+
+Measured 2026-12-26 at version 0.1.0 with three.js r188 in headless Chrome 150 on Linux, Intel Arc (Meteor Lake) integrated graphics, 1280×720, no antialiasing. Median milliseconds per frame; lower is better.
+
+- **Page thread:** time the page cannot do anything else.
+- **Total:** includes waiting for the GPU.
+
+### Page thread (ms)
+
+| Library | 1,000 moving | 10,000 moving | 100,000 moving | 100,000 still |
+| --- | ---: | ---: | ---: | ---: |
+| **zenity 0.1.0** | **0.12** | **0.65** | **9.2** | **0.08** (batch) |
+| three.js r188 WebGL InstancedMesh | 0.14 | 1.02 | 11.4 | 0.12 |
+| three.js r188 WebGPU InstancedMesh | 0.24 | 1.10 | 12.5 | 0.12 |
+| three.js r188 WebGL Mesh | 1.81 | 14.7 | 149 | 111 |
+| three.js r188 WebGPU Mesh | 5.40 | 49.6 | 587 | 249 |
+
+### Total (ms)
+
+| Library | 1,000 moving | 10,000 moving | 100,000 moving | 100,000 still |
+| --- | ---: | ---: | ---: | ---: |
+| zenity 0.1.0 | 1.16 | **2.29** | **12.3** | 8.0 (batch) |
+| three.js r188 WebGL InstancedMesh | **0.70** | 2.46 | 18.3 | 8.8 |
+| three.js r188 WebGPU InstancedMesh | 1.82 | 2.64 | 14.0 | **7.2** |
+| three.js r188 WebGL Mesh | 1.94 | 14.8 | 150 | 112 |
+| three.js r188 WebGPU Mesh | 26.8 | 449 | 2969 | 381 |
+
+Without a static batch, zenity uploads still objects every frame: 6.3 ms page thread, 10.1 ms total.
+
+## Reading the numbers
+
+- Against one `Mesh` per object, the usual way to write three.js, zenity is far faster.
+- Against `InstancedMesh`, its fast path, zenity uses about a fifth to a third less page-thread time at 10,000 or more moving objects. In total time the two are roughly level, and at 1,000 objects three.js with WebGL is ahead.
+- Treat small differences as ties, compare only numbers from one run, and rerun on a quiet machine before quoting any results.
+- This benchmark covers one GPU, one mesh, and simple lighting. three.js supports far more than zenity does, and a GPU-bound scene with one large mesh would show little difference.
+
+## Method
+
+- Every engine draws the same scene, and the benchmark fails if the resulting images differ noticeably.
+- three.js is configured in its favour: no sorting or culling (everything is in view), shared materials, and no matrix updates for still objects.
+- Engines alternate in batches of up to 40 frames for 7 rounds, starting with a different engine each round (3 rounds for very slow engines).
+
+## Run it yourself
+
+three.js is needed only for this benchmark, so it is not a repository dependency. Fetch it outside the repository:
+
+```bash
+curl -O https://registry.npmjs.org/three/-/three-0.188.0.tgz
+openssl dgst -sha512 -binary three-0.188.0.tgz | base64 -w0
+# GaivmqgAanchd5Jcw3qV2BY6HwWjkJsYDIuG7MHFNAiVFqrJJjgUtZR+wfCNNIfoWb7pFGcI5nywzfeyvCamYg==
+tar xzf three-0.188.0.tgz
+```
+
+Then run the benchmark from the zenity repository (takes about a minute):
+
+```bash
+zig build web-bench -Doptimize=ReleaseFast -Dthree=/path/to/package
+```

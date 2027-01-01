@@ -1,0 +1,69 @@
+---
+title: CLI and build tasks
+description: The zenity model and scene CLI, and every zig build task in the repository.
+icon: terminal
+---
+
+## The `zenity` command
+
+Building the repository installs `zig-out/bin/zenity`, or you can invoke it directly via `zig build model -- ...`. It inspects, converts, and renders models (`.gltf`, `.glb`, `.obj`, `.stl`, `.ply`) and declarative scenes (`.zon`).
+
+### `zenity info`
+
+Print object, vertex, triangle, bounding box, texture, and animation counts:
+
+```bash
+zig build model -- info chair.glb
+```
+
+### `zenity convert`
+
+Convert a model or scene to `.glb` or `.stl`, optionally simplifying meshes and optimizing triangle order for the GPU:
+
+```bash
+zig build model -- convert chair.obj chair.glb --simplify 0.25 --optimize
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--simplify <share>` | Keeps about this share of triangles (in `(0, 1]`), preserving shape and leaving animated parts untouched |
+| `--optimize` | Reorders triangles for GPU vertex-cache efficiency (static meshes only) |
+
+### `zenity render`
+
+Render a model or `.zon` scene to a PNG image:
+
+```bash
+zig build model -Doptimize=ReleaseFast -- render docs/examples/table.zon table.png
+```
+
+```bash
+zig build model -Doptimize=ReleaseFast -- render chair.glb chair.png --size 1920x1080 --turn 45 --tilt 15 --trace 64
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--size <W>x<H>` | `1280x720` | Output image dimensions in pixels |
+| `--turn <degrees>` | `30` | Horizontal camera angle around a model (ignored for `.zon` scenes) |
+| `--tilt <degrees>` | `20` | Vertical camera angle above a model (ignored for `.zon` scenes) |
+| `--clip <name>` | — | Pose the model using this animation clip (models only) |
+| `--time <seconds>` | `0` | Sample time for `--clip` (models only) |
+| `--sky <file>` | — | Light a model with a panoramic image (models only) |
+| `--trace <samples>` | — | Use the path tracer with this many samples per pixel (works for models and scenes) |
+
+## `zig build` tasks
+
+| Task | Description |
+| --- | --- |
+| `zig build test` | Run all unit tests and verify that core and web targets compile |
+| `zig build unit` | Run only the unit tests without building the example binaries |
+| `zig build demo -- out.png` | Draw the demo scene with the CPU renderer |
+| `zig build tower -- tower.png` | Simulate the physics tower and render it to PNG |
+| `zig build gallery -Doptimize=ReleaseFast -- room out.png` | Render one of the path-traced gallery scenes |
+| `zig build window -Doptimize=ReleaseFast` | Open an interactive X11 window on Linux |
+| `zig build web -Doptimize=ReleaseFast` | Build the static website and WebAssembly demos into `zig-out/web` |
+| `zig build serve -Doptimize=ReleaseFast` | Serve the website locally (pass `-Dport=<number>` to change port) |
+| `zig build web-check` | Compare browser WebGPU output against the CPU renderer in headless Chrome |
+| `zig build web-bench -Doptimize=ReleaseFast -Dthree=<dir>` | Run the [three.js benchmark](/benchmark) in headless Chrome |
+| `zig build model -- <args>` | Run the `zenity` model and scene CLI |
+| `zig build fuzz -Doptimize=ReleaseSafe` | Fuzz every model and image decoder with damaged files |

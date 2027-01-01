@@ -1,0 +1,98 @@
+---
+title: Models and animation
+description: Load and export 3D models, optimize meshes, animate actors with skinning and morph targets, and write ZON scenes.
+icon: package
+---
+
+## Loading and writing models
+
+`zenity.load.model` detects the format from the filename extension and resolves companion files (textures, `.bin` buffers, `.mtl` materials) through a `zenity.Files` interface:
+
+```zig
+const dir_files: zenity.Files.Directory = .{ .io = init.io, .dir = .cwd() };
+const model = try zenity.load.model(gpa, dir_files.files(), "chair.glb");
+defer model.deinit(gpa);
+```
+
+Supported formats:
+
+| Format | Read | Write | Notes |
+| --- | --- | --- | --- |
+| glTF / GLB | `gltf`, `load.model` | `glb.write` | Meshes, materials, textures, nodes, cameras, lights, skins, morph targets, animation clips |
+| OBJ (+ MTL) | `obj`, `load.model` | — | Geometry, groups, materials, textures |
+| STL | `stl`, `load.model` | `stl.write` | `load.model` welds vertices and computes crease normals |
+| PLY | `ply`, `load.model` | — | Vertex attributes and faces |
+
+Image decoders for textures include `png`, `jpeg`, `tga`, `bmp`, `qoi`, and `hdr`.
+
+For embedded assets or WebAssembly builds without a filesystem, use `zenity.Files.Memory` to serve byte slices in memory.
+
+## Placing static models
+
+For models that do not animate, call `Model.place` to obtain a ready-to-draw slice of `Instance`s, or `Model.addTo` to insert the model's node hierarchy into a `Graph`:
+
+```zig
+const placed = try model.place(gpa, .{ .translation = .init(0, 0, -2) });
+defer placed.deinit(gpa);
+
+// Pass placed.instances into Scene.instances
+```
+
+## Mesh tools, simplification, and LOD
+
+- **`mesh_tools`:** weld vertices, compute smooth or crease normals, merge parts into one mesh, and reorder triangles with `mesh_tools.optimize` for GPU vertex-cache locality.
+- **`simplify`:** decimate a mesh to a target triangle count or geometric error budget (`simplify.simplify`).
+- **`lod`:** generate and select level-of-detail meshes by distance or screen size.
+
+## Animation with `Actor`
+
+An `Actor` is a movable instance of a `Model` with its own node poses, morph weights, and deformed meshes. Many actors can share one immutable `Model`.
+
+```zig
+var actor: zenity.Actor = try .init(gpa, &model);
+defer actor.deinit(gpa);
+
+if (model.findClip("Walk")) |clip| {
+    actor.rest();
+    actor.sample(clip, time);
+    actor.update();
+}
+
+var instances: std.ArrayList(zenity.Instance) = .empty;
+defer instances.deinit(gpa);
+try actor.collect(gpa, world_transform, &instances);
+```
+
+### GPU skinning and morphing in the browser
+
+On the CPU, `actor.update()` deforms vertices into `actor.meshes`. In the browser with WebGPU, offload deformation to the GPU:
+
+1. Call `try renderer.addActor(&actor)` once in `init` (and `renderer.removeActor(&actor)` on cleanup).
+2. Each frame, sample your clips, call `actor.updateNodes()`, then call `try renderer.poseActor(&actor)`.
+
+### Blending, easing, and IK
+
+- **`animation`:** sample clips, blend poses between clips, and interpolate keyframes.
+- **`easing`:** easing curves and frame-rate-independent smoothing (`easing.follow`).
+- **`ik`:** inverse kinematics solvers for positioning limb chains on `Actor.pose`.
+- **`skinning` and `morphing`:** low-level vertex deformation routines used by `Actor`.
+
+## Hand-written scenes (`.zon`)
+
+`zenity.scene_file` parses and loads declarative `.zon` scenes with cameras, lights, materials, procedural shapes, and external models. Render them directly with the [CLI](/cli) (`zenity render docs/examples/table.zon table.png`) or load them in code with `scene_file.parse` and `scene_file.load`:
+
+```zig table.zon
+.{
+    .camera = .{ .position = .{ 3.2, 3, 4.6 }, .target = .{ 0, 0.8, 0 }, .fov_y = 38 },
+    .light = .{ .direction = .{ -0.6, -1, -0.45 }, .color = .{ 1.25, 1.15, 1 }, .shadow = 8 },
+    .finish = .{},
+    .materials = .{
+        .{ .name = "wood", .shading = .physical, .roughness = 0.6 },
+        .{ .name = "gold", .shading = .physical, .metallic = 0.9, .roughness = 0.35 },
+    },
+    .objects = .{
+        .{ .shape = .plane, .scale = .{ 14, 1, 14 }, .color = .{ 0.3, 0.28, 0.25 } },
+        .{ .shape = .{ .sphere = .{ .radius = 0.35 } }, .position = .{ -0.7, 1.35, 0.3 }, .color = .{ 1, 0.72, 0.3 }, .material = "gold" },
+    },
+}
+```

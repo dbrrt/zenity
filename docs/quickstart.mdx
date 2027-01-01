@@ -1,0 +1,88 @@
+---
+title: Quickstart
+description: Add zenity to a Zig project, draw your first scene, and run the demos locally.
+icon: rocket
+---
+
+## Requirements
+
+zenity requires [Zig 0.17.1](https://ziglang.org/download/) and has no third-party dependencies.
+
+## Add zenity to a project
+
+<Steps>
+  <Step title="Fetch the package">
+    ```bash
+    zig fetch --save git+https://github.com/dbrrt/zenity.git
+    ```
+
+    If you have a local checkout, you can point `build.zig.zon` at `.zenity = .{ .path = "../zenity" }` instead.
+  </Step>
+  <Step title="Wire the module in build.zig">
+    ```zig build.zig
+    const zenity_dep = b.dependency("zenity", .{
+        .target = target,
+        .optimize = optimize,
+    });
+    exe.root_module.addImport("zenity", zenity_dep.module("zenity"));
+    ```
+  </Step>
+  <Step title="Draw a cube to PNG">
+    ```zig src/main.zig
+    const std = @import("std");
+    const zenity = @import("zenity");
+
+    pub fn main(init: std.process.Init) !void {
+        const gpa = init.gpa;
+        const cube = zenity.meshes.cube;
+        const instances = [_]zenity.Instance{.{
+            .mesh = &cube,
+            .color = .init(0.8, 0.12, 0.08),
+            .transform = .{ .translation = .init(0, 0.5, 0) },
+        }};
+
+        var fb: zenity.Framebuffer = try .init(gpa, 1280, 720);
+        defer fb.deinit(gpa);
+        try zenity.render(gpa, &fb, .{
+            .camera = .{ .position = .init(2, 2, 4) },
+            .light = .{ .direction = .init(-1, -2, -1) },
+            .ambient = .init(0.1, 0.1, 0.1),
+            .instances = &instances,
+        });
+        try zenity.png.save(gpa, init.io, .cwd(), "out.png", fb);
+    }
+    ```
+  </Step>
+</Steps>
+
+## Run the demos locally
+
+Clone the repository and serve the WebGPU browser demos:
+
+```bash
+git clone https://github.com/dbrrt/zenity.git
+cd zenity
+zig build serve -Doptimize=ReleaseFast
+```
+
+Open `http://localhost:8080` in a browser with WebGPU enabled. Use `-Dport=9000` if port 8080 is in use.
+
+To render pictures on the CPU without a browser:
+
+<CodeGroup>
+```bash Demo scene
+zig build demo -Doptimize=ReleaseFast -- out.png
+```
+```bash Physics tower
+zig build tower -Doptimize=ReleaseFast -- tower.png
+```
+```bash Path-traced gallery
+zig build gallery -Doptimize=ReleaseFast -- room room.png
+```
+</CodeGroup>
+
+## Next
+
+- Learn the coordinate system, `Scene`, and `Material` in [Scenes and materials](/scenes).
+- Compare the CPU, WebGPU, and path-tracing pipelines in [Renderers](/renderers).
+- See every build task and CLI option in [CLI and build tasks](/cli).

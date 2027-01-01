@@ -1,0 +1,26 @@
+---
+title: Limits
+description: What zenity does not do yet at version 0.1.0.
+icon: triangle-alert
+---
+
+zenity is at version 0.1.0. The API still changes until 1.0, and several areas are intentionally minimal or browser-only.
+
+## Rendering
+
+- **Path tracer speed:** `zenity.trace` runs on the CPU and takes seconds to minutes per picture.
+- **Glass and transmission:** only the path tracer renders `Material.transmission`. The CPU rasterizer and WebGPU renderer draw transmissive surfaces solid.
+- **Desktop GPU:** outside the browser, rendering is CPU-only. There is no Vulkan, Metal, or Direct3D backend.
+
+## Platforms and input
+
+- **Windows:** desktop window output is X11 on Linux only (`zenity.x11`). There is no native macOS, Windows, or Wayland window backend.
+- **Touch and gamepads:** work in the browser only.
+- **X11 keyboard:** does not handle dead keys or legacy keyboard layouts such as Cyrillic that rely on old-style keysyms.
+- **Audio output:** sound plays through Web Audio in the browser. Outside the browser, `Mixer` mixes samples into memory, but zenity does not open a native audio device.
+
+## Text and assets
+
+- **Text shaping:** laid out left-to-right without complex script shaping or ligatures (such as Arabic).
+- **Fonts:** `truetype` supports TrueType (`.ttf`) outlines, not `.otf` files with PostScript CFF outlines.
+- **Security audit:** model and image decoders are fuzzed with damaged files (`zig build fuzz`), but have not undergone an external security audit.

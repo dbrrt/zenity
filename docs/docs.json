@@ -1,0 +1,51 @@
+{
+  "$schema": "https://dbrrt.github.io/openmint/docs.json",
+  "name": "zenity",
+  "description": "A 3D engine in pure Zig with no third-party dependencies: WebGPU in the browser, a CPU renderer and a path tracer.",
+  "theme": "maple",
+  "version": 2,
+  "colors": {
+    "primary": "#AD4B00",
+    "light": "#FFA53A"
+  },
+  "icons": { "library": "lucide" },
+  "logo": {
+    "light": "/logo.svg",
+    "dark": "/logo-dark.svg"
+  },
+  "favicon": "/favicon.svg",
+  "seo": {
+    "metatags": { "canonical": "https://dbrrt.github.io/zenity/docs" }
+  },
+  "navbar": {
+    "links": [
+      { "label": "Demos", "href": "https://dbrrt.github.io/zenity/" },
+      { "type": "github", "href": "https://github.com/dbrrt/zenity" }
+    ]
+  },
+  "footer": {
+    "socials": { "github": "https://github.com/dbrrt/zenity" }
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Getting started",
+        "icon": "rocket",
+        "pages": ["index", "quickstart"]
+      },
+      {
+        "group": "Guide",
+        "icon": "book-open",
+        "pages": ["scenes", "renderers", "lighting", "models", "physics", "interaction"]
+      },
+      {
+        "group": "Reference",
+        "icon": "terminal",
+        "pages": ["cli", "modules", "benchmark", "limits"]
+      }
+    ]
+  },
+  "contextual": {
+    "options": ["copy", "view"]
+  }
+}

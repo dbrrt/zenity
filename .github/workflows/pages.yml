@@ -3,6 +3,11 @@ name: Pages
 on:
   push:
     branches: [main]
+  pull_request:
+    paths:
+      - docs/**
+      - web/**
+      - .github/workflows/pages.yml
   workflow_dispatch:
 
 permissions:
@@ -10,7 +15,7 @@ permissions:
 
 # A deployment that has started is left to finish; of those waiting, only the newest runs.
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -32,13 +37,23 @@ jobs:
           tar xJf "$name.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - run: zig build web -Doptimize=ReleaseFast
+      - id: docs
+        uses: dbrrt/openmint@v0.1.1
+        with:
+          directory: docs
+          checks: |
+            validate
+            broken-links --check-anchors
+            a11y
+          out: zig-out/web/docs
+          base-path: /zenity/docs
       - uses: actions/upload-pages-artifact@v5
         with:
           path: zig-out/web
 
   deploy:
     needs: build
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       pages: write
